@@ -7874,6 +7874,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     case llvm::ExceptionHandling::WinEH:
       CmdArgs.push_back("-exception-model=seh");
       break;
+    case llvm::ExceptionHandling::ARM:
+      CmdArgs.push_back("-exception-model=arm");
+      break;
     }
   }
 

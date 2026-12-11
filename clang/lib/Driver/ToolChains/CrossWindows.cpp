@@ -298,3 +298,13 @@ Tool *CrossWindowsToolChain::buildLinker() const {
 Tool *CrossWindowsToolChain::buildAssembler() const {
   return new tools::CrossWindows::Assembler(*this);
 }
+
+llvm::ExceptionHandling CrossWindowsToolChain::GetExceptionModel(
+    const llvm::opt::ArgList &Args) const {
+  // Windows CE uses table-based ARM EHABI (.ARM.exidx/.ARM.extab) from the
+  // start; SJLJ is deliberately not used. Desktop Windows ARM keeps its
+  // existing default.
+  if (getTriple().isOSWinCE())
+    return llvm::ExceptionHandling::ARM;
+  return ToolChain::GetExceptionModel(Args);
+}

@@ -283,6 +283,19 @@ public:
                         MacroBuilder &Builder) const override;
 };
 
+// Windows CE ARM target. Unlike desktop Windows ARM this is plain ARMv5
+// (ARM/Thumb-1 interworking, soft-float) with a COFF object format and
+// Itanium C++ ABI; only the Windows-flavoured bits that also hold on WinCE
+// (2-byte wchar_t, dllimport/dllexport, _WIN32) are shared via
+// WindowsTargetInfo.
+class LLVM_LIBRARY_VISIBILITY WinCEARMTargetInfo
+    : public WindowsTargetInfo<ARMleTargetInfo> {
+public:
+  WinCEARMTargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts);
+  void getTargetDefines(const LangOptions &Opts,
+                        MacroBuilder &Builder) const override;
+};
+
 // ARM Cygwin target
 class LLVM_LIBRARY_VISIBILITY CygwinARMTargetInfo : public ARMleTargetInfo {
 public:

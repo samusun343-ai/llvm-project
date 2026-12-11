@@ -1502,6 +1502,25 @@ void MinGWARMTargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("_ARM_");
 }
 
+WinCEARMTargetInfo::WinCEARMTargetInfo(const llvm::Triple &Triple,
+                                       const TargetOptions &Opts)
+    : WindowsTargetInfo<ARMleTargetInfo>(Triple, Opts) {
+  TheCXXABI.set(TargetCXXABI::GenericARM);
+  // WinCE has no PE TLS directory support we can rely on yet; use emutls
+  // until device measurement proves otherwise.
+  TLSSupported = false;
+  resetDataLayout();
+}
+
+void WinCEARMTargetInfo::getTargetDefines(const LangOptions &Opts,
+                                          MacroBuilder &Builder) const {
+  WindowsTargetInfo<ARMleTargetInfo>::getTargetDefines(Opts, Builder);
+  Builder.defineMacro("_ARM_");
+  Builder.defineMacro("UNDER_CE");
+  Builder.defineMacro("_WIN32_WCE", "0x0600");
+  Builder.defineMacro("__WINCE__");
+}
+
 CygwinARMTargetInfo::CygwinARMTargetInfo(const llvm::Triple &Triple,
                                          const TargetOptions &Opts)
     : ARMleTargetInfo(Triple, Opts) {

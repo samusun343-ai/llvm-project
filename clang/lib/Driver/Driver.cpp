@@ -6389,7 +6389,7 @@ InputInfoList Driver::BuildJobsForActionNoCache(
 
 const char *Driver::getDefaultImageName() const {
   llvm::Triple Target(llvm::Triple::normalize(TargetTriple));
-  return Target.isOSWindows() ? "a.exe" : "a.out";
+  return (Target.isOSWindows() || Target.isOSWinCE()) ? "a.exe" : "a.out";
 }
 
 /// Create output filename based on ArgValue, which could either be a
@@ -7193,6 +7193,13 @@ const ToolChain &Driver::getToolChain(const ArgList &Args,
       break;
     case llvm::Triple::UEFI:
       TC = std::make_unique<toolchains::UEFI>(*this, Target, Args);
+      break;
+    case llvm::Triple::WinCE:
+      // Minimal bring-up: reuse the cross Windows (GNU-flavour lld) link
+      // job. A dedicated WinCE toolchain with sysroot/crt0 defaults is
+      // Phase 1 work.
+      TC = std::make_unique<toolchains::CrossWindowsToolChain>(*this, Target,
+                                                               Args);
       break;
     case llvm::Triple::Win32:
       switch (Target.getEnvironment()) {
