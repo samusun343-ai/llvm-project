@@ -35,6 +35,7 @@ jobs:
             clang
             lld
             cmake
+            libc
             third-party
             wince-smoke
       - name: Install deps
