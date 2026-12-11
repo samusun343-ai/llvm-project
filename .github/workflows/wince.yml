@@ -1,0 +1,44 @@
+name: WinCE Phase 0
+on:
+  push:
+    branches: [wince-test, wince]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+      - name: Configure
+        run: >
+          cmake -S llvm -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DLLVM_ENABLE_PROJECTS="clang;lld"
+          -DLLVM_TARGETS_TO_BUILD="ARM"
+          -DLLVM_ENABLE_ASSERTIONS=OFF
+          -DLLVM_INCLUDE_TESTS=OFF
+          -DLLVM_INCLUDE_EXAMPLES=OFF
+          -DLLVM_INCLUDE_BENCHMARKS=OFF
+      - name: Build clang + lld
+        run: cmake --build build --target clang lld llvm-dlltool llvm-readobj -j4
+      - name: Smoke test (armv5te-unknown-wince, ordinal import, subsystem 9)
+        run: |
+          cd wince-smoke
+          ../build/bin/llvm-dlltool -m arm -d coredll.def -l coredll.lib
+          ../build/bin/clang -target armv5te-unknown-wince -nostdlib -nostartfiles \
+            -fuse-ld=lld -o smoke.exe smoke.c coredll.lib \
+            -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
+          ../build/bin/llvm-readobj --file-headers --coff-imports smoke.exe | tee readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" readobj.txt
+          grep -q "Symbol: (496)" readobj.txt
+          grep -q "Symbol: (1)" readobj.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wince-smoke
+          path: |
+            wince-smoke/smoke.exe
+            wince-smoke/readobj.txt

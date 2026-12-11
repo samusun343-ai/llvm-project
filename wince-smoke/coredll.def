@@ -1,0 +1,4 @@
+LIBRARY coredll.dll
+EXPORTS
+  Sleep @496 NONAME
+  GetTickCount @1 NONAME
