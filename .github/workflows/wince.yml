@@ -2,6 +2,14 @@ name: WinCE Phase 0
 on:
   push:
     branches: [wince-test, wince]
+    paths:
+      - "llvm/**"
+      - "clang/**"
+      - "lld/**"
+      - "cmake/**"
+      - "third-party/**"
+      - "wince-smoke/**"
+      - ".github/workflows/wince.yml"
   workflow_dispatch:
 concurrency:
   group: wince-${{ github.ref }}
@@ -10,13 +18,27 @@ env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 2G
   CCACHE_COMPRESS: "true"
+  # LLVM's recommended sloppiness (see LLVM_CCACHE_PARAMS in llvm/CMakeLists.txt);
+  # PCH is disabled below, so pch_defines is not needed.
+  CCACHE_SLOPPINESS: time_macros
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
+      # Only the subtrees the clang+lld build needs; cone mode also keeps
+      # root-level files. Saves checking out the rest of the monorepo.
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            llvm
+            clang
+            lld
+            cmake
+            third-party
+            wince-smoke
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold
       - name: Restore ccache
         uses: actions/cache@v4
         with:
@@ -27,19 +49,46 @@ jobs:
       - name: ccache stats (before)
         run: ccache -z && ccache -s
       - name: Configure
+        # Notes:
+        # - Release + explicit -g0: no debug info.
+        # - mold as host linker (LLVM_USE_LINKER); much faster than GNU ld
+        #   for the clang binary and uses less memory per link job.
+        # - Static analyzer / ObjC rewriter (successor of the deprecated
+        #   CLANG_ENABLE_ARCMT, already OFF by default) / docs / bindings /
+        #   utils off. LLVM_INCLUDE_UTILS only gates utils/ (FileCheck etc.),
+        #   not tools/, so llvm-dlltool and llvm-readobj targets remain.
+        #   It requires LLVM_INCLUDE_TESTS=OFF, which is already set.
+        # - PCH: there is no LLVM_ENABLE_PCH option; upstream gates it via
+        #   CMAKE_DISABLE_PRECOMPILE_HEADERS and disables it by default for
+        #   GCC (little benefit, large build dir) and warns that ccache+PCH
+        #   with non-Clang compilers can give false positives. Keep it
+        #   explicitly disabled for this GCC+ccache build.
         run: >
           cmake -S llvm -B build -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_FLAGS="-g0"
+          -DCMAKE_CXX_FLAGS="-g0"
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DLLVM_USE_LINKER=mold
+          -DLLVM_PARALLEL_LINK_JOBS=2
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           -DLLVM_ENABLE_PROJECTS="clang;lld"
           -DLLVM_TARGETS_TO_BUILD="ARM"
           -DLLVM_ENABLE_ASSERTIONS=OFF
           -DLLVM_INCLUDE_TESTS=OFF
           -DLLVM_INCLUDE_EXAMPLES=OFF
           -DLLVM_INCLUDE_BENCHMARKS=OFF
+          -DCLANG_ENABLE_STATIC_ANALYZER=OFF
+          -DCLANG_ENABLE_OBJC_REWRITER=OFF
+          -DLLVM_INCLUDE_DOCS=OFF
+          -DCLANG_INCLUDE_DOCS=OFF
+          -DLLVM_ENABLE_BINDINGS=OFF
+          -DLLVM_INCLUDE_UTILS=OFF
       - name: Build clang + lld
-        run: cmake --build build --target clang lld llvm-dlltool llvm-readobj -j4
+        run: |
+          echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
+          cmake --build build --target clang lld llvm-dlltool llvm-readobj -j "$(nproc)"
       - name: Smoke test (armv5te-unknown-wince, ordinal import, subsystem 9)
         run: |
           cd wince-smoke
