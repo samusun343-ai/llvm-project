@@ -28,6 +28,9 @@ jobs:
     steps:
       # Only the subtrees the clang+lld build needs; cone mode also keeps
       # root-level files. Saves checking out the rest of the monorepo.
+      # libc: llvm/CMakeLists.txt unconditionally requires its common
+      # utilities at configure time. libunwind: lld/MachO includes
+      # mach-o/compact_unwind_encoding.h from libunwind/include.
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
@@ -36,12 +39,17 @@ jobs:
             lld
             cmake
             libc
+            libunwind
             third-party
             wince-smoke
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold
+      # Split restore/save (instead of actions/cache) so the cache is
+      # saved even when the build fails; actions/cache only saves on
+      # success, which would throw away a whole cold build's entries.
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: ccache-restore
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
           key: wince-ccache-${{ github.sha }}
@@ -105,6 +113,12 @@ jobs:
       - name: ccache stats (after)
         if: always()
         run: ccache -s
+      - name: Save ccache
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-ccache-${{ github.sha }}
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
