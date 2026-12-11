@@ -1000,6 +1000,7 @@ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
   case Triple::x86_64:
     switch (T.getOS()) {
     case Triple::Win32:
+    case Triple::WinCE:
     case Triple::UEFI:
       return Triple::COFF;
     default:
@@ -2307,7 +2308,7 @@ bool Triple::isLittleEndian() const {
 unsigned Triple::getDefaultWCharSize() const {
   if (getArch() == Triple::xcore)
     return 1;
-  if (isOSWindowsOrUEFI() || isPS())
+  if (isOSWindowsOrUEFI() || isOSWinCE() || isPS())
     return 2;
   if (isOSAIX() && isArch32Bit())
     return 2;

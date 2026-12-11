@@ -349,7 +349,8 @@ public:
     Firmware,
     QURT,
     H2,
-    LastOSType = H2
+    WinCE, // Windows CE
+    LastOSType = WinCE
   };
   enum EnvironmentType {
     UnknownEnvironment,
@@ -774,6 +775,11 @@ public:
 
   /// Tests whether the OS is Windows.
   bool isOSWindows() const { return getOS() == Triple::Win32; }
+
+  /// Tests whether the OS is Windows CE. Note this is deliberately not
+  /// folded into isOSWindows(): desktop Windows assumptions (Thumb-2 ARM
+  /// code generation, MSVC environment defaults) do not hold for WinCE.
+  bool isOSWinCE() const { return getOS() == Triple::WinCE; }
 
   /// Tests whether the OS is Windows or UEFI. These targets generally share
   /// Windows low-level platform ABI conventions, but this does not imply
@@ -1292,7 +1298,9 @@ public:
   LLVM_ABI unsigned getDefaultWCharSize() const;
 
   /// Tests if the environment supports dllimport/export annotations.
-  bool hasDLLImportExport() const { return isOSWindows() || isPS(); }
+  bool hasDLLImportExport() const {
+    return isOSWindows() || isOSWinCE() || isPS();
+  }
 
   /// @}
   /// @name Mutators
