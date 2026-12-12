@@ -47,6 +47,29 @@ unsigned ARMWinCOFFObjectWriter::getRelocType(MCContext &Ctx,
                                               const MCAsmBackend &MAB) const {
   auto Spec = Target.getSpecifier();
   unsigned FixupKind = Fixup.getKind();
+  // WinCE EHABI specifiers (see ARMWinCOFFStreamer). These are
+  // single-symbol references; a subtraction expression cannot be
+  // represented with them. PREL31/TARGET2 are the private
+  // relocations documented in COFF.h; S_ARM_NONE is the EHABI
+  // personality keep-alive, which maps to the no-op ABSOLUTE type
+  // (the symbol reference itself is what keeps the personality
+  // routine alive through linker GC).
+  if (FixupKind == FK_Data_4 &&
+      (Spec == ARM::S_PREL31 || Spec == ARM::S_TARGET2 ||
+       Spec == ARM::S_ARM_NONE)) {
+    if (IsCrossSection) {
+      Ctx.reportError(Fixup.getLoc(), "Cannot represent this expression");
+      return COFF::IMAGE_REL_ARM_ADDR32;
+    }
+    switch (Spec) {
+    case ARM::S_PREL31:
+      return COFF::IMAGE_REL_ARM_PREL31;
+    case ARM::S_TARGET2:
+      return COFF::IMAGE_REL_ARM_TARGET2;
+    default:
+      return COFF::IMAGE_REL_ARM_ABSOLUTE;
+    }
+  }
   bool PCRel = false;
   if (IsCrossSection) {
     if (PCRel || FixupKind != FK_Data_4) {

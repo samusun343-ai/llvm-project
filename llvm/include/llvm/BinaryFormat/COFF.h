@@ -395,6 +395,25 @@ enum RelocationTypesARM : unsigned {
   IMAGE_REL_ARM_BRANCH24T = 0x0014,
   IMAGE_REL_ARM_BLX23T = 0x0015,
   IMAGE_REL_ARM_PAIR = 0x0016,
+  // WinCE EHABI private relocations. These are NOT part of the
+  // PE/COFF specification: no IMAGE_REL_ARM_* type can express the
+  // ARM EHABI prel31 encoding, so the WinCE toolchain (clang + LLD,
+  // used as a unit; objects are not expected to link with other
+  // linkers) allocates the first values past the assigned range.
+  //   PREL31:  field = (S + A - P) & 0x7fffffff, where S is the
+  //            target RVA, A the addend already in the field and P
+  //            the RVA of the field. S + A - P must fit in
+  //            [-2^30, 2^30). Used for .exidx entries and the
+  //            personality word of a generic-model .extab entry.
+  //   TARGET2: field = S + A - P (full 32 bits, no masking, no
+  //            -4 bias unlike REL32). This is the EHABI TARGET2
+  //            encoding for typeinfo references in LSDA handler
+  //            data; the personality recovers the pointer as
+  //            field_address + field_value.
+  // Neither generates a base relocation (.reloc entry): both are
+  // position-independent by construction.
+  IMAGE_REL_ARM_PREL31 = 0x0017,
+  IMAGE_REL_ARM_TARGET2 = 0x0018,
 };
 
 enum RelocationTypesARM64 : unsigned {

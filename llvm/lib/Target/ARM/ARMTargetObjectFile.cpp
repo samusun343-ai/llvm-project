@@ -120,3 +120,33 @@ MCSection *ARMElfTargetObjectFile::SelectSectionForGlobal(
 
   return TargetLoweringObjectFileELF::SelectSectionForGlobal(GO, SK, TM);
 }
+
+//===----------------------------------------------------------------------===//
+//                               WinCE (COFF + EHABI)
+//===----------------------------------------------------------------------===//
+
+void ARMWinCETargetObjectFile::Initialize(MCContext &Ctx,
+                                          const TargetMachine &TM) {
+  TargetLoweringObjectFileCOFF::Initialize(Ctx, TM);
+  // EHABI encodings are absptr-shaped at the DWARF level (the same
+  // choice ARM ELF makes by leaving the defaults at 0); the actual
+  // relativity is carried by the prel31/TARGET2 relocations, not by
+  // the encoding byte. Set them explicitly so a future COFF default
+  // change cannot silently alter the LSDA format. LSDASection is
+  // already nullptr for ARM COFF, which is what makes AsmPrinter
+  // emit the LSDA as .extab handler data.
+  PersonalityEncoding = DW_EH_PE_absptr;
+  LSDAEncoding = DW_EH_PE_absptr;
+  TTypeEncoding = DW_EH_PE_absptr;
+}
+
+const MCExpr *ARMWinCETargetObjectFile::getTTypeGlobalReference(
+    const GlobalValue *GV, unsigned Encoding, const TargetMachine &TM,
+    MachineModuleInfo *MMI, MCStreamer &Streamer) const {
+  assert(Encoding == DW_EH_PE_absptr && "Can handle absptr encoding only");
+  // TARGET2: the field holds (typeinfo - field address); the
+  // personality adds the field address back. See
+  // IMAGE_REL_ARM_TARGET2 in COFF.h.
+  return MCSymbolRefExpr::create(TM.getSymbol(GV), ARM::S_TARGET2,
+                                 getContext());
+}

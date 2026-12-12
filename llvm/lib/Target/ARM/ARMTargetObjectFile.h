@@ -46,6 +46,23 @@ public:
                                     const TargetMachine &TM) const override;
 };
 
+/// Windows CE: COFF object format with ARM EHABI exception handling.
+/// LSDASection stays nullptr (as for ARM COFF generally), so the LSDA
+/// is emitted as .extab handler data; typeinfo references use the
+/// EHABI TARGET2 relative encoding instead of absolute pointers, so
+/// .exidx/.extab/LSDA are position-independent and survive DLL
+/// rebasing without .reloc entries.
+class ARMWinCETargetObjectFile : public TargetLoweringObjectFileCOFF {
+public:
+  void Initialize(MCContext &Ctx, const TargetMachine &TM) override;
+
+  const MCExpr *getTTypeGlobalReference(const GlobalValue *GV,
+                                        unsigned Encoding,
+                                        const TargetMachine &TM,
+                                        MachineModuleInfo *MMI,
+                                        MCStreamer &Streamer) const override;
+};
+
 } // end namespace llvm
 
 #endif // LLVM_LIB_TARGET_ARM_ARMTARGETOBJECTFILE_H
