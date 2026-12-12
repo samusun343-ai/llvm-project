@@ -1097,6 +1097,8 @@ jobs:
             build-sysroot/cxx-default.exe
             hello-default-readobj.txt
             cxx-default-readobj.txt
+            build-sysroot/hello-default-llvm.exe
+            cxx-demand.txt
             build-sysroot/oss-zlib-run.exe
             build-sysroot/oss-lua-run.exe
             build-sysroot/oss-sqlite-run.exe
