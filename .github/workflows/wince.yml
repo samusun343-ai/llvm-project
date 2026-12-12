@@ -683,6 +683,23 @@ jobs:
             grep -Eq "Symbol: +\([0-9]+\)" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
           done
+      # ARM/Thumb interworking: one ARM TU + one -mthumb TU in a
+      # single exe (symbol-value LSB, BL/BLX rewriting, veneers).
+      - name: Build mixed-run (ARM/Thumb interworking)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-mixed-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/mixed-run.exe | tee mixed-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" mixed-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" mixed-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" mixed-run-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/mixed-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/mixed-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -719,4 +736,6 @@ jobs:
             oss-zlib-run-readobj.txt
             oss-lua-run-readobj.txt
             oss-sqlite-run-readobj.txt
+            build-sysroot/mixed-run.exe
+            mixed-run-readobj.txt
             libcxx-nm.txt
