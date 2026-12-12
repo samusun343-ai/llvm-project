@@ -757,7 +757,7 @@ jobs:
           LIBCXX="$(head -1 libcxx-archive.txt)" \
           SYSROOT="$GITHUB_WORKSPACE/build-sysroot-root" \
             sh wince-smoke/build-dll-run.sh
-          for exe in dll-run.exe wince_dll_test.dll; do
+          for exe in dll-run.exe wince_dll_test.dll wince_dll_test2.dll; do
             build/bin/llvm-readobj --file-headers --coff-imports \
               "build-sysroot/$exe" | tee "$exe-readobj.txt"
             grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" "$exe-readobj.txt"
@@ -766,6 +766,7 @@ jobs:
             python3 wince-smoke/check_pe.py "build-sysroot/$exe"
           done
           python3 wince-smoke/check_ehabi.py build-sysroot/wince_dll_test.dll
+          python3 wince-smoke/check_ehabi.py build-sysroot/wince_dll_test2.dll
       # MSVC-compat self-check (design/msvc.md): __declspec,
       # calling conventions, CRT names, SAL/intrin, asm-label
       # mangled symbol, #pragma comment(lib) -> /DEFAULTLIB.
@@ -827,6 +828,12 @@ jobs:
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" python-run-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" python-run-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/python-run.exe
+          # Pruned stdlib as a stored zipimport zip (no zlib module
+          # yet, so deflate entries would be unreadable on device).
+          python3 wince-smoke/python/make_stdlib_zip.py \
+            "$GITHUB_WORKSPACE/oss-fetch/Python-3.13.9/Lib" \
+            build-sysroot/python313.zip
+          ls -la build-sysroot/python313.zip
       # Whole-program -mthumb (T1/T2): rebuild builtins/libunwind/
       # libc++abi with -mthumb, then hello-thumb + ehabi-thumb.
       # Entry mode comes from the entry symbol LSB (driver no longer
@@ -1014,12 +1021,15 @@ jobs:
             delay-fail-run-readobj.txt
             build-sysroot/dll-run.exe
             build-sysroot/wince_dll_test.dll
+            build-sysroot/wince_dll_test2.dll
+            wince_dll_test2.dll-readobj.txt
             dll-run.exe-readobj.txt
             wince_dll_test.dll-readobj.txt
             build-sysroot/msvc-run.exe
             msvc-run-readobj.txt
             build-sysroot/python-run.exe
             python-run-readobj.txt
+            build-sysroot/python313.zip
             build-sysroot/locale-run.exe
             locale-run-readobj.txt
             build-sysroot-thumb/hello-thumb.exe
