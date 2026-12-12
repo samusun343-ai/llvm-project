@@ -311,7 +311,7 @@ jobs:
             build-sysroot/crt0.o build-sysroot/crt0_main.o \
             build-sysroot/crt0_winmain.o build-sysroot/argv.o \
             build-sysroot/utfconv.o build-sysroot/delayimp.o \
-            build-sysroot/crt0_dll.o
+            build-sysroot/crt0_dll.o build-sysroot/dso_handle.o
           build/bin/llvm-ar rcs build-sysroot/libwince-libc-min.a \
             build-sysroot/atexit.o build-sysroot/ctype.o \
             build-sysroot/errno.o build-sysroot/exit.o \
@@ -671,7 +671,18 @@ jobs:
       - name: Assemble sysroot and build hello/cxx via driver defaults
         run: |
           set -x
+          OUT="$GITHUB_WORKSPACE/build-sysroot-llvm" \
+          LIBC_FLAVOR=llvm \
+          LLVM_LIBC_A="$GITHUB_WORKSPACE/build-llvm-libc/libc/lib/libc.a" \
+          LLVM_LIBM_A="$GITHUB_WORKSPACE/build-llvm-libc/libc/lib/libm.a" \
+          LLVM_LIBC_INC="$GITHUB_WORKSPACE/build-llvm-libc/libc/include" \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-sysroot/package-sysroot.sh
           OUT="$GITHUB_WORKSPACE/build-sysroot-root" \
+          LIBC_FLAVOR=libc-min \
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
           LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
@@ -712,6 +723,30 @@ jobs:
           # EHABI shape on the C++ binary only.
           python3 wince-smoke/check_ehabi.py build-sysroot/cxx-default.exe
           # C hello must not import ws2 (socket layer not pulled in).
+          # hello via driver defaults against the LLVM libc sysroot.
+          build/bin/clang -### --target=armv5te-unknown-wince \
+            --sysroot="$GITHUB_WORKSPACE/build-sysroot-llvm" \
+            -fuse-ld=lld -o /tmp/x.exe wince-sysroot/hello.c \
+            2> hello-llvm-driver.txt
+          grep -q 'lib/armv5te-unknown-wince/libm.a' hello-llvm-driver.txt
+          build/bin/clang --target=armv5te-unknown-wince \
+            --sysroot="$GITHUB_WORKSPACE/build-sysroot-llvm" \
+            -fuse-ld=lld -o build-sysroot/hello-default-llvm.exe \
+            wince-sysroot/hello.c
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/hello-default-llvm.exe
+          # Demand check: libc++/abi/unwind/crt needs vs LLVM libc.
+          build/bin/llvm-nm -u "$(head -1 libcxx-archive.txt)" \
+            "$(head -1 libcxxabi-archive.txt)" \
+            "$(head -1 libunwind-archive.txt)" \
+            build-sysroot/libwince-crt.a | grep -E '^ +U ' | \
+            awk '{print $2}' | sort -u > cxx-undef.txt
+          build/bin/llvm-nm --defined-only \
+            build-llvm-libc/libc/lib/libc.a \
+            build-llvm-libc/libc/lib/libm.a | grep -E ' [TDBR] ' | \
+            awk '{print $3}' | sort -u > llvm-libc-def.txt
+          comm -23 cxx-undef.txt llvm-libc-def.txt > cxx-demand.txt || true
+          cat cxx-demand.txt
           ! grep -q "Name: ws2.dll" hello-default-readobj.txt
           grep -Eq "Symbol: +\([0-9]+\)" hello-default-readobj.txt
       # OSS real-build check: unmodified zlib/Lua/SQLite release
