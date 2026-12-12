@@ -108,7 +108,7 @@ jobs:
       - name: Build clang + lld
         run: |
           echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
-          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump -j "$(nproc)"
+          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy -j "$(nproc)"
       # Save right after the build (before the smoke test) so entries
       # survive any later failure, including a smoke failure.
       - name: ccache stats (after)
