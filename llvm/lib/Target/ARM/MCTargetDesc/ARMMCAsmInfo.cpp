@@ -134,6 +134,28 @@ ARMCOFFMCAsmInfoMicrosoft::ARMCOFFMCAsmInfoMicrosoft(
   initializeAtSpecifiers(atSpecifiers);
 }
 
+void ARMCOFFMCAsmInfoWinCE::anchor() { }
+
+ARMCOFFMCAsmInfoWinCE::ARMCOFFMCAsmInfoWinCE(const MCTargetOptions &Options)
+    : MCAsmInfoMicrosoft(Options) {
+  AlignmentIsInBytes = false;
+  SupportsDebugInformation = true;
+  // ARM EHABI, not WinEH: ARMAsmPrinter only emits .pad/.save-style
+  // unwind annotations (and AsmPrinter only drives .fnstart/.handlerdata
+  // through ARMException) when ExceptionsType is ARM. WinEHEncodingType
+  // deliberately stays Invalid so usesWindowsCFI() is false and no
+  // .seh_* annotations or .pdata/.xdata are produced; the OS unwind
+  // machinery is not used.
+  ExceptionsType = ExceptionHandling::ARM;
+  InternalSymbolPrefix = "$M";
+  CommentString = "@";
+
+  // Conditional Thumb 4-byte instructions can have an implicit IT.
+  MaxInstLength = 6;
+
+  initializeAtSpecifiers(atSpecifiers);
+}
+
 void ARMCOFFMCAsmInfoGNU::anchor() { }
 
 ARMCOFFMCAsmInfoGNU::ARMCOFFMCAsmInfoGNU(const MCTargetOptions &Options)

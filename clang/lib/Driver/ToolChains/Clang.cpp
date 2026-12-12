@@ -7852,6 +7852,19 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   Arg *A = Args.getLastArg(
       options::OPT_fsjlj_exceptions, options::OPT_fseh_exceptions,
       options::OPT_fdwarf_exceptions, options::OPT_fwasm_exceptions);
+  if (A && TC.getTriple().isOSWinCE() &&
+      !A->getOption().matches(options::OPT_fwasm_exceptions)) {
+    // WinCE is ARM EHABI only (see GetExceptionModel). Silently
+    // honouring -fsjlj/-fdwarf/-fseh-exceptions would produce code
+    // whose personality/unwind assumptions disagree with the
+    // EHABI libunwind/libc++abi it links against -- it would link
+    // and then break at run time (and -fseh-exceptions would also
+    // define __SEH__, switching those runtimes off their EHABI
+    // paths). Reject instead of ignoring.
+    D.Diag(diag::err_drv_unsupported_opt_for_target)
+        << A->getSpelling() << TC.getTripleString();
+    A = nullptr;
+  }
   if (A) {
     const Option &Opt = A->getOption();
     if (Opt.matches(options::OPT_fsjlj_exceptions))

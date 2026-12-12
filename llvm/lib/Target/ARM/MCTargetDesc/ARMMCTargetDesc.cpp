@@ -338,7 +338,9 @@ static MCAsmInfo *createARMMCAsmInfo(const MCRegisterInfo &MRI,
   MCAsmInfo *MAI;
   if (TheTriple.isOSDarwin() || TheTriple.isOSBinFormatMachO())
     MAI = new ARMMCAsmInfoDarwin(TheTriple, Options);
-  else if (TheTriple.isWindowsMSVCEnvironment() || TheTriple.isOSWinCE())
+  else if (TheTriple.isOSWinCE())
+    MAI = new ARMCOFFMCAsmInfoWinCE(Options);
+  else if (TheTriple.isWindowsMSVCEnvironment())
     MAI = new ARMCOFFMCAsmInfoMicrosoft(Options);
   else if (TheTriple.isOSWindows())
     MAI = new ARMCOFFMCAsmInfoGNU(Options);

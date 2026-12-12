@@ -235,6 +235,15 @@ CrossWindowsToolChain::CrossWindowsToolChain(const Driver &D,
 
 ToolChain::UnwindTableLevel
 CrossWindowsToolChain::getDefaultUnwindTableLevel(const ArgList &Args) const {
+  // WinCE uses ARM EHABI (.exidx/.extab). Synchronous unwind tables by
+  // default so that C++ exceptions can pass through C frames (and C
+  // frames get a real exidx entry instead of .cantunwind). Asynchronous
+  // tables would also cover prologue PCs, at a size cost; there is no
+  // signal-based unwinding to serve, so start synchronous. Note the
+  // driver still suppresses the default under -ffreestanding, so
+  // runtimes must pass -funwind-tables explicitly.
+  if (getTriple().isOSWinCE())
+    return UnwindTableLevel::Synchronous;
   // FIXME: all non-x86 targets need unwind tables, however, LLVM currently does
   // not know how to emit them.
   return getArch() == llvm::Triple::x86_64 ? UnwindTableLevel::Asynchronous : UnwindTableLevel::None;

@@ -74,6 +74,24 @@ public:
   }
 };
 
+// Windows CE: COFF object format, but table-based ARM EHABI
+// (.exidx/.extab) instead of WinEH (.pdata/.xdata). See
+// Triple::getDefaultExceptionHandling.
+class ARMCOFFMCAsmInfoWinCE : public MCAsmInfoMicrosoft {
+  void anchor() override;
+
+public:
+  explicit ARMCOFFMCAsmInfoWinCE(const MCTargetOptions &Options);
+  void printSpecifierExpr(raw_ostream &OS,
+                          const MCSpecifierExpr &Expr) const override {
+    ARM::printSpecifierExpr(*this, OS, Expr);
+  }
+  bool evaluateAsRelocatableImpl(const MCSpecifierExpr &, MCValue &,
+                                 const MCAssembler *) const override {
+    return false;
+  }
+};
+
 class ARMCOFFMCAsmInfoGNU : public MCAsmInfoGNUCOFF {
   void anchor() override;
 
