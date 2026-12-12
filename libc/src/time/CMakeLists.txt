@@ -1,3 +1,11 @@
+# Stage L6: on WinCE localtime/mktime/ctime/strftime delegate to
+# the time zone engine (OSUtil/wince/tz.cpp); other targets keep
+# the UTC implementations in this directory.
+set(wince_tz_deps)
+if(LIBC_TARGET_OS_IS_WINCE)
+  set(wince_tz_deps libc.src.__support.OSUtil.wince.tz_impl)
+endif()
+
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
 endif()
@@ -75,6 +83,7 @@ add_entrypoint_object(
   HDRS
     ctime.h
   DEPENDS
+    ${wince_tz_deps}
     .time_utils
     .time_constants
     libc.hdr.types.time_t
@@ -90,6 +99,7 @@ add_entrypoint_object(
   HDRS
     ctime_r.h
   DEPENDS
+    ${wince_tz_deps}
     .time_utils
     .time_constants
     libc.hdr.types.time_t
@@ -105,6 +115,7 @@ add_entrypoint_object(
   HDRS
     localtime.h
   DEPENDS
+    ${wince_tz_deps}
     .time_utils
     libc.hdr.types.time_t
     libc.hdr.types.struct_tm
@@ -119,6 +130,7 @@ add_entrypoint_object(
   HDRS
     localtime_r.h
   DEPENDS
+    ${wince_tz_deps}
     .time_utils
     libc.hdr.types.time_t
     libc.hdr.types.struct_tm
@@ -174,6 +186,7 @@ add_entrypoint_object(
   HDRS
     mktime.h
   DEPENDS
+    ${wince_tz_deps}
     .time_utils
     .time_constants
     libc.include.time
@@ -192,6 +205,7 @@ add_entrypoint_object(
   HDRS
     strftime.h
   DEPENDS
+    ${wince_tz_deps}
     libc.hdr.types.size_t
     libc.hdr.types.struct_tm
     libc.src.stdio.printf_core.writer
@@ -206,6 +220,7 @@ add_entrypoint_object(
   HDRS
     strftime_l.h
   DEPENDS
+    ${wince_tz_deps}
     libc.hdr.types.locale_t
     libc.hdr.types.size_t
     libc.hdr.types.struct_tm

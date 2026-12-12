@@ -8,7 +8,8 @@
 # a separate object reached through weak hooks, so socket-free
 # programs import nothing from ws2.  L1 was the smallest set that links and runs a hello-equivalent
 # program.  L2 adds printf/scanf in full, strtod and friends,
-# minimal locale (C/POSIX), basic time, setjmp, synchronous
+# minimal locale (C/POSIX; full built-in locales at L6), basic
+# time (real tz at L6), setjmp, synchronous
 # signal, the wide surface (2-byte wchar_t) and libm.  L3 adds
 # the POSIX/file surface (fd table complete: dir/socket-fd
 # groundwork, dup, locks, trash unlink; unistd/fcntl/dirent/
@@ -65,7 +66,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.inttypes.wcstoimax
     libc.src.inttypes.wcstoumax
 
-    # locale.h entrypoints (C/POSIX only until stage L6)
+    # locale.h entrypoints (built-in C/en_US/ja_JP since L6)
     libc.src.locale.localeconv
     libc.src.locale.duplocale
     libc.src.locale.freelocale
@@ -252,7 +253,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.string.strxfrm
     libc.src.string.strxfrm_l
 
-    # time.h entrypoints (localtime is UTC until the tz stage L6)
+    # time.h entrypoints (real tz engine since L6)
     libc.src.time.asctime
     libc.src.time.asctime_r
     libc.src.time.clock
@@ -297,6 +298,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.wchar.wcschr
     libc.src.wchar.wcscmp
     libc.src.wchar.wcscoll
+    libc.src.wchar.wcscoll_l
     libc.src.wchar.wcscpy
     libc.src.wchar.wcscspn
     libc.src.wchar.wcsdup
@@ -322,6 +324,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.wchar.wcstoul
     libc.src.wchar.wcstoull
     libc.src.wchar.wcsxfrm
+    libc.src.wchar.wcsxfrm_l
     libc.src.wchar.wctob
     libc.src.wchar.wmemchr
     libc.src.wchar.wmemcmp
@@ -355,6 +358,28 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.wctype.towlower
     libc.src.wctype.towupper
     libc.src.wctype.wctype
+    # stage L6: locale variants + wctrans (classification is the
+    # same in every built-in locale)
+    libc.src.wctype.iswalnum_l
+    libc.src.wctype.iswalpha_l
+    libc.src.wctype.iswblank_l
+    libc.src.wctype.iswcntrl_l
+    libc.src.wctype.iswdigit_l
+    libc.src.wctype.iswgraph_l
+    libc.src.wctype.iswlower_l
+    libc.src.wctype.iswprint_l
+    libc.src.wctype.iswpunct_l
+    libc.src.wctype.iswspace_l
+    libc.src.wctype.iswupper_l
+    libc.src.wctype.iswxdigit_l
+    libc.src.wctype.iswctype_l
+    libc.src.wctype.wctype_l
+    libc.src.wctype.towlower_l
+    libc.src.wctype.towupper_l
+    libc.src.wctype.wctrans
+    libc.src.wctype.towctrans
+    libc.src.wctype.wctrans_l
+    libc.src.wctype.towctrans_l
 
     # unistd.h environ (crt0 passes it to main)
     libc.src.unistd.environ
@@ -645,14 +670,42 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd._pipe
     libc.src.unistd.gethostname
 
+    # langinfo.h entrypoints (stage L6)
+    libc.src.langinfo.nl_langinfo
+    libc.src.langinfo.nl_langinfo_l
+
+    # time.h tz surface (stage L6: POSIX TZ/tzfile/device zone)
+    libc.src.time.wince.tzset
+    libc.src.time.wince.timegm
+    libc.src.time.wince.tzname
+    libc.src.time.wince.timezone
+    libc.src.time.wince.daylight
+
+    # sys/times.h entrypoint (stage L6)
+    libc.src.sys.times.wince.times
+
+    # fenv.h entrypoints (stage L6: soft-float environment;
+    # fesetround accepts only FE_TONEAREST, flags always zero)
+    libc.src.fenv.feclearexcept
+    libc.src.fenv.fegetenv
+    libc.src.fenv.fegetexceptflag
+    libc.src.fenv.fegetround
+    libc.src.fenv.feholdexcept
+    libc.src.fenv.feraiseexcept
+    libc.src.fenv.fesetenv
+    libc.src.fenv.fesetexceptflag
+    libc.src.fenv.fesetround
+    libc.src.fenv.fetestexcept
+    libc.src.fenv.feupdateenv
+
     # internal entrypoints: crt0 contract (startup/wince)
     libc.startup.wince.init
 )
 
-# libm entrypoints (stage L2): the libc-min math surface that
-# exists in src/math/generic, double/float plus the long double
-# variants that exist (long double == double on this target).
-# Missing upstream: erf/erfc/lgamma/tgamma (double), most *l.
+# libm entrypoints (stage L2, completed at L6): the full libc-min
+# math surface.  erf/erfc/lgamma/tgamma (double) and the remaining
+# *l wrappers were added upstream-style at L6 (long double ==
+# double on this target, so the *l forms wrap the double ones).
 set(TARGET_LIBM_ENTRYPOINTS
     libc.src.math.acos
     libc.src.math.acosf
@@ -791,6 +844,41 @@ set(TARGET_LIBM_ENTRYPOINTS
     libc.src.math.truncl
     libc.src.math.llrintl
     libc.src.math.llroundl
+    # stage L6 math completion (34)
+    libc.src.math.erf
+    libc.src.math.erfc
+    libc.src.math.erfcf
+    libc.src.math.lgamma
+    libc.src.math.lgammaf
+    libc.src.math.tgamma
+    libc.src.math.tgammaf
+    libc.src.math.acoshl
+    libc.src.math.acosl
+    libc.src.math.asinhl
+    libc.src.math.asinl
+    libc.src.math.atanhl
+    libc.src.math.atanl
+    libc.src.math.cbrtl
+    libc.src.math.coshl
+    libc.src.math.cosl
+    libc.src.math.erfcl
+    libc.src.math.erfl
+    libc.src.math.exp2l
+    libc.src.math.expl
+    libc.src.math.expm1l
+    libc.src.math.fmal
+    libc.src.math.hypotl
+    libc.src.math.lgammal
+    libc.src.math.log10l
+    libc.src.math.log1pl
+    libc.src.math.log2l
+    libc.src.math.logl
+    libc.src.math.powl
+    libc.src.math.sinhl
+    libc.src.math.sinl
+    libc.src.math.tanhl
+    libc.src.math.tanl
+    libc.src.math.tgammal
 )
 
 set(TARGET_LLVMLIBC_ENTRYPOINTS

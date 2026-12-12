@@ -11,9 +11,13 @@
 #include "src/__support/CPP/limits.h"
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/locale.h"
+#endif
 
 namespace LIBC_NAMESPACE_DECL {
 
+#if !defined(__WINCE__)
 static char DOT_STRING[] = ".";
 static char EMPTY_STRING[] = "";
 
@@ -43,7 +47,14 @@ static struct lconv C_LCONV = {
     .int_p_sign_posn = CHAR_MAX,
     .int_n_sign_posn = CHAR_MAX,
 };
+#endif
 
-LLVM_LIBC_FUNCTION(struct lconv *, localeconv, ()) { return &C_LCONV; }
+LLVM_LIBC_FUNCTION(struct lconv *, localeconv, ()) {
+#if defined(__WINCE__)
+  return wince::localeconv_impl();
+#else
+  return &C_LCONV;
+#endif
+}
 
 } // namespace LIBC_NAMESPACE_DECL

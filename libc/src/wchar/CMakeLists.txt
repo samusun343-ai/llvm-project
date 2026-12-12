@@ -744,3 +744,31 @@ add_entrypoint_object(
     libc.src.__support.macros.config
     libc.src.errno.errno
 )
+
+add_entrypoint_object(
+  wcscoll_l
+  SRCS
+    wcscoll_l.cpp
+  HDRS
+    wcscoll_l.h
+  DEPENDS
+    libc.hdr.types.locale_t
+    libc.hdr.types.wchar_t
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.macros.null_check
+)
+
+add_entrypoint_object(
+  wcsxfrm_l
+  SRCS
+    wcsxfrm_l.cpp
+  HDRS
+    wcsxfrm_l.h
+  DEPENDS
+    libc.hdr.types.locale_t
+    libc.hdr.types.size_t
+    libc.hdr.types.wchar_t
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)

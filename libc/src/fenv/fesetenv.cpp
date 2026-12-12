@@ -9,14 +9,22 @@
 #undef LIBC_MATH_USE_SYSTEM_FENV
 
 #include "src/fenv/fesetenv.h"
+#if defined(__WINCE__)
+#include "src/fenv/wince_fenv.h"
+#else
 #include "src/__support/FPUtil/FEnvImpl.h"
+#endif
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, fesetenv, (const fenv_t *envp)) {
+  #if defined(__WINCE__)
+  return wince_fenv::set_env(envp);
+#else
   return fputil::set_env(envp);
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

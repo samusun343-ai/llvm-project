@@ -80,6 +80,7 @@ add_entrypoint_object(
   HDRS
     ../gettimeofday.h
   DEPENDS
+    libc.src.__support.OSUtil.wince.tz_impl
     libc.hdr.time_macros
     libc.hdr.types.struct_timeval
     libc.hdr.types.suseconds_t
@@ -87,4 +88,66 @@ add_entrypoint_object(
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
     libc.src.__support.time.clock_gettime
+)
+
+# Stage L6 time zone surface (OSUtil/wince/tz.cpp).  The data
+# symbols are separate objects so referencing one alone does not
+# pull the engine (or the GetTimeZoneInformation import) in.
+add_entrypoint_object(
+  tzset
+  SRCS
+    tzset.cpp
+  HDRS
+    ../tzset.h
+  DEPENDS
+    libc.src.__support.OSUtil.wince.tz_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  timegm
+  SRCS
+    timegm.cpp
+  HDRS
+    ../timegm.h
+  DEPENDS
+    libc.hdr.types.struct_tm
+    libc.hdr.types.time_t
+    libc.src.__support.OSUtil.wince.tz_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  tzname
+  SRCS
+    tzname.cpp
+  HDRS
+    ../tzname.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  timezone
+  SRCS
+    timezone.cpp
+  HDRS
+    ../timezone.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  daylight
+  SRCS
+    daylight.cpp
+  HDRS
+    ../daylight.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
 )

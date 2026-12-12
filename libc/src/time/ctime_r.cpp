@@ -13,6 +13,10 @@
 #include "src/__support/macros/null_check.h"
 #include "src/time/time_constants.h"
 #include "src/time/time_utils.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/tz.h"
+#endif
+
 
 namespace LIBC_NAMESPACE_DECL {
 
@@ -20,11 +24,18 @@ LLVM_LIBC_FUNCTION(char *, ctime_r, (const time_t *t_ptr, char *buffer)) {
   LIBC_CRASH_ON_NULLPTR(t_ptr);
   LIBC_CRASH_ON_NULLPTR(buffer);
 
+#if defined(__WINCE__)
+  struct tm lt_tm;
+  if (!wince::localtime_r_impl(t_ptr, &lt_tm))
+    return nullptr;
+  auto lt_res = ErrorOr<tm *>(&lt_tm);
+#else
   auto lt_res = time_utils::localtime(t_ptr);
   if (!lt_res) {
     libc_errno = lt_res.error();
     return nullptr;
   }
+#endif
 
   auto res = time_utils::asctime(lt_res.value(), buffer,
                                  time_constants::ASCTIME_MAX_BYTES);

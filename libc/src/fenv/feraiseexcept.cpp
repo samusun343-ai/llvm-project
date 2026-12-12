@@ -9,14 +9,22 @@
 #undef LIBC_MATH_USE_SYSTEM_FENV
 
 #include "src/fenv/feraiseexcept.h"
+#if defined(__WINCE__)
+#include "src/fenv/wince_fenv.h"
+#else
 #include "src/__support/FPUtil/FEnvImpl.h"
+#endif
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, feraiseexcept, (int e)) {
+  #if defined(__WINCE__)
+  return wince_fenv::raise_except(e);
+#else
   return fputil::raise_except(e);
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

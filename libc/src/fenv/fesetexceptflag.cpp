@@ -10,7 +10,11 @@
 
 #include "src/fenv/fesetexceptflag.h"
 #include "hdr/types/fexcept_t.h"
+#if defined(__WINCE__)
+#include "src/fenv/wince_fenv.h"
+#else
 #include "src/__support/FPUtil/FEnvImpl.h"
+#endif
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 
@@ -22,9 +26,15 @@ LLVM_LIBC_FUNCTION(int, fesetexceptflag,
   // can fit in int type.
   static_assert(sizeof(int) >= sizeof(fexcept_t),
                 "fexcept_t value cannot fit in an int value.");
+#if defined(__WINCE__)
+  (void)flagp;
+  (void)excepts;
+  return 0;
+#else
   int excepts_to_set = static_cast<int>(*flagp) & excepts;
   fputil::clear_except(FE_ALL_EXCEPT);
   return fputil::set_except(excepts_to_set);
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

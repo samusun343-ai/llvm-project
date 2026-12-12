@@ -9,12 +9,22 @@
 #undef LIBC_MATH_USE_SYSTEM_FENV
 
 #include "src/fenv/fegetround.h"
+#if defined(__WINCE__)
+#include "src/fenv/wince_fenv.h"
+#else
 #include "src/__support/FPUtil/FEnvImpl.h"
+#endif
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(int, fegetround, ()) { return fputil::get_round(); }
+LLVM_LIBC_FUNCTION(int, fegetround, ()) {
+#if defined(__WINCE__)
+  return wince_fenv::get_round();
+#else
+  return fputil::get_round();
+#endif
+}
 
 } // namespace LIBC_NAMESPACE_DECL

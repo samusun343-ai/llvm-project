@@ -131,3 +131,78 @@ add_object_library(
     libc.src.__support.net.address
     libc.src.string.memory_utils.inline_memcpy
 )
+
+# Stage L6 locale layer: built-in C/en_US/ja_JP rows and the
+# locale-object backing, ported from libc-min/src/locale.c.  A
+# separate object library like socket_impl above: only the
+# locale/langinfo/strftime entrypoints reference it strongly, so
+# locale-free programs do not pull the data tables in.
+add_header_library(
+  locale
+  HDRS
+    locale.h
+  DEPENDS
+    libc.hdr.types.locale_t
+    libc.include.llvm-libc-types.struct_lconv
+    libc.src.__support.macros.config
+)
+
+add_object_library(
+  locale_impl
+  SRCS
+    locale.cpp
+  HDRS
+    locale.h
+  DEPENDS
+    .api
+    .heap
+    .locale
+    libc.hdr.errno_macros
+    libc.hdr.locale_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.stdlib.environ_internal
+    libc.src.string.memory_utils.inline_memcpy
+)
+
+# Stage L6 time zone engine: POSIX TZ strings, tzfile, device zone
+# (GetTimeZoneInformation @27) and the locale-aware strftime,
+# ported from libc-min/src/time.c.  Separate object for the same
+# reason as locale_impl; the time entrypoints reference it.
+add_header_library(
+  tz
+  HDRS
+    tz.h
+  DEPENDS
+    libc.hdr.types.locale_t
+    libc.hdr.types.size_t
+    libc.hdr.types.struct_tm
+    libc.hdr.types.time_t
+    libc.src.__support.macros.config
+)
+
+add_object_library(
+  tz_impl
+  SRCS
+    tz.cpp
+  HDRS
+    tz.h
+  DEPENDS
+    .api
+    .fd
+    .heap
+    .locale
+    .tz
+    libc.hdr.errno_macros
+    libc.hdr.locale_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.time.wince.clock_impl
+    libc.src.stdlib.environ_internal
+    libc.src.time.wince.daylight
+    libc.src.time.wince.timezone
+    libc.src.time.wince.tzname
+    libc.src.string.memory_utils.inline_memcpy
+)

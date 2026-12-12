@@ -11,10 +11,17 @@
 #include "src/__support/CPP/string_view.h"
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/locale.h"
+#endif
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(char *, setlocale, (int category, const char *locale_name)) {
+#if defined(__WINCE__)
+  // Stage L6: built-in C/en_US/ja_JP locales (OSUtil/wince/locale.cpp).
+  return wince::setlocale_impl(category, locale_name);
+#else
   // Category values are the LC_* constants; on some platforms LC_ALL
   // is 0 and the categories are 1..6, on others LC_ALL is 6 and the
   // categories are 0..5.  Either way the valid set is 0..6.
@@ -33,6 +40,7 @@ LLVM_LIBC_FUNCTION(char *, setlocale, (int category, const char *locale_name)) {
     return nullptr;
 
   return locale_str;
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

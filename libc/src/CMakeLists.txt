@@ -57,6 +57,7 @@ endif()
 
 add_subdirectory(assert)
 add_subdirectory(compiler)
+add_subdirectory(langinfo)
 add_subdirectory(locale)
 add_subdirectory(nl_types)
 add_subdirectory(search)

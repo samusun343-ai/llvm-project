@@ -12,6 +12,10 @@
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/null_check.h"
 #include "src/time/time_utils.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/tz.h"
+#endif
+
 
 namespace LIBC_NAMESPACE_DECL {
 
@@ -20,12 +24,16 @@ LLVM_LIBC_FUNCTION(struct tm *, localtime_r,
   LIBC_CRASH_ON_NULLPTR(timer);
   LIBC_CRASH_ON_NULLPTR(buf);
 
+#if defined(__WINCE__)
+  return wince::localtime_r_impl(timer, buf);
+#else
   auto res = time_utils::localtime_internal(timer, buf);
   if (!res) {
     libc_errno = res.error();
     return nullptr;
   }
   return res.value();
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

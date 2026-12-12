@@ -5078,3 +5078,379 @@ add_entrypoint_object(
   DEPENDS
     libc.src.__support.math.atanh
 )
+
+# Stage L6 (WinCE): see src/__support/math/erf.h and lgamma.h.
+
+add_entrypoint_object(
+  erf
+  SRCS
+    erf.cpp
+  HDRS
+    ../erf.h
+  DEPENDS
+    libc.src.__support.math.erf
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  erfc
+  SRCS
+    erfc.cpp
+  HDRS
+    ../erfc.h
+  DEPENDS
+    libc.src.__support.math.erf
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  erfcf
+  SRCS
+    erfcf.cpp
+  HDRS
+    ../erfcf.h
+  DEPENDS
+    libc.src.__support.math.erf
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  lgamma
+  SRCS
+    lgamma.cpp
+  HDRS
+    ../lgamma.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  lgammaf
+  SRCS
+    lgammaf.cpp
+  HDRS
+    ../lgammaf.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  tgamma
+  SRCS
+    tgamma.cpp
+  HDRS
+    ../tgamma.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  tgammaf
+  SRCS
+    tgammaf.cpp
+  HDRS
+    ../tgammaf.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  acoshl
+  SRCS
+    acoshl.cpp
+  HDRS
+    ../acoshl.h
+  DEPENDS
+    libc.src.__support.math.acosh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  acosl
+  SRCS
+    acosl.cpp
+  HDRS
+    ../acosl.h
+  DEPENDS
+    libc.src.__support.math.acos
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  asinhl
+  SRCS
+    asinhl.cpp
+  HDRS
+    ../asinhl.h
+  DEPENDS
+    libc.src.__support.math.asinh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  asinl
+  SRCS
+    asinl.cpp
+  HDRS
+    ../asinl.h
+  DEPENDS
+    libc.src.__support.math.asin
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  atanhl
+  SRCS
+    atanhl.cpp
+  HDRS
+    ../atanhl.h
+  DEPENDS
+    libc.src.__support.math.atanh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  atanl
+  SRCS
+    atanl.cpp
+  HDRS
+    ../atanl.h
+  DEPENDS
+    libc.src.__support.math.atan
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  cbrtl
+  SRCS
+    cbrtl.cpp
+  HDRS
+    ../cbrtl.h
+  DEPENDS
+    libc.src.__support.math.cbrt
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  coshl
+  SRCS
+    coshl.cpp
+  HDRS
+    ../coshl.h
+  DEPENDS
+    libc.src.__support.math.cosh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  cosl
+  SRCS
+    cosl.cpp
+  HDRS
+    ../cosl.h
+  DEPENDS
+    libc.src.__support.math.cos
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  erfcl
+  SRCS
+    erfcl.cpp
+  HDRS
+    ../erfcl.h
+  DEPENDS
+    libc.src.__support.math.erf
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  erfl
+  SRCS
+    erfl.cpp
+  HDRS
+    ../erfl.h
+  DEPENDS
+    libc.src.__support.math.erf
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  exp2l
+  SRCS
+    exp2l.cpp
+  HDRS
+    ../exp2l.h
+  DEPENDS
+    libc.src.__support.math.exp2
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  expl
+  SRCS
+    expl.cpp
+  HDRS
+    ../expl.h
+  DEPENDS
+    libc.src.__support.math.exp
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  expm1l
+  SRCS
+    expm1l.cpp
+  HDRS
+    ../expm1l.h
+  DEPENDS
+    libc.src.__support.math.expm1
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  fmal
+  SRCS
+    fmal.cpp
+  HDRS
+    ../fmal.h
+  DEPENDS
+    libc.src.__support.math.fma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  hypotl
+  SRCS
+    hypotl.cpp
+  HDRS
+    ../hypotl.h
+  DEPENDS
+    libc.src.__support.math.hypot
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  lgammal
+  SRCS
+    lgammal.cpp
+  HDRS
+    ../lgammal.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  log10l
+  SRCS
+    log10l.cpp
+  HDRS
+    ../log10l.h
+  DEPENDS
+    libc.src.__support.math.log10
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  log1pl
+  SRCS
+    log1pl.cpp
+  HDRS
+    ../log1pl.h
+  DEPENDS
+    libc.src.__support.math.log1p
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  log2l
+  SRCS
+    log2l.cpp
+  HDRS
+    ../log2l.h
+  DEPENDS
+    libc.src.__support.math.log2
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  logl
+  SRCS
+    logl.cpp
+  HDRS
+    ../logl.h
+  DEPENDS
+    libc.src.__support.math.log
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  powl
+  SRCS
+    powl.cpp
+  HDRS
+    ../powl.h
+  DEPENDS
+    libc.src.__support.math.pow
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  sinhl
+  SRCS
+    sinhl.cpp
+  HDRS
+    ../sinhl.h
+  DEPENDS
+    libc.src.__support.math.sinh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  sinl
+  SRCS
+    sinl.cpp
+  HDRS
+    ../sinl.h
+  DEPENDS
+    libc.src.__support.math.sin
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  tanhl
+  SRCS
+    tanhl.cpp
+  HDRS
+    ../tanhl.h
+  DEPENDS
+    libc.src.__support.math.tanh
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  tanl
+  SRCS
+    tanl.cpp
+  HDRS
+    ../tanl.h
+  DEPENDS
+    libc.src.__support.math.tan
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
+  tgammal
+  SRCS
+    tgammal.cpp
+  HDRS
+    ../tgammal.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)

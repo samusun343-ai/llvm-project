@@ -13,12 +13,19 @@
 #include "src/__support/macros/null_check.h"
 #include "src/time/time_constants.h"
 #include "src/time/time_utils.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/tz.h"
+#endif
+
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(time_t, mktime, (struct tm * tm_out)) {
   LIBC_CRASH_ON_NULLPTR(tm_out);
 
+#if defined(__WINCE__)
+  return wince::mktime_impl(tm_out);
+#else
   auto mktime_result = time_utils::mktime_internal(tm_out);
   if (!mktime_result) {
     libc_errno = time_utils::TIME_OVERFLOW;
@@ -35,6 +42,7 @@ LLVM_LIBC_FUNCTION(time_t, mktime, (struct tm * tm_out)) {
   }
 
   return seconds;
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL

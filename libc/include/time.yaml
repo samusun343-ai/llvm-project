@@ -28,8 +28,15 @@ types:
   - type_name: size_t
   - type_name: locale_t
   - type_name: tm_gmtoff_t
+  - type_name: tzname_t
 enums: []
-objects: []
+objects:
+  - object_name: tzname
+    object_type: tzname_t
+  - object_name: timezone
+    object_type: long
+  - object_name: daylight
+    object_type: int
 functions:
   - name: asctime
     standards:
@@ -169,3 +176,15 @@ functions:
     arguments:
       - type: struct timespec *
       - type: int
+  - name: tzset
+    standards:
+      - posix
+    return_type: void
+    arguments:
+      - type: void
+  - name: timegm
+    standards:
+      - posix
+    return_type: time_t
+    arguments:
+      - type: struct tm *

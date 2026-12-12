@@ -394,6 +394,30 @@ add_proxy_header_library(
 )
 
 add_proxy_header_library(
+  nl_item
+  HDRS
+    nl_item.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.nl_item
+)
+
+add_proxy_header_library(
+  wctrans_t
+  HDRS
+    wctrans_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.wctrans_t
+)
+
+add_proxy_header_library(
+  struct_tms
+  HDRS
+    struct_tms.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_tms
+)
+
+add_proxy_header_library(
   locale_t
   HDRS
     locale_t.h

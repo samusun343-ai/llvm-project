@@ -330,6 +330,8 @@ add_header_macro(
     .llvm-libc-types.clockid_t
     .llvm-libc-types.rsize_t
     .llvm-libc-types.tm_gmtoff_t
+    .llvm-libc-types.locale_t
+    .llvm-libc-types.tzname_t
 )
 
 add_header_macro(
@@ -1028,6 +1030,7 @@ add_header_macro(
     .llvm_libc_common_h
     .llvm-libc-macros.null_macro
     .llvm-libc-macros.wchar_macros
+    .llvm-libc-types.locale_t
     .llvm-libc-types.mbstate_t
     .llvm-libc-types.rsize_t
     .llvm-libc-types.size_t
@@ -1041,8 +1044,10 @@ add_header_macro(
   wctype.h
   DEPENDS
     .llvm_libc_common_h
-    .llvm-libc-types.wint_t
+    .llvm-libc-types.locale_t
+    .llvm-libc-types.wctrans_t
     .llvm-libc-types.wctype_t
+    .llvm-libc-types.wint_t
 )
 
 add_header_macro(
@@ -1093,6 +1098,27 @@ add_header_macro(
     .llvm-libc-macros.nl_types_macros
     .llvm-libc-types.nl_catd
   )
+
+add_header_macro(
+  langinfo
+  ../libc/include/langinfo.yaml
+  langinfo.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.langinfo_macros
+    .llvm-libc-types.locale_t
+    .llvm-libc-types.nl_item
+)
+
+add_header_macro(
+  sys_times
+  ../libc/include/sys/times.yaml
+  sys/times.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-types.clock_t
+    .llvm-libc-types.struct_tms
+)
 
 # UEFI spec references "Uefi.h" so we use that name for compatibility
 add_header_macro(

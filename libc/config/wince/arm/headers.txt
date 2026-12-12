@@ -50,4 +50,9 @@ set(TARGET_PUBLIC_HEADERS
     libc.include.arpa_inet
     libc.include.netinet_in
     libc.include.netinet_tcp
+    # Stage L6 locale/time headers (generated; the libc-min copies
+    # drop off the sysroot extension list)
+    libc.include.langinfo
+    libc.include.sys_times
+    libc.include.fenv
 )

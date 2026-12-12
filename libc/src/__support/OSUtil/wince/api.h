@@ -180,6 +180,27 @@ struct WINCE_TIMEVAL {
   int32_t tv_sec;
   int32_t tv_usec;
 };
+// Device time zone (stage L6): SYSTEMTIME / TIME_ZONE_INFORMATION in
+// the standard Win32 contract layout.  Bias and the standard/daylight
+// biases are minutes added to local time to get UTC; the date wDay is
+// the occurrence within the month (1..5, 5 = last), wMonth 0 means no
+// DST.  GetTimeZoneInformation returns TIME_ZONE_ID_UNKNOWN/STANDARD/
+// DAYLIGHT (0/1/2) or 0xFFFFFFFF on failure.  The layout is the same
+// basis as FIND_DATA above and is QEMU-unverified (design/locale.md).
+struct WINCE_SYSTEMTIME {
+  uint16_t year, month, day_of_week, day;
+  uint16_t hour, minute, second, milliseconds;
+};
+struct WINCE_TIME_ZONE_INFORMATION {
+  int32_t bias;
+  WCHAR standard_name[32];
+  WINCE_SYSTEMTIME standard_date;
+  int32_t standard_bias;
+  WCHAR daylight_name[32];
+  WINCE_SYSTEMTIME daylight_date;
+  int32_t daylight_bias;
+};
+
 // ioctlsocket commands (Winsock contract values).
 inline constexpr uint32_t WINCE_FIONBIO = 0x8004667Eu;
 inline constexpr uint32_t WINCE_FIONREAD = 0x4004667Fu;
@@ -349,6 +370,8 @@ LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 QueryPerformanceCounter(int64_t *count); // @538
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 QueryPerformanceFrequency(int64_t *freq); // @539
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetTimeZoneInformation(
+    LIBC_NAMESPACE::wince::WINCE_TIME_ZONE_INFORMATION *info); // @27
 
 // Synchronisation.
 LIBC_WINCE_API void InitializeCriticalSection(

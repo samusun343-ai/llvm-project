@@ -12,11 +12,18 @@
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
 #include "src/locale/locale.h"
+#if defined(__WINCE__)
+#include "src/__support/OSUtil/wince/locale.h"
+#endif
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(locale_t, newlocale,
-                   (int category_mask, const char *locale_name, locale_t)) {
+                   (int category_mask, const char *locale_name, locale_t base)) {
+#if defined(__WINCE__)
+  return wince::newlocale_impl(category_mask, locale_name, base);
+#else
+  (void)base;
   if (locale_name == nullptr)
     return nullptr;
   cpp::string_view name(locale_name);
@@ -25,6 +32,7 @@ LLVM_LIBC_FUNCTION(locale_t, newlocale,
     return nullptr;
 
   return &c_locale;
+#endif
 }
 
 } // namespace LIBC_NAMESPACE_DECL
