@@ -494,7 +494,7 @@ static int open_resolved(char *resolved, int flags) {
                                     : WINCE_OPEN_EXISTING;
 
   HANDLE h = CreateFileW(wide, access,
-                         WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE,
+                         WINCE_FILE_SHARE_ALL,
                          NULL, disposition, WINCE_FILE_ATTRIBUTE_NORMAL,
                          NULL);
   free(wide);

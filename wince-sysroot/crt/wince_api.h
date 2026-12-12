@@ -67,6 +67,16 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
 #define WINCE_GENERIC_WRITE 0x40000000u
 #define WINCE_FILE_SHARE_READ 0x00000001u
 #define WINCE_FILE_SHARE_WRITE 0x00000002u
+#define WINCE_FILE_SHARE_DELETE 0x00000004u
+/* POSIX has no share modes: an open file may still be unlinked or
+ * renamed by anyone.  Every libc open therefore shares read, write
+ * and delete; without FILE_SHARE_DELETE, DeleteFileW/MoveFileW on a
+ * file with any open handle fail with ERROR_SHARING_VIOLATION
+ * (QEMU posix-run10: remove of a just-renamed file, errno=EBUSY,
+ * win32=32, while never-renamed files removed fine). */
+#define WINCE_FILE_SHARE_ALL                                               \
+  (WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE |                         \
+   WINCE_FILE_SHARE_DELETE)
 #define WINCE_CREATE_NEW 1u
 #define WINCE_CREATE_ALWAYS 2u
 #define WINCE_OPEN_EXISTING 3u

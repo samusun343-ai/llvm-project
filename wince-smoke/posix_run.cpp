@@ -238,6 +238,35 @@ int main() {
     errno = 0;
     ok = step("remove-subdir", remove(sub_dir.c_str())) && ok;
     ok = ok && access(sub_dir.c_str(), F_OK) != 0;
+
+    /* Diagnostics for the posix-run10 sharing violation (remove-b
+     * and fs remove of two.txt, both rename destinations, failed
+     * with win32=32 although every handle was closed; the
+     * never-renamed inner.txt removed fine).  Detail-only, not part
+     * of ok: they attribute the holder on the next run.
+     *   probe-renamed: rename, then remove with no intervening
+     *     open/stat -- fails only if MoveFileW/the FSD itself
+     *     keeps the destination busy.
+     *   probe-open: remove while our own fd is open -- passes
+     *     only if FILE_SHARE_DELETE is honoured (POSIX unlink
+     *     semantics). */
+    std::string file_c = std::string(work_dir) + "/c.txt";
+    std::string file_d = std::string(work_dir) + "/d.txt";
+    if (write_file(file_c.c_str(), "probe") &&
+        rename(file_c.c_str(), file_d.c_str()) == 0) {
+      errno = 0;
+      step("probe-renamed-remove", remove(file_d.c_str()));
+      remove(file_d.c_str()); /* best-effort cleanup */
+    }
+    std::string file_e = std::string(work_dir) + "/e.txt";
+    if (write_file(file_e.c_str(), "probe")) {
+      int efd = open(file_e.c_str(), O_RDONLY);
+      errno = 0;
+      step("probe-open-remove", remove(file_e.c_str()));
+      if (efd >= 0)
+        close(efd);
+      remove(file_e.c_str()); /* best-effort cleanup */
+    }
   }
   check(CHK_RENAME_REMOVE, "rename-remove", ok);
 

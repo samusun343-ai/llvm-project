@@ -123,7 +123,7 @@ static int stat_resolved(const char *resolved, struct stat *buf) {
   if (!(attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
     /* Regular file: a handle gives size/times/index in one call. */
     HANDLE h = CreateFileW(wide, WINCE_GENERIC_READ,
-                           WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE,
+                           WINCE_FILE_SHARE_ALL,
                            NULL, WINCE_OPEN_EXISTING,
                            WINCE_FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != WINCE_INVALID_HANDLE_VALUE) {
@@ -658,7 +658,7 @@ int utimensat(int dirfd, const char *path, const struct timespec times[2],
   if (wide == NULL)
     return -1;
   HANDLE h = CreateFileW(wide, WINCE_GENERIC_READ | WINCE_GENERIC_WRITE,
-                         WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE,
+                         WINCE_FILE_SHARE_ALL,
                          NULL, WINCE_OPEN_EXISTING,
                          WINCE_FILE_ATTRIBUTE_NORMAL, NULL);
   free(wide);
