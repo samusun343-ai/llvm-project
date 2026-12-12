@@ -295,9 +295,29 @@ const char *ARMAsmBackend::reasonForFixupRelaxation(const MCFixup &Fixup,
 
 static bool needsInterworking(const MCAssembler &Asm, const MCSymbol *Sym,
                               unsigned FixupKind) {
+  if (!Sym)
+    return false;
+  // WinCE COFF: an ARM-mode branch to a Thumb function defined in
+  // the same section would otherwise be resolved by the assembler
+  // with no relocation, leaving the linker no chance to rewrite
+  // BL to BLX (or redirect a conditional/tail branch through an
+  // interworking veneer).  Force a relocation, as ELF does below.
+  // The reverse direction (Thumb BL to an ARM function) cannot be
+  // recognised here: COFF symbols carry no function type, so an
+  // unmarked defined symbol might be a Thumb basic-block label.
+  // Cross-section/cross-TU Thumb->ARM calls already relocate, and
+  // the linker rewrites those; only a same-section Thumb->ARM
+  // direct call in one TU remains unhandled (use separate TUs or
+  // -ffunction-sections for mixed-mode code).
+  if (Asm.getContext().getTargetTriple().isOSWinCE())
+    return Asm.isThumbFunc(Sym) &&
+           (FixupKind == ARM::fixup_arm_uncondbranch ||
+            FixupKind == ARM::fixup_arm_condbranch ||
+            FixupKind == ARM::fixup_arm_uncondbl ||
+            FixupKind == ARM::fixup_arm_condbl);
   // Create relocations for unconditional branches to function symbols with
   // different execution mode in ELF binaries.
-  if (!Sym || !Asm.getContext().isELF())
+  if (!Asm.getContext().isELF())
     return false;
   unsigned Type = static_cast<const MCSymbolELF *>(Sym)->getType();
   if ((Type == ELF::STT_FUNC || Type == ELF::STT_GNU_IFUNC)) {
@@ -574,9 +594,13 @@ unsigned ARMAsmBackend::adjustFixupValue(const MCAssembler &Asm,
       return 0;
     }
     // Alignment differs for blx. Because we are switching to thumb ISA, we use
-    // 16-bit alignment. Otherwise, use 32-bit.
-    if ((Kind == ARM::fixup_arm_blx && Value % 2 != 0) ||
-        (Kind != ARM::fixup_arm_blx && Value % 4 != 0)) {
+    // 16-bit alignment. Otherwise, use 32-bit.  On WinCE a plain
+    // BL/B to a Thumb function is rewritten to BLX (or veneered) by
+    // the linker, so it also only needs 16-bit alignment.
+    bool ToThumb = Kind == ARM::fixup_arm_blx ||
+                   (STI && STI->getTargetTriple().isOSWinCE() &&
+                    Target.getAddSym() && Asm.isThumbFunc(Target.getAddSym()));
+    if ((ToThumb && Value % 2 != 0) || (!ToThumb && Value % 4 != 0)) {
       Ctx.reportError(Fixup.getLoc(), "Relocation not aligned");
       return 0;
     }
@@ -704,7 +728,11 @@ unsigned ARMAsmBackend::adjustFixupValue(const MCAssembler &Asm,
     //
     // Note that the halfwords are stored high first, low second; so we need
     // to transpose the fixup value here to map properly.
-    if (Value % 4 != 0) {
+    // On WinCE a BLX to a Thumb function is rewritten to BL by the
+    // linker, so a 2-byte-aligned Thumb destination is legal there.
+    bool ToThumb = STI && STI->getTargetTriple().isOSWinCE() &&
+                   Target.getAddSym() && Asm.isThumbFunc(Target.getAddSym());
+    if (!ToThumb && Value % 4 != 0) {
       Ctx.reportError(Fixup.getLoc(), "misaligned ARM call destination");
       return 0;
     }

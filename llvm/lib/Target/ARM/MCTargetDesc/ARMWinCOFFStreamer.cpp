@@ -73,6 +73,7 @@ public:
 
   void reset() override {
     EHReset();
+    IsThumb = false;
     MCWinCOFFStreamer::reset();
   }
 
@@ -95,6 +96,13 @@ public:
   void emitUnwindRaw(int64_t Offset,
                      const SmallVectorImpl<uint8_t> &Opcodes);
 
+  // Current code mode, tracked from .code 16/.code 32 (the asm
+  // printer emits one at every function entry label) and
+  // .thumb_func.  Only used to propagate Thumb mode to the EHABI
+  // FnStart label below; desktop Windows is Thumb-only and its
+  // WinEH path never reads this.
+  void setIsThumb(bool Val) { IsThumb = Val; }
+
 private:
   void EHReset();
   void EmitPersonalityFixup(StringRef Name);
@@ -115,6 +123,7 @@ private:
   int64_t PendingOffset; // Offset: (final $sp) - (emitted $sp).
   bool UsedFP;
   bool CantUnwind;
+  bool IsThumb = false;
   SmallVector<uint8_t, 64> Opcodes;
   UnwindOpcodeAssembler UnwindOpAsm;
 };
@@ -191,6 +200,18 @@ void ARMWinCOFFStreamer::EHReset() {
 void ARMWinCOFFStreamer::emitFnStart() {
   assert(FnStart == nullptr);
   FnStart = getContext().createTempSymbol();
+  // Propagate Thumb mode to the FnStart label so the .exidx entry's
+  // prel31 decodes to an odd function address for a Thumb function.
+  // The personality derives the landing pad address from the region
+  // start (this address) plus an offset, so an even FnStart would
+  // resume a Thumb landing pad in ARM mode.  FnStart is a temporary
+  // symbol, so the COFF writer puts the LSB in the PREL31 addend
+  // (WinCOFFObjectWriter::recordRelocation); the linker's exidx
+  // sort decodes/re-encodes prel31 and preserves the odd value,
+  // and libunwind strips the LSB when searching.  This mirrors
+  // ELF, where the function symbol value itself is odd.
+  if (IsThumb)
+    getAssembler().setIsThumbFunc(FnStart);
   emitLabel(FnStart);
 }
 
@@ -431,6 +452,8 @@ public:
     return static_cast<ARMWinCOFFStreamer &>(Streamer);
   }
   void emitThumbFunc(MCSymbol *Symbol) override;
+  void emitCode16() override { getStreamer().setIsThumb(true); }
+  void emitCode32() override { getStreamer().setIsThumb(false); }
 
   // ARM EHABI callbacks. Only driven for WinCE (ExceptionsType ==
   // ARM); on desktop Windows these directives were previously
@@ -502,6 +525,10 @@ private:
 
 void ARMTargetWinCOFFStreamer::emitThumbFunc(MCSymbol *Symbol) {
   getStreamer().getAssembler().setIsThumbFunc(Symbol);
+  // .thumb_func immediately precedes the function label (and the
+  // .fnstart that follows it), so the current function is Thumb
+  // even if no .code 16 was seen (hand-written assembly).
+  getStreamer().setIsThumb(true);
 }
 
 // Helper function to common out unwind code setup for those codes that can

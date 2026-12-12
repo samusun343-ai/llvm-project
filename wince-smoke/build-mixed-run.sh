@@ -1,0 +1,109 @@
+#!/bin/sh
+# Build mixed-run.exe: mixed_run.cpp compiled twice -- once for
+# the WinCE default (ARM mode, contains main) and once with
+# -mthumb (Thumb-1) -- linked into one executable with crt0 +
+# libc-min + libc++ + libc++abi + libunwind + compiler-rt
+# builtins + coredll import library.  ARM/Thumb interworking
+# sample; see design/mixed.md.
+#
+# The link itself is an ARM-mode link (no -mthumb at link time):
+# the entry point is the ARM crt0/mainCRTStartup, so the PE entry
+# RVA stays even and check_pe.py applies unchanged.  Thumb-ness
+# of the Thumb TU's functions is carried by their symbol value
+# LSB, not by a link flag.
+#
+# Inputs (environment, defaults match the CI layout):
+#   CLANG     just-built clang with the WinCE target
+#             (default: build/bin/clang)
+#   DLLTOOL   llvm-dlltool from the same build
+#             (default: build/bin/llvm-dlltool)
+#   NM        llvm-nm from the same build (default: build/bin/llvm-nm)
+#   BUILTINS  libclang_rt.builtins archive for armv5te-unknown-wince
+#             (required; CI records its path in builtins-archive.txt)
+#   LIBUNWIND libunwind.a, baremetal EHABI build (required)
+#   LIBCXXABI libc++abi.a (required)
+#   LIBCXX    libc++.a (required; runtimes build, cxx_static target)
+#   LIBCXX_INC directory containing the generated libc++ headers
+#             (default: build-runtimes/include/c++/v1)
+#   CRT_LIB   libwince-crt.a      (default: build-sysroot/libwince-crt.a)
+#   LIBC_LIB  libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
+#   OUT_DIR   output directory    (default: build-sysroot)
+#
+# Archive order matches build-cxx-run.sh.
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SYSROOT_DIR="$SCRIPT_DIR/../wince-sysroot"
+CLANG=${CLANG:-build/bin/clang}
+DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
+NM=${NM:-build/bin/llvm-nm}
+CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
+LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
+LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
+OUT_DIR=${OUT_DIR:-build-sysroot}
+: "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
+: "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
+: "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
+: "${LIBCXX:?set LIBCXX to the libc++.a path}"
+
+mkdir -p "$OUT_DIR"
+
+# The personalities must come from libunwind itself (same guard
+# as build-ehabi-run.sh): the sample throws across modes, so a
+# stub personality must not silently shadow the real unwinder.
+"$NM" "$LIBUNWIND" > "$OUT_DIR/libunwind-nm.txt"
+for sym in __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 \
+           __aeabi_unwind_cpp_pr2 _Unwind_RaiseException; do
+  grep -Eq " T ${sym}\$" "$OUT_DIR/libunwind-nm.txt" || {
+    echo "libunwind archive does not define $sym" >&2
+    exit 1
+  }
+done
+
+TARGET="-target armv5te-unknown-wince -mfloat-abi=soft"
+INCLUDES="-nostdlibinc -nostdinc++ -I$LIBCXX_INC -I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include"
+
+# -O1 on both TUs: the conditional/tail ARM->Thumb calls in the
+# sample only become a predicated BL / tail B (the forms that
+# need the linker's interworking veneer) with optimisation on.
+# -funwind-tables is explicit so every frame has an .exidx entry.
+# shellcheck disable=SC2086
+"$CLANG" $TARGET $INCLUDES -std=c++20 -O1 -funwind-tables \
+  -Wall -Wextra -DMIXED_ARM_TU \
+  -c "$SCRIPT_DIR/mixed_run.cpp" -o "$OUT_DIR/mixed_arm.o"
+# shellcheck disable=SC2086
+"$CLANG" $TARGET -mthumb $INCLUDES -std=c++20 -O1 -funwind-tables \
+  -Wall -Wextra -DMIXED_THUMB_TU \
+  -c "$SCRIPT_DIR/mixed_run.cpp" -o "$OUT_DIR/mixed_thumb.o"
+
+# The Thumb TU's function symbols must carry the mode in their
+# value LSB (odd), and the ARM TU's must be even.  llvm-nm prints
+# the COFF symbol value; fail loudly here rather than producing
+# an executable that dies in crt0 with no result file.
+"$NM" "$OUT_DIR/mixed_thumb.o" > "$OUT_DIR/mixed-thumb-nm.txt"
+"$NM" "$OUT_DIR/mixed_arm.o" > "$OUT_DIR/mixed-arm-nm.txt"
+grep -Eq "[13579bdf] T thumb_add\$" "$OUT_DIR/mixed-thumb-nm.txt" || {
+  echo "thumb_add symbol value is not odd (Thumb LSB missing)" >&2
+  cat "$OUT_DIR/mixed-thumb-nm.txt" >&2
+  exit 1
+}
+grep -Eq "[02468ace] T arm_add\$" "$OUT_DIR/mixed-arm-nm.txt" || {
+  echo "arm_add symbol value is not even" >&2
+  cat "$OUT_DIR/mixed-arm-nm.txt" >&2
+  exit 1
+}
+
+"$DLLTOOL" -m arm -d "$SYSROOT_DIR/coredll.def" \
+  -l "$OUT_DIR/coredll.lib"
+
+# shellcheck disable=SC2086
+"$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
+  -o "$OUT_DIR/mixed-run.exe" \
+  "$OUT_DIR/mixed_arm.o" "$OUT_DIR/mixed_thumb.o" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$BUILTINS" "$OUT_DIR/coredll.lib" \
+  -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0
+
+echo "built $OUT_DIR/mixed-run.exe"

@@ -585,7 +585,17 @@ public:
     } else {
       uint32_t bit = 0;
       // Pointer to thumb code must have the LSB set, so adjust it.
-      if (ctx.config.machine == ARMNT)
+      // Desktop Windows on ARM is Thumb-only.  WinCE defaults to
+      // ARM-mode code, so the delay IAT initial value stays even
+      // there; only an explicit Thumb entry (--thumb-entry) sets
+      // the LSB, matching the entry-point handling in Writer.cpp.
+      // (The WinCE delay-load thunk itself is still the Thumb-2
+      // form; when it is replaced with an ARM thunk, this gate
+      // should become "never set on WinCE" -- see
+      // design/compiler-gaps.md chapter 1.)
+      if (ctx.config.machine == ARMNT &&
+          (ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI ||
+           ctx.config.thumbEntry))
         bit = 1;
       write32le(buf, (thunk->getRVA() + ctx.config.imageBase) | bit);
     }
@@ -656,7 +666,17 @@ public:
       uint8_t *p = buf + (e.ordinal - baseOrdinal) * 4;
       uint32_t bit = 0;
       // Pointer to thumb code must have the LSB set, so adjust it.
-      if (symtab.machine == ARMNT && !e.data)
+      // Desktop Windows on ARM is Thumb-only.  On WinCE the export
+      // target's mode is already encoded in its symbol value LSB
+      // (odd for a Thumb function, even for ARM; see
+      // WinCOFFObjectWriter::getSymbolValue), so adding the bit
+      // unconditionally would send ARM exports into Thumb mode --
+      // and would corrupt a forwarder string RVA.  Trust the
+      // symbol value there, including for a Thumb-entry DLL: its
+      // Thumb exports are already odd, and an ARM export from such
+      // a DLL must stay even.
+      if (symtab.machine == ARMNT && !e.data &&
+          symtab.ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI)
         bit = 1;
       if (e.forwardChunk) {
         write32le(p, e.forwardChunk->getRVA() | bit);

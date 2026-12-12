@@ -372,13 +372,28 @@ void WinCOFFWriter::defineSection(const MCSectionCOFF &MCSec) {
 }
 
 static uint64_t getSymbolValue(const MCSymbolCOFF &Symbol,
-                               const MCAssembler &Asm) {
+                               const MCAssembler &Asm, bool IsWinCE) {
   if (Symbol.isCommon() && Symbol.isExternal())
     return Symbol.getCommonSize();
 
   uint64_t Res;
   if (!Asm.getSymbolOffset(Symbol, Res))
     return 0;
+
+  // WinCE ARM/Thumb interworking: encode the execution mode in the
+  // symbol value LSB, the same rule ELF uses (ELFWriter::symbolValue).
+  // COFF has no other place to record that a function is Thumb, and
+  // desktop Windows on ARM is Thumb-only so it never needed one.
+  // With the LSB in the symbol value, every reference form that goes
+  // through the symbol -- ADDR32 function pointers, vtable entries,
+  // .CRT$XC* initializer tables, export table entries, branch
+  // relocations -- carries the mode to the linker, which interprets
+  // it in applyRelARM (BL/BLX rewriting) and otherwise propagates it
+  // into the stored pointer value.  ARM functions stay even.
+  // Gated on the WinCE triple so other COFF targets (desktop
+  // Windows ARM/MSVC/MinGW, UEFI) keep even symbol values.
+  if (IsWinCE && Asm.isThumbFunc(&Symbol))
+    Res |= 1;
 
   return Res;
 }
@@ -450,7 +465,8 @@ void WinCOFFWriter::defineSymbol(const MCSymbolCOFF &MCSym) {
   }
 
   if (Local) {
-    Local->Data.Value = getSymbolValue(MCSym, *Asm);
+    Local->Data.Value = getSymbolValue(
+        MCSym, *Asm, getContext().getTargetTriple().isOSWinCE());
 
     auto &SymbolCOFF = static_cast<const MCSymbolCOFF &>(MCSym);
     Local->Data.Type = SymbolCOFF.getType();
@@ -961,6 +977,24 @@ void WinCOFFWriter::recordRelocation(const MCFragment &F, const MCFixup &Fixup,
     COFFSection *Section = SectionMap[TargetSection];
     Reloc.Symb = Section->Symbol;
     FixedValue += Asm->getSymbolOffset(A);
+    // WinCE: a temporary Thumb function symbol (e.g. the EHABI
+    // .fnstart label, or a local .thumb_func label) has no symbol
+    // table entry to carry the mode LSB (see getSymbolValue), and
+    // this relocation is rewritten against the section symbol, so
+    // put the LSB in the addend instead -- the COFF equivalent of
+    // ELF's needsRelocateWithSymbol forcing a symbol relocation.
+    // Only for 4-byte data references (ADDR32/ADDR32NB/REL32 and
+    // the private PREL31/TARGET2 forms), where the addend is part
+    // of the stored value; branch fixups encode their addend in
+    // the instruction and must not gain a stray bit here (the
+    // linker rewrites BL/BLX from the target symbol's LSB, which
+    // for a temporary target it cannot see -- same-section branch
+    // targets are resolved by the assembler instead).
+    if (Fixup.getKind() == FK_Data_4 &&
+        Reloc.Data.Type != COFF::IMAGE_REL_ARM_SECREL &&
+        Reloc.Data.Type != COFF::IMAGE_REL_ARM_SECTION &&
+        getContext().getTargetTriple().isOSWinCE() && Asm->isThumbFunc(&A))
+      FixedValue |= 1;
     // Technically, we should do the final adjustments of FixedValue (below)
     // before picking an offset symbol, otherwise we might choose one which
     // is slightly too far away. The relocations where it really matters

@@ -428,6 +428,37 @@ void OutputSection::splitECChunks() {
   });
 }
 
+// WinCE ARM/Thumb interworking: an ARM-mode conditional BL or a
+// tail B to a Thumb function (odd target RVA; the mode is encoded
+// in the symbol value LSB) cannot be rewritten to BLX immediate
+// in place -- BLX is unconditional and always sets LR -- so it
+// must go through an interworking veneer, which is the same ARM
+// range-extension thunk used for out-of-range branches (ldr pc
+// with the odd target word stored after it; LR is preserved).
+// An unconditional BL is rewritten in place by applyRelARM and
+// needs no veneer.  verifyRanges reports these as "not ok" so the
+// thunk-adding pass runs even when everything is in range, and
+// createThunks redirects them; after redirection the relocation
+// points at the (even) thunk and verification passes.
+static bool needsInterworkingVeneer(const COFFLinkerContext &ctx,
+                                    const SectionChunk *sc,
+                                    const coff_relocation &rel, uint64_t s) {
+  if (ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI ||
+      rel.Type != IMAGE_REL_ARM_BRANCH24 || !(s & 1))
+    return false;
+  ArrayRef<uint8_t> contents = sc->getContents();
+  if (rel.VirtualAddress + 4 > contents.size())
+    return false;
+  uint32_t insn = read32le(contents.data() + rel.VirtualAddress);
+  uint32_t cond = insn >> 28;
+  bool link = insn & 0x01000000;
+  // cond 1111 would already be a BLX encoding, which arrives with
+  // an IMAGE_REL_ARM_BLX24 relocation, not BRANCH24; leave it to
+  // applyRelARM to diagnose rather than veneering it into ARM code
+  // in Thumb mode.
+  return cond != 0xf && !(cond == 0xe && link);
+}
+
 // Check whether the target address S is in range from a relocation
 // of type relType at address P.
 bool Writer::isInRange(uint16_t relType, uint64_t s, uint64_t p, int margin,
@@ -542,10 +573,12 @@ bool Writer::createThunks(OutputSection *os, int margin) {
 
       uint64_t s = sym->getRVA();
 
-      if (isInRange(rel.Type, s, p, margin, machine))
+      if (isInRange(rel.Type, s, p, margin, machine) &&
+          !needsInterworkingVeneer(ctx, sc, rel, s))
         continue;
 
-      // If the target isn't in range, hook it up to an existing or new thunk.
+      // If the target isn't in range (or needs an interworking
+      // veneer), hook it up to an existing or new thunk.
       auto [thunk, wasNew] =
           getThunk(lastThunks, sym, p, rel.Type, margin, machine);
       if (wasNew) {
@@ -665,7 +698,8 @@ bool Writer::verifyRanges(const std::vector<Chunk *> chunks) {
       uint64_t p = sc->getRVA() + rel.VirtualAddress;
       uint64_t s = sym->getRVA();
 
-      if (!isInRange(rel.Type, s, p, 0, machine))
+      if (!isInRange(rel.Type, s, p, 0, machine) ||
+          needsInterworkingVeneer(ctx, sc, rel, s))
         return false;
     }
   }
@@ -1972,8 +2006,11 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
     Defined *entry = cast<Defined>(symtab.entry);
     pe->AddressOfEntryPoint = entry->getRVA();
     // Pointer to thumb code must have the LSB set, so adjust it.
-    // Desktop Windows on ARM is Thumb-only; WinCE defaults to ARM-mode
-    // code and only sets the LSB for an explicit Thumb entry point.
+    // Desktop Windows on ARM is Thumb-only.  On WinCE the entry
+    // symbol value already carries the mode in its LSB (odd for a
+    // Thumb entry function), so this only adds the LSB for an
+    // explicit --thumb-entry whose symbol does not record it
+    // (e.g. an entry point from an object without mode info).
     if (config->machine == ARMNT &&
         (config->subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI ||
          config->thumbEntry))

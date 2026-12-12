@@ -211,9 +211,41 @@ void applyBranch24T(uint8_t *off, int32_t v) {
   uint32_t s = v < 0 ? 1 : 0;
   uint32_t j1 = ((~v >> 23) & 1) ^ s;
   uint32_t j2 = ((~v >> 22) & 1) ^ s;
-  or16(off, (s << 10) | ((v >> 12) & 0x3ff));
+  // Clear the S/imm10 field first: a relocation the assembler
+  // resolved and then forced (WinCE interworking) arrives with the
+  // old offset already encoded, and OR-ing would keep stale bits.
+  // For the usual unresolved case the field is zero anyway.
+  write16le(off, (read16le(off) & 0xf800) | (s << 10) |
+                     ((v >> 12) & 0x3ff));
   // Clear out the J1 and J2 bits which may be set.
   write16le(off + 2, (read16le(off + 2) & 0xd000) | (j1 << 13) | (j2 << 11) | ((v >> 1) & 0x7ff));
+}
+
+// WinCE Thumb BL/BLX to a target whose mode is known from its
+// symbol value LSB (odd = Thumb, even = ARM; see
+// WinCOFFObjectWriter::getSymbolValue).  The compiler emits BL
+// assuming the callee is Thumb and BLX assuming ARM, so rewrite
+// bit 12 of the second halfword (1 = BL, 0 = BLX) to match the
+// actual target.  The immediate fields coincide when the
+// displacement is a multiple of 4 (BL encodes imm11 = disp[11:1],
+// BLX encodes imm10L = disp[11:2] in bits 10:1 with bit 0 zero),
+// except that BLX measures the displacement from Align(PC + 4, 4)
+// rather than PC + 4, which matters when the instruction itself
+// sits at 2 mod 4.
+static void applyThumbBranchWinCE(uint8_t *off, uint64_t s, uint64_t p) {
+  if (s & 1) {
+    // Thumb target: BL.  s is odd, so s - p - 4 is odd and the
+    // encoding drops the LSB, landing on s - 1 in Thumb mode.
+    applyBranch24T(off, int32_t(int64_t(s) - int64_t(p) - 4));
+    or16(off + 2, 0x1000);
+  } else {
+    // ARM target: BLX.  ARM code is 4-byte aligned.
+    if (s & 3)
+      error("WinCE BLX target is not 4-byte aligned");
+    uint64_t pc = (p + 4) & ~uint64_t(3);
+    applyBranch24T(off, int32_t(int64_t(s) - int64_t(pc)));
+    write16le(off + 2, read16le(off + 2) & ~0x1000);
+  }
 }
 
 static void applyBranch24A(uint8_t *off, int32_t v, bool blx) {
@@ -231,8 +263,13 @@ void SectionChunk::applyRelARM(uint8_t *off, uint16_t type, OutputSection *os,
                                uint64_t s, uint64_t p,
                                uint64_t imageBase) const {
   // Pointer to thumb code must have the LSB set. Desktop Windows on ARM
-  // is Thumb-only; WinCE defaults to ARM-mode code, so do not force the
-  // LSB there (function pointers to ARM code must stay even).
+  // is Thumb-only, so force the LSB for executable targets there.
+  // WinCE mixes ARM (default) and Thumb code: the mode is encoded
+  // in the symbol value LSB by the object writer, so s already
+  // carries it and must be propagated unchanged into stored
+  // function pointers (ADDR32/ADDR32NB/MOV32T/REL32 below) --
+  // forcing it would break ARM pointers, clearing it would break
+  // Thumb pointers.
   uint64_t sx = s;
   bool isWinCE = file->symtab.ctx.config.subsystem ==
                  IMAGE_SUBSYSTEM_WINDOWS_CE_GUI;
@@ -248,10 +285,50 @@ void SectionChunk::applyRelARM(uint8_t *off, uint16_t type, OutputSection *os,
     applyMOV32T(off, sx + imageBase);
     break;
   case IMAGE_REL_ARM_BRANCH20T: applyBranch20T(off, sx - p - 4); break;
-  case IMAGE_REL_ARM_BRANCH24T: applyBranch24T(off, sx - p - 4); break;
-  case IMAGE_REL_ARM_BLX23T:    applyBranch24T(off, sx - p - 4); break;
-  case IMAGE_REL_ARM_BRANCH24:  applyBranch24A(off, s - p - 8, false); break;
-  case IMAGE_REL_ARM_BLX24:     applyBranch24A(off, s - p - 8, true); break;
+  case IMAGE_REL_ARM_BRANCH24T:
+  case IMAGE_REL_ARM_BLX23T:
+    // WinCE: the relocation type records what the compiler assumed
+    // (BL = Thumb callee, BLX = ARM callee); the target symbol's
+    // LSB records the truth.  Rewrite to match (see
+    // applyThumbBranchWinCE).  This is also what makes a Thumb
+    // call to an ARM import thunk or a coredll import work.
+    if (isWinCE)
+      applyThumbBranchWinCE(off, s, p);
+    else
+      applyBranch24T(off, sx - p - 4);
+    break;
+  case IMAGE_REL_ARM_BRANCH24:
+    if (isWinCE && (s & 1)) {
+      // ARM BL/B to a Thumb function.  An unconditional BL can be
+      // rewritten in place to BLX immediate (cond 1111, H = bit 1
+      // of the displacement).  A conditional BL or a tail B cannot:
+      // BLX immediate is unconditional and always sets LR, so those
+      // are redirected through an interworking veneer by
+      // Writer::createThunks and must not reach here with the
+      // Thumb target still attached.
+      uint32_t insn = read32le(off);
+      if ((insn >> 28) == 0xe && (insn & 0x01000000)) {
+        write32le(off, (insn & 0x0fffffff) | 0xf0000000);
+        applyBranch24A(off, s - p - 8, true);
+      } else {
+        error("conditional or tail ARM branch to Thumb function in " +
+              toString(file) +
+              " was not redirected through an interworking veneer");
+        applyBranch24A(off, s - p - 8, false);
+      }
+    } else {
+      applyBranch24A(off, s - p - 8, false);
+    }
+    break;
+  case IMAGE_REL_ARM_BLX24:
+    if (isWinCE && !(s & 1)) {
+      // ARM BLX to an ARM function: rewrite to unconditional BL.
+      write32le(off, (read32le(off) & 0x00ffffff) | 0xeb000000);
+      applyBranch24A(off, s - p - 8, false);
+    } else {
+      applyBranch24A(off, s - p - 8, true);
+    }
+    break;
   case IMAGE_REL_ARM_SECTION:
     applySecIdx(off, os, file->symtab.ctx.outputSections.size());
     break;
@@ -905,10 +982,13 @@ const uint8_t armThunk[] = {
 };
 
 // WinCE range extension thunk: ARM code, no Thumb-2. The target
-// address is stored in the following word. Note: COFF symbols do not
-// record ARM vs Thumb mode, so this assumes an ARM-mode target (the
-// WinCE default); a Thumb target reached through a range thunk would
-// need its LSB in the stored word, which we cannot know here.
+// address is stored in the following word. The target symbol value
+// carries the ARM/Thumb mode in its LSB (object writer, WinCE
+// only), so the stored word interworks correctly for a Thumb
+// target as well; loading PC switches mode and LR is preserved,
+// which also makes this thunk the interworking veneer for
+// conditional/tail ARM branches to Thumb functions (see
+// Writer::createThunks).
 const uint8_t armThunkWinCE[] = {
     0x04, 0xf0, 0x1f, 0xe5, // ldr pc, [pc, #-4]
     0x00, 0x00, 0x00, 0x00, // .word target
