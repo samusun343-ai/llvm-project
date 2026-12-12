@@ -1234,6 +1234,25 @@ void createEdataChunks(SymbolTable &symtab, std::vector<Chunk *> &chunks) {
   auto *dir =
       make<ExportDirectoryChunk>(baseOrdinal, maxOrdinal, names.size(), dllName,
                                  addressTab, nameTab, ordinalTab);
+  if (symtab.ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI) {
+    // WinCE runs on ARMv5, where an unaligned LDR does not read the
+    // stored word: it either faults or returns the word rotated by
+    // 8 * (address & 3).  The chunks above default to 1-byte
+    // alignment and are laid out back to back, so the DLL name
+    // string (whose length is arbitrary) decides the alignment of
+    // every table after it.  With an odd-length name the address,
+    // name-pointer and ordinal tables all land at odd RVAs and the
+    // CE loader's GetProcAddress reads rotated RVAs out of them
+    // (observed on device: LoadLibraryW succeeds, the first
+    // GetProcAddressA by name never returns).  Align each table to
+    // its element size; the name strings themselves are byte data
+    // and need no alignment.  Other subsystems keep the historical
+    // packed layout byte for byte.
+    dir->setAlignment(4);
+    addressTab->setAlignment(4);
+    nameTab->setAlignment(4);
+    ordinalTab->setAlignment(2);
+  }
   chunks.push_back(dir);
   chunks.push_back(dllName);
   chunks.push_back(addressTab);

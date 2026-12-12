@@ -336,22 +336,35 @@ int main() {
     return 0;
   }
 
-  /* 0x002: name export. */
-  stage("name-export");
+  /* 0x002: name export.  Resolve and call are separate flushed
+   * stages: dll-run18 stopped after "name-export" with no add=
+   * line, which localised the hang to GetProcAddressA itself
+   * (unaligned export tables, see check_dll_pe.py), not the call
+   * into the DLL.  Keep that distinction explicit. */
+  stage("name-export-resolve");
   add_fn add = (add_fn)GetProcAddressA(mod, "wince_dll_add");
-  std::fprintf(out, "DLL info add=%p\n", (void *)(std::uintptr_t)add);
+  std::fprintf(out, "DLL info add=%p err=%lu\n",
+               (void *)(std::uintptr_t)add, (unsigned long)GetLastError());
   std::fflush(out);
-  if (!add || ((std::uintptr_t)add & 1u) || add(19, 23) != 42)
+  stage("name-export-call");
+  int add_rc = (add && !((std::uintptr_t)add & 1u)) ? add(19, 23) : 0;
+  std::fprintf(out, "DLL info add_rc=%d\n", add_rc);
+  std::fflush(out);
+  if (!add || ((std::uintptr_t)add & 1u) || add_rc != 42)
     fail_mask |= 0x002;
 
   /* 0x004: ordinal export @7, NONAME. */
-  stage("ordinal-export");
+  stage("ordinal-export-resolve");
   one_fn ord = (one_fn)GetProcAddressW(mod, (const WCHAR *)(std::uintptr_t)7);
   void *by_name = GetProcAddressA(mod, "wince_dll_ordinal_fn");
   std::fprintf(out, "DLL info ordinal7=%p by_name=%p\n",
                (void *)(std::uintptr_t)ord, by_name);
   std::fflush(out);
-  if (!ord || ((std::uintptr_t)ord & 1u) || ord(6) != 43 || by_name != nullptr)
+  stage("ordinal-export-call");
+  int ord_rc = (ord && !((std::uintptr_t)ord & 1u)) ? ord(6) : 0;
+  std::fprintf(out, "DLL info ordinal7_rc=%d\n", ord_rc);
+  std::fflush(out);
+  if (!ord || ((std::uintptr_t)ord & 1u) || ord_rc != 43 || by_name != nullptr)
     fail_mask |= 0x004;
 
   /* 0x008: DLL runtime state. */

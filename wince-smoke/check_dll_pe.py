@@ -8,7 +8,12 @@ Verifies, without running the binary:
     ordinal-only export @7 exists in the address table but not in
     the name table (NONAME), every export RVA is even (ARM mode;
     the pre-mixed.md unconditional |1 would make these odd) and
-    points inside .text.
+    points inside .text.  The directory and its address/name
+    tables are 4-byte aligned and the ordinal table 2-byte aligned:
+    on ARMv5 an unaligned LDR faults or returns the stored word
+    rotated, so packed tables after an odd-length DLL name string
+    make the CE GetProcAddress read garbage RVAs (dll-run18:
+    LoadLibraryW OK, first GetProcAddressA never returned).
   * Base relocation directory present (the DLL will not load at its
     preferred ImageBase in a CE slot; absolute pointers depend on
     .reloc being emitted -- whether the CE loader applies it is the
@@ -96,6 +101,14 @@ def main(path):
      addr_funcs, addr_names, addr_ordinals) = struct.unpack_from(
         "<IIHHIIIIIII", data, eoff)
     assert nfuncs >= 1 and nnames >= 1, "empty export table"
+    assert export_rva % 4 == 0, \
+        f"export directory RVA {export_rva:#x} not 4-byte aligned"
+    assert addr_funcs % 4 == 0, \
+        f"export address table RVA {addr_funcs:#x} not 4-byte aligned"
+    assert addr_names % 4 == 0, \
+        f"export name pointer table RVA {addr_names:#x} not 4-byte aligned"
+    assert addr_ordinals % 2 == 0, \
+        f"export ordinal table RVA {addr_ordinals:#x} not 2-byte aligned"
     func_rvas = [struct.unpack_from("<I", data, rva_to_off(addr_funcs + 4 * i))[0]
                  for i in range(nfuncs)]
     name_to_ordinal = {}
