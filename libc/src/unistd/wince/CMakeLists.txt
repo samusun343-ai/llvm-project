@@ -606,3 +606,59 @@ add_entrypoint_object(
     libc.src.__support.macros.config
 )
 
+
+add_entrypoint_object(
+  pipe
+  SRCS
+    pipe.cpp
+  HDRS
+    ../pipe.h
+  DEPENDS
+    libc.include.unistd
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  pipe2
+  SRCS
+    pipe2.cpp
+  HDRS
+    ../pipe2.h
+  DEPENDS
+    libc.include.unistd
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  gethostname
+  SRCS
+    gethostname.cpp
+  HDRS
+    ../gethostname.h
+  DEPENDS
+    libc.include.unistd
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _pipe
+  SRCS
+    _pipe.cpp
+  HDRS
+    ../_pipe.h
+  DEPENDS
+    libc.include.unistd
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)

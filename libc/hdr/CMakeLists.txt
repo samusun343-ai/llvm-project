@@ -196,6 +196,33 @@ add_proxy_header_library(
 )
 
 add_proxy_header_library(
+  poll_macros
+  HDRS
+    poll_macros.h
+  FULL_BUILD_DEPENDS
+    libc.include.poll
+    libc.include.llvm-libc-macros.poll-macros
+)
+
+add_proxy_header_library(
+  netdb_macros
+  HDRS
+    netdb_macros.h
+  FULL_BUILD_DEPENDS
+    libc.include.netdb
+    libc.include.llvm-libc-macros.netdb_macros
+)
+
+add_proxy_header_library(
+  sys_select_macros
+  HDRS
+    sys_select_macros.h
+  FULL_BUILD_DEPENDS
+    libc.include.sys_select
+    libc.include.llvm-libc-macros.sys_select_macros
+)
+
+add_proxy_header_library(
   sys_socket_macros
   HDRS
     sys_socket_macros.h

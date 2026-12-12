@@ -11,6 +11,8 @@
 
 #ifdef __linux__
 #include "linux/sys-socket-macros.h"
+#elif defined(__WINCE__)
+#include "wince/sys-socket-macros.h"
 #endif
 
 #endif // LLVM_LIBC_MACROS_SYS_SOCKET_MACROS_H

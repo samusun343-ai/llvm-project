@@ -36,10 +36,12 @@ if(${LIBC_TARGET_OS} STREQUAL "linux")
   add_subdirectory(sys)
   add_subdirectory(termios)
 elseif(${LIBC_TARGET_OS} STREQUAL "wince")
-  # Stage L3 POSIX/file surface, stage L4 pthread/sched
-  # (design/libc-migration.md).
+  # Stage L3 POSIX/file surface, stage L4 pthread/sched, stage
+  # L5 socket/netdb/poll (design/libc-migration.md).
   add_subdirectory(dirent)
   add_subdirectory(fcntl)
+  add_subdirectory(netdb)
+  add_subdirectory(poll)
   add_subdirectory(pthread)
   add_subdirectory(sched)
   add_subdirectory(sys)

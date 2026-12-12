@@ -133,6 +133,57 @@ struct MEMORY_BASIC_INFORMATION {
   DWORD type;
 };
 
+// ws2.dll socket types (stage L5, design/socket.md).  The device
+// entry points are declared below under __wince_ws2_* names: the
+// POSIX names (socket, bind, select, ...) are the libc entrypoints
+// themselves, so the imports must not share them.  Renaming is free
+// because ws2.def imports by ordinal NONAME -- the .def name is
+// purely the local symbol.  Only the subset the socket layer calls
+// is declared; notably absent from the device (82 exports checked
+// against the generated ws2.def, ordinal numbers only):
+// inet_pton, inet_ntop, poll, gai_strerror, WSADuplicateSocket.
+// gethostbyname/getservbyname exist but are not imported: the
+// socket layer synthesises hostent/servent over getaddrinfo.
+using WINCE_SOCKET = uint32_t; // pointer-sized on the 32-bit target
+inline constexpr WINCE_SOCKET WINCE_INVALID_SOCKET = ~WINCE_SOCKET(0);
+inline constexpr int WINCE_SOCKET_ERROR = -1;
+// WSADATA: opaque.  The desktop layout is ~400 bytes; the CE layout
+// is unmeasured, so reserve a generous 1024 bytes and never read
+// fields back (only WSAStartup's return code matters here).
+struct WINCE_WSADATA {
+  unsigned char opaque[1024];
+};
+// Winsock fd_set: count + array of SOCKETs (NOT the POSIX bitmask;
+// the socket layer translates).  Device FD_SETSIZE is taken as 64.
+inline constexpr int WINCE_FD_SETSIZE = 64;
+struct WINCE_FD_SET {
+  unsigned int fd_count;
+  WINCE_SOCKET fd_array[WINCE_FD_SETSIZE];
+};
+// Device addrinfo (ADDRINFOA layout): ai_canonname comes BEFORE
+// ai_addr, unlike the POSIX struct.  The socket layer translates
+// into its own allocation; never expose this.
+struct WINCE_ADDRINFO {
+  int ai_flags;
+  int ai_family;
+  int ai_socktype;
+  int ai_protocol;
+  size_t ai_addrlen;
+  char *ai_canonname;
+  void *ai_addr; // struct sockaddr, device layout == public layout
+  WINCE_ADDRINFO *ai_next;
+};
+// Device timeval for ws2 select: two 32-bit longs.  The public
+// struct timeval has a 64-bit tv_sec, so it must never be passed
+// to the device directly (the socket layer converts).
+struct WINCE_TIMEVAL {
+  int32_t tv_sec;
+  int32_t tv_usec;
+};
+// ioctlsocket commands (Winsock contract values).
+inline constexpr uint32_t WINCE_FIONBIO = 0x8004667Eu;
+inline constexpr uint32_t WINCE_FIONREAD = 0x4004667Fu;
+
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
 
@@ -357,6 +408,75 @@ size_t __wince_utf8_to_utf16_len(const char *src);
 size_t __wince_utf8_to_utf16(uint16_t *dst, size_t dst_cap, const char *src);
 size_t __wince_utf16_to_utf8_len(const uint16_t *src);
 size_t __wince_utf16_to_utf8(char *dst, size_t dst_cap, const uint16_t *src);
+
+// ws2.dll entry points (ordinals from the generated ws2.def; the
+// import library generated from that .def binds these names).
+LIBC_WINCE_API int __wince_ws2_WSAStartup(
+    uint16_t version, LIBC_NAMESPACE::wince::WINCE_WSADATA *data); // ws2 @38
+LIBC_WINCE_API int __wince_ws2_WSACleanup(void);                   // ws2 @8
+LIBC_WINCE_API int __wince_ws2_WSAGetLastError(void);              // ws2 @17
+LIBC_WINCE_API LIBC_NAMESPACE::wince::WINCE_SOCKET
+__wince_ws2_socket(int af, int type, int protocol); // ws2 @82
+LIBC_WINCE_API int __wince_ws2_closesocket(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s); // ws2 @49
+LIBC_WINCE_API int
+__wince_ws2_bind(LIBC_NAMESPACE::wince::WINCE_SOCKET s, const void *addr,
+                 int addrlen); // ws2 @48
+LIBC_WINCE_API int __wince_ws2_listen(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                      int backlog); // ws2 @71
+LIBC_WINCE_API LIBC_NAMESPACE::wince::WINCE_SOCKET
+__wince_ws2_accept(LIBC_NAMESPACE::wince::WINCE_SOCKET s, void *addr,
+                   int *addrlen); // ws2 @47
+LIBC_WINCE_API int
+__wince_ws2_connect(LIBC_NAMESPACE::wince::WINCE_SOCKET s, const void *addr,
+                    int addrlen); // ws2 @50
+LIBC_WINCE_API int __wince_ws2_send(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                    const char *buf, int len,
+                                    int flags); // ws2 @77
+LIBC_WINCE_API int __wince_ws2_recv(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                    char *buf, int len,
+                                    int flags); // ws2 @74
+LIBC_WINCE_API int __wince_ws2_sendto(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                      const char *buf, int len, int flags,
+                                      const void *addr,
+                                      int addrlen); // ws2 @78
+LIBC_WINCE_API int __wince_ws2_recvfrom(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                        char *buf, int len, int flags,
+                                        void *addr, int *addrlen); // ws2 @75
+LIBC_WINCE_API int __wince_ws2_shutdown(LIBC_NAMESPACE::wince::WINCE_SOCKET s,
+                                        int how); // ws2 @81
+LIBC_WINCE_API int __wince_ws2_setsockopt(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s, int level, int optname,
+    const char *optval, int optlen); // ws2 @80
+LIBC_WINCE_API int __wince_ws2_getsockopt(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s, int level, int optname,
+    char *optval, int *optlen); // ws2 @63
+LIBC_WINCE_API int __wince_ws2_getsockname(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s, void *addr,
+    int *addrlen); // ws2 @62
+LIBC_WINCE_API int __wince_ws2_getpeername(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s, void *addr,
+    int *addrlen); // ws2 @57
+LIBC_WINCE_API int __wince_ws2_select(
+    int nfds, LIBC_NAMESPACE::wince::WINCE_FD_SET *readfds,
+    LIBC_NAMESPACE::wince::WINCE_FD_SET *writefds,
+    LIBC_NAMESPACE::wince::WINCE_FD_SET *exceptfds,
+    const LIBC_NAMESPACE::wince::WINCE_TIMEVAL *timeout); // ws2 @76
+LIBC_WINCE_API int __wince_ws2_ioctlsocket(
+    LIBC_NAMESPACE::wince::WINCE_SOCKET s, long cmd,
+    unsigned long *argp); // ws2 @70
+LIBC_WINCE_API int __wince_ws2_getaddrinfo(
+    const char *node, const char *service,
+    const LIBC_NAMESPACE::wince::WINCE_ADDRINFO *hints,
+    LIBC_NAMESPACE::wince::WINCE_ADDRINFO **res); // ws2 @52
+LIBC_WINCE_API void __wince_ws2_freeaddrinfo(
+    LIBC_NAMESPACE::wince::WINCE_ADDRINFO *res); // ws2 @51
+LIBC_WINCE_API int __wince_ws2_getnameinfo(const void *addr, int addrlen,
+                                           char *host, int hostlen,
+                                           char *serv, int servlen,
+                                           int flags); // ws2 @56
+LIBC_WINCE_API int __wince_ws2_gethostname(char *name,
+                                           int namelen); // ws2 @55
 
 } // extern "C"
 

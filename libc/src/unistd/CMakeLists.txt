@@ -454,3 +454,13 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.pause
 )
+
+# _pipe is the MSVC name for pipe, WinCE-only (stage L5).
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_entrypoint_object(
+    _pipe
+    ALIAS
+    DEPENDS
+      .wince._pipe
+  )
+endif()

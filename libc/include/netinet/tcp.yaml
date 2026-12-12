@@ -4,6 +4,8 @@ standards:
 macros:
   - macro_name: TCP_NODELAY
     macro_value: 1
+  - macro_name: TCP_MAXSEG
+    macro_value: 2
 types: []
 enums: []
 objects: []

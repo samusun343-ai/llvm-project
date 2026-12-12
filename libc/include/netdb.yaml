@@ -1,0 +1,143 @@
+header: netdb.h
+standards:
+  - posix
+public_includes:
+  - sys/socket.h
+  - netinet/in.h
+macros:
+  - macro_name: AI_PASSIVE
+    macro_header: netdb-macros.h
+  - macro_name: AI_CANONNAME
+    macro_header: netdb-macros.h
+  - macro_name: AI_NUMERICHOST
+    macro_header: netdb-macros.h
+  - macro_name: AI_NUMERICSERV
+    macro_header: netdb-macros.h
+  - macro_name: AI_ALL
+    macro_header: netdb-macros.h
+  - macro_name: AI_ADDRCONFIG
+    macro_header: netdb-macros.h
+  - macro_name: AI_V4MAPPED
+    macro_header: netdb-macros.h
+  - macro_name: NI_MAXHOST
+    macro_header: netdb-macros.h
+  - macro_name: NI_MAXSERV
+    macro_header: netdb-macros.h
+  - macro_name: NI_NOFQDN
+    macro_header: netdb-macros.h
+  - macro_name: NI_NUMERICHOST
+    macro_header: netdb-macros.h
+  - macro_name: NI_NAMEREQD
+    macro_header: netdb-macros.h
+  - macro_name: NI_NUMERICSERV
+    macro_header: netdb-macros.h
+  - macro_name: NI_DGRAM
+    macro_header: netdb-macros.h
+  - macro_name: EAI_BADFLAGS
+    macro_header: netdb-macros.h
+  - macro_name: EAI_NONAME
+    macro_header: netdb-macros.h
+  - macro_name: EAI_AGAIN
+    macro_header: netdb-macros.h
+  - macro_name: EAI_FAIL
+    macro_header: netdb-macros.h
+  - macro_name: EAI_FAMILY
+    macro_header: netdb-macros.h
+  - macro_name: EAI_SOCKTYPE
+    macro_header: netdb-macros.h
+  - macro_name: EAI_SERVICE
+    macro_header: netdb-macros.h
+  - macro_name: EAI_MEMORY
+    macro_header: netdb-macros.h
+  - macro_name: EAI_SYSTEM
+    macro_header: netdb-macros.h
+  - macro_name: EAI_OVERFLOW
+    macro_header: netdb-macros.h
+  - macro_name: HOST_NOT_FOUND
+    macro_header: netdb-macros.h
+  - macro_name: TRY_AGAIN
+    macro_header: netdb-macros.h
+  - macro_name: NO_RECOVERY
+    macro_header: netdb-macros.h
+  - macro_name: NO_DATA
+    macro_header: netdb-macros.h
+  - macro_name: h_addr
+    macro_header: netdb-macros.h
+types:
+  - type_name: struct_addrinfo
+  - type_name: struct_hostent
+  - type_name: struct_servent
+  - type_name: struct_sockaddr
+  - type_name: socklen_t
+enums: []
+objects:
+  - object_name: h_errno
+    object_type: int
+functions:
+  - name: getaddrinfo
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const char *__restrict
+      - type: const char *__restrict
+      - type: const struct addrinfo *__restrict
+      - type: struct addrinfo **__restrict
+  - name: freeaddrinfo
+    standards:
+      - posix
+    return_type: void
+    arguments:
+      - type: struct addrinfo *
+  - name: gai_strerror
+    standards:
+      - posix
+    return_type: const char *
+    arguments:
+      - type: int
+  - name: getnameinfo
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const struct sockaddr *__restrict
+      - type: socklen_t
+      - type: char *__restrict
+      - type: socklen_t
+      - type: char *__restrict
+      - type: socklen_t
+      - type: int
+  - name: gethostbyname
+    standards:
+      - posix
+    return_type: struct hostent *
+    arguments:
+      - type: const char *
+  - name: gethostbyaddr
+    standards:
+      - posix
+    return_type: struct hostent *
+    arguments:
+      - type: const void *
+      - type: socklen_t
+      - type: int
+  - name: hstrerror
+    standards:
+      - llvm_libc_ext
+    return_type: const char *
+    arguments:
+      - type: int
+  - name: getservbyname
+    standards:
+      - posix
+    return_type: struct servent *
+    arguments:
+      - type: const char *
+      - type: const char *
+  - name: getservbyport
+    standards:
+      - posix
+    return_type: struct servent *
+    arguments:
+      - type: int
+      - type: const char *

@@ -65,6 +65,24 @@ add_header(
 )
 
 add_header(
+  sys_socket_macros
+  HDR
+    sys-socket-macros.h
+)
+
+add_header(
+  poll-macros
+  HDR
+    poll-macros.h
+)
+
+add_header(
+  netdb_macros
+  HDR
+    netdb-macros.h
+)
+
+add_header(
   sched_macros
   HDR
     sched-macros.h

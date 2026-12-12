@@ -20,6 +20,12 @@
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
 
+// Weak hook into the socket layer (stage L5), as in the fd
+// table: ioctl-only programs do not pull it (or ws2) in.  A
+// SOCKET fd can only exist when that layer is linked.
+extern "C" __attribute__((weak)) int __wince_socket_fionread(uintptr_t sock,
+                                                              int *bytes_out);
+
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, ioctl, (int fd, unsigned long request, ...)) {
@@ -70,7 +76,21 @@ LLVM_LIBC_FUNCTION(int, ioctl, (int fd, unsigned long request, ...)) {
       *static_cast<int *>(arg) = avail > 0 ? static_cast<int>(avail) : 0;
       return 0;
     }
-    // Socket FIONREAD arrives with the socket stage (L5).
+    if (wince::fd_kind(fd) == wince::FdKind::SOCKET &&
+        __wince_socket_fionread != nullptr) {
+      auto sock = wince::fd_socket(fd);
+      if (!sock.has_value()) {
+        libc_errno = sock.error();
+        return -1;
+      }
+      int rc = __wince_socket_fionread(sock.value(),
+                                       static_cast<int *>(arg));
+      if (rc != 0) {
+        libc_errno = rc;
+        return -1;
+      }
+      return 0;
+    }
     *static_cast<int *>(arg) = 0;
     return 0;
   }

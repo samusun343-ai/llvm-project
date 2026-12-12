@@ -2,7 +2,11 @@
 # libc-min -> LLVM libc migration (design/libc-migration.md).
 #
 # L4 adds the pthread/sched surface and switches the thread mode
-# to PLATFORM (config.json).  L1 was the smallest set that links and runs a hello-equivalent
+# to PLATFORM (config.json).  L5 adds the socket/netdb surface
+# over ws2.dll (fd-table socket fds, local SO_RCVTIMEO/SNDTIMEO,
+# select/poll, loopback socketpair/pipe); the socket OS layer is
+# a separate object reached through weak hooks, so socket-free
+# programs import nothing from ws2.  L1 was the smallest set that links and runs a hello-equivalent
 # program.  L2 adds printf/scanf in full, strtod and friends,
 # minimal locale (C/POSIX), basic time, setjmp, synchronous
 # signal, the wide surface (2-byte wchar_t) and libm.  L3 adds
@@ -578,6 +582,68 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.sched.sched_yield
     libc.src.sched.sched_get_priority_max
     libc.src.sched.sched_get_priority_min
+
+    # sys/socket.h entrypoints (stage L5; ws2.dll ordinal imports
+    # under __wince_ws2_* names, Winsock constant values)
+    libc.src.sys.socket.socket
+    libc.src.sys.socket.socketpair
+    libc.src.sys.socket.bind
+    libc.src.sys.socket.listen
+    libc.src.sys.socket.accept
+    libc.src.sys.socket.accept4
+    libc.src.sys.socket.connect
+    libc.src.sys.socket.send
+    libc.src.sys.socket.sendto
+    libc.src.sys.socket.sendmsg
+    libc.src.sys.socket.recv
+    libc.src.sys.socket.recvfrom
+    libc.src.sys.socket.recvmsg
+    libc.src.sys.socket.shutdown
+    libc.src.sys.socket.setsockopt
+    libc.src.sys.socket.getsockopt
+    libc.src.sys.socket.getsockname
+    libc.src.sys.socket.getpeername
+
+    # sys/select.h + poll.h entrypoints (stage L5; 64-socket
+    # chunk polling past the device fd_set size)
+    libc.src.sys.select.select
+    libc.src.sys.select.pselect
+    libc.src.poll.poll
+    libc.src.poll.ppoll
+
+    # netdb.h entrypoints (stage L5; numeric/localhost/NULL
+    # answered locally, device addrinfo layout translated)
+    libc.src.netdb.getaddrinfo
+    libc.src.netdb.freeaddrinfo
+    libc.src.netdb.gai_strerror
+    libc.src.netdb.getnameinfo
+    libc.src.netdb.gethostbyname
+    libc.src.netdb.gethostbyaddr
+    libc.src.netdb.hstrerror
+    libc.src.netdb.getservbyname
+    libc.src.netdb.getservbyport
+    libc.src.netdb.h_errno
+
+    # arpa/inet.h + netinet/in.h entrypoints (stage L5; generic
+    # implementations, no ws2 pull for address text conversion)
+    libc.src.arpa.inet.htonl
+    libc.src.arpa.inet.htons
+    libc.src.arpa.inet.ntohl
+    libc.src.arpa.inet.ntohs
+    libc.src.arpa.inet.inet_addr
+    libc.src.arpa.inet.inet_aton
+    libc.src.arpa.inet.inet_ntop
+    libc.src.arpa.inet.inet_pton
+    libc.src.arpa.inet.inet_ntoa
+    libc.src.netinet.in6addr_any
+    libc.src.netinet.in6addr_loopback
+
+    # unistd.h socket-backed entrypoints (stage L5; pipe is a
+    # loopback socketpair, _pipe is its MSVC name)
+    libc.src.unistd.pipe
+    libc.src.unistd.pipe2
+    libc.src.unistd._pipe
+    libc.src.unistd.gethostname
 
     # internal entrypoints: crt0 contract (startup/wince)
     libc.startup.wince.init

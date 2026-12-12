@@ -1064,8 +1064,26 @@ add_header_macro(
   DEPENDS
     .llvm-libc-types.struct_pollfd
     .llvm-libc-types.nfds_t
+    .llvm-libc-types.struct_timespec
+    .llvm-libc-types.sigset_t
     .llvm-libc-macros.poll-macros
   )
+
+add_header_macro(
+  netdb
+  ../libc/include/netdb.yaml
+  netdb.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.netdb_macros
+    .llvm-libc-types.socklen_t
+    .llvm-libc-types.struct_addrinfo
+    .llvm-libc-types.struct_hostent
+    .llvm-libc-types.struct_servent
+    .llvm-libc-types.struct_sockaddr
+    .netinet_in
+    .sys_socket
+)
 
 add_header_macro(
   nl_types

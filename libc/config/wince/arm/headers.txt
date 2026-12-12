@@ -40,4 +40,14 @@ set(TARGET_PUBLIC_HEADERS
     # drop off the sysroot extension list)
     libc.include.pthread
     libc.include.sched
+    # Stage L5 socket headers (generated; Winsock constant values
+    # via wince macro headers, libc-min copies drop off the
+    # sysroot extension list)
+    libc.include.sys_socket
+    libc.include.sys_select
+    libc.include.poll
+    libc.include.netdb
+    libc.include.arpa_inet
+    libc.include.netinet_in
+    libc.include.netinet_tcp
 )

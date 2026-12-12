@@ -74,6 +74,36 @@ add_entrypoint_object(
 
 
 add_entrypoint_object(
+  inet_pton
+  SRCS
+    inet_pton.cpp
+  HDRS
+    inet_pton.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.hdr.sys_socket_macros
+    libc.include.arpa_inet
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.net.address
+)
+
+add_entrypoint_object(
+  inet_ntoa
+  SRCS
+    inet_ntoa.cpp
+  HDRS
+    inet_ntoa.h
+  DEPENDS
+    libc.hdr.inet_address_macros
+    libc.hdr.types.struct_in_addr
+    libc.include.arpa_inet
+    libc.src.__support.CPP.span
+    libc.src.__support.common
+    libc.src.__support.net.address
+)
+
+add_entrypoint_object(
   ntohl
   SRCS
     ntohl.cpp

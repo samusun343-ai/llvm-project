@@ -36,6 +36,17 @@ cpp::optional<in_addr_t> inet_addr(const char *cp);
 /// false and does not modify the buffer.
 [[nodiscard]] bool ipv6_to_str(const struct in6_addr &src, cpp::span<char> dst);
 
+/// Strict dotted-quad parser for inet_pton(AF_INET): four decimal
+/// parts, no octal/hex/short forms (those are inet_aton's grammar).
+/// Writes the four address bytes in network order.
+[[nodiscard]] bool ipv4_from_str(const char *src, uint8_t out[4]);
+
+/// IPv6 text parser for inet_pton(AF_INET6): hex groups, one "::"
+/// compression (which must compress at least one group), and an
+/// embedded dotted-quad tail counting as two groups.  Writes the
+/// sixteen address bytes in network order.
+[[nodiscard]] bool ipv6_from_str(const char *src, uint8_t out[16]);
+
 } // namespace net
 } // namespace LIBC_NAMESPACE_DECL
 

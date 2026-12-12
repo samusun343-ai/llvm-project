@@ -1,8 +1,11 @@
 if(${LIBC_TARGET_OS} STREQUAL "wince")
-  # Stage L3 subset; the rest is Linux-only for now.
+  # Stage L3 subset plus stage L5 select/socket; the rest is
+  # Linux-only for now.
   add_subdirectory(file)
   add_subdirectory(ioctl)
   add_subdirectory(mman)
+  add_subdirectory(select)
+  add_subdirectory(socket)
   add_subdirectory(stat)
   add_subdirectory(statvfs)
   add_subdirectory(time)

@@ -223,5 +223,127 @@ bool ipv6_to_str(const struct in6_addr &src, cpp::span<char> dst) {
   return true;
 }
 
+namespace {
+
+bool parse_ipv4_strict(const char *src, uint8_t out[4]) {
+  const char *p = src;
+  for (int i = 0; i < 4; ++i) {
+    if (*p < '0' || *p > '9')
+      return false;
+    unsigned val = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+      val = val * 10 + static_cast<unsigned>(*p - '0');
+      if (val > 255 || ++digits > 3)
+        return false;
+      ++p;
+    }
+    out[i] = static_cast<uint8_t>(val);
+    if (i < 3) {
+      if (*p != '.')
+        return false;
+      ++p;
+    }
+  }
+  return *p == '\0';
+}
+
+int hex_digit(char c) {
+  if (c >= '0' && c <= '9')
+    return c - '0';
+  if (c >= 'a' && c <= 'f')
+    return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F')
+    return c - 'A' + 10;
+  return -1;
+}
+
+const char *find_char(const char *p, char c) {
+  for (; *p != '\0'; ++p)
+    if (*p == c)
+      return p;
+  return nullptr;
+}
+
+} // anonymous namespace
+
+bool ipv4_from_str(const char *src, uint8_t out[4]) {
+  return parse_ipv4_strict(src, out);
+}
+
+bool ipv6_from_str(const char *src, uint8_t out[16]) {
+  uint16_t groups[8];
+  int ngroups = 0;
+  int double_colon = -1; // group index where "::" sits
+  const char *p = src;
+  if (p[0] == ':' && p[1] == ':') {
+    double_colon = 0;
+    p += 2;
+    if (*p == '\0') {
+      for (int i = 0; i < 16; ++i)
+        out[i] = 0;
+      return true;
+    }
+  } else if (*p == ':') {
+    return false;
+  }
+  while (*p != '\0') {
+    if (ngroups >= 8)
+      return false;
+    // Embedded IPv4 tail counts as two groups.
+    const char *dot = find_char(p, '.');
+    const char *colon = find_char(p, ':');
+    if (dot != nullptr && (colon == nullptr || dot < colon)) {
+      uint8_t v4[4];
+      if (ngroups > 6 || !parse_ipv4_strict(p, v4))
+        return false;
+      groups[ngroups++] = static_cast<uint16_t>((v4[0] << 8) | v4[1]);
+      groups[ngroups++] = static_cast<uint16_t>((v4[2] << 8) | v4[3]);
+      break;
+    }
+    unsigned val = 0;
+    int digits = 0;
+    while (hex_digit(*p) >= 0) {
+      val = val * 16 + static_cast<unsigned>(hex_digit(*p));
+      if (val > 0xFFFF || ++digits > 4)
+        return false;
+      ++p;
+    }
+    if (digits == 0)
+      return false;
+    groups[ngroups++] = static_cast<uint16_t>(val);
+    if (*p == '\0')
+      break;
+    if (*p != ':')
+      return false;
+    ++p;
+    if (*p == ':') {
+      if (double_colon >= 0)
+        return false;
+      double_colon = ngroups;
+      ++p;
+      if (*p == '\0')
+        break;
+    } else if (*p == '\0') {
+      return false; // trailing single ':'
+    }
+  }
+  if (double_colon < 0) {
+    if (ngroups != 8)
+      return false;
+  } else if (ngroups >= 8) {
+    return false; // "::" must compress at least one group
+  }
+  for (int i = 0; i < 16; ++i)
+    out[i] = 0;
+  int zeros = 8 - ngroups;
+  for (int i = 0; i < ngroups; ++i) {
+    int pos = (double_colon >= 0 && i >= double_colon) ? i + zeros : i;
+    out[pos * 2] = static_cast<uint8_t>(groups[i] >> 8);
+    out[pos * 2 + 1] = static_cast<uint8_t>(groups[i]);
+  }
+  return true;
+}
+
 } // namespace net
 } // namespace LIBC_NAMESPACE_DECL

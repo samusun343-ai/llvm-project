@@ -122,20 +122,20 @@ if [ "$LIBC_FLAVOR" = llvm ]; then
   fi
   # WinCE extension headers: surface LLVM libc does not generate.
   # windows.h/io.h/direct.h/process.h/intrin.h/sal.h/uuid are
-  # permanent extensions; poll.h/netdb.h/langinfo.h/arpa/netinet/
-  # sys/{random,select,socket,sysmacros,times}.h are not generated
-  # yet (migration stages L5/L6) and drop off this list as
-  # headers.txt grows.  pthread.h/sched.h became generated headers
-  # at stage L4 (their WinCE types keep the libc-min ABI), so the
-  # libc-min copies are no longer installed in this flavor -- they
-  # would collide with the generated types.  The remaining headers
-  # are copied from libc-min/include so there is one source of
-  # truth until then; their declarations describe the libc-min ABI,
+  # permanent extensions; langinfo.h/sys/{random,sysmacros,times}.h
+  # are not generated yet (migration stage L6) and drop off this
+  # list as headers.txt grows.  pthread.h/sched.h became generated
+  # headers at stage L4 and poll.h/netdb.h/arpa/inet.h/
+  # netinet/{in,tcp}.h/sys/{select,socket}.h at stage L5 (Winsock
+  # constant values via wince macro headers), so the libc-min
+  # copies are no longer installed in this flavor -- they would
+  # collide with the generated types.  The remaining headers are
+  # copied from libc-min/include so there is one source of truth
+  # until then; their declarations describe the libc-min ABI,
   # which the OS layer must keep or replace together with the header.
   for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-             langinfo.h netdb.h poll.h \
-             arpa/inet.h netinet/in.h netinet/tcp.h \
-             sys/random.h sys/select.h sys/socket.h \
+             langinfo.h \
+             sys/random.h \
              sys/sysmacros.h sys/times.h uuid/uuid.h; do
     mkdir -p "$OUT/include/$(dirname "$hdr")"
     cp "$SCRIPT_DIR/libc-min/include/$hdr" "$OUT/include/$hdr"

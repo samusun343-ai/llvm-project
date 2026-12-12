@@ -1,0 +1,140 @@
+# WinCE socket entrypoints (stage L5): thin wrappers over
+# src/__support/OSUtil/wince/socket.cpp.
+
+add_entrypoint_object(
+  getaddrinfo
+  SRCS
+    getaddrinfo.cpp
+  HDRS
+    ../getaddrinfo.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  freeaddrinfo
+  SRCS
+    freeaddrinfo.cpp
+  HDRS
+    ../freeaddrinfo.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  gai_strerror
+  SRCS
+    gai_strerror.cpp
+  HDRS
+    ../gai_strerror.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  getnameinfo
+  SRCS
+    getnameinfo.cpp
+  HDRS
+    ../getnameinfo.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  gethostbyname
+  SRCS
+    gethostbyname.cpp
+  HDRS
+    ../gethostbyname.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  gethostbyaddr
+  SRCS
+    gethostbyaddr.cpp
+  HDRS
+    ../gethostbyaddr.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  hstrerror
+  SRCS
+    hstrerror.cpp
+  HDRS
+    ../hstrerror.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  getservbyname
+  SRCS
+    getservbyname.cpp
+  HDRS
+    ../getservbyname.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  getservbyport
+  SRCS
+    getservbyport.cpp
+  HDRS
+    ../getservbyport.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.OSUtil.wince.socket
+    libc.src.__support.OSUtil.wince.socket_impl
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  h_errno
+  SRCS
+    h_errno.cpp
+  HDRS
+    ../h_errno.h
+  DEPENDS
+    libc.include.netdb
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
