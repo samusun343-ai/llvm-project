@@ -16,6 +16,9 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#if defined(__WINCE__)
+#include <wchar.h>
+#endif
 
 namespace LIBC_NAMESPACE_DECL {
 namespace internal {
@@ -40,6 +43,14 @@ public:
 
   template <class T> LIBC_INLINE T next_var() { return va_arg(vlist, T); }
 };
+
+#if defined(__WINCE__)
+// wchar_t is 2 bytes on WinCE, so it is promoted to int in variadic
+// calls; va_arg(wchar_t) is undefined behavior and rejected.
+template <> LIBC_INLINE wchar_t ArgList::next_var<wchar_t>() {
+  return static_cast<wchar_t>(va_arg(vlist, int));
+}
+#endif
 
 // Used for testing things that use an ArgList when it's impossible to know what
 // the arguments should be ahead of time. An example of this would be fuzzing,
