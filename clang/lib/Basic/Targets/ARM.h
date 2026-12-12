@@ -290,10 +290,14 @@ public:
 // WindowsTargetInfo.
 class LLVM_LIBRARY_VISIBILITY WinCEARMTargetInfo
     : public WindowsTargetInfo<ARMleTargetInfo> {
+  const llvm::Triple Triple;
+
 public:
   WinCEARMTargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts);
   void getTargetDefines(const LangOptions &Opts,
                         MacroBuilder &Builder) const override;
+  CallingConvCheckResult
+  checkCallingConvention(CallingConv CC) const override;
 };
 
 // ARM Cygwin target

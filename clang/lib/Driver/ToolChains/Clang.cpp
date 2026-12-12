@@ -1220,7 +1220,11 @@ static bool isSignedCharDefault(const llvm::Triple &Triple) {
   case llvm::Triple::armeb:
   case llvm::Triple::thumb:
   case llvm::Triple::thumbeb:
-    if (Triple.isOSDarwin() || Triple.isOSWindows())
+    // Windows CE follows MSVC, not the ARM AAPCS convention:
+    // plain char is signed (MSVC default; /J would make it
+    // unsigned).  Without this, WinCE silently got the ARM
+    // unsigned-char default because isOSWindows() is false.
+    if (Triple.isOSDarwin() || Triple.isOSWindows() || Triple.isOSWinCE())
       return true;
     return false;
 

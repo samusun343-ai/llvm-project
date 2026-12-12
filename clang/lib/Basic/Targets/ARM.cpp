@@ -1504,7 +1504,7 @@ void MinGWARMTargetInfo::getTargetDefines(const LangOptions &Opts,
 
 WinCEARMTargetInfo::WinCEARMTargetInfo(const llvm::Triple &Triple,
                                        const TargetOptions &Opts)
-    : WindowsTargetInfo<ARMleTargetInfo>(Triple, Opts) {
+    : WindowsTargetInfo<ARMleTargetInfo>(Triple, Opts), Triple(Triple) {
   TheCXXABI.set(TargetCXXABI::GenericARM);
   // WinCE has no PE TLS directory support we can rely on yet; TLS is
   // supported via emutls (the driver defaults -femulated-tls for
@@ -1516,9 +1516,48 @@ void WinCEARMTargetInfo::getTargetDefines(const LangOptions &Opts,
                                           MacroBuilder &Builder) const {
   WindowsTargetInfo<ARMleTargetInfo>::getTargetDefines(Opts, Builder);
   Builder.defineMacro("_ARM_");
+  // MSVC for Windows CE defines _M_ARM as the ARM architecture
+  // version (5 for ARMv5TE, the Brain-class target).  The desktop
+  // _M_ARM_NT/_M_ARMT/_M_THUMB/_M_ARM_FP set is deliberately not
+  // defined: those describe the Thumb-2/VFP desktop ABI, which
+  // WinCE does not have (see getVisualStudioDefines above).
+  StringRef ArchName = Triple.getArchName();
+  ArchName.consume_front("thumb");
+  ArchName.consume_front("arm");
+  if (ArchName.consume_front("v") && !ArchName.empty() &&
+      ArchName.front() >= '0' && ArchName.front() <= '9')
+    Builder.defineMacro("_M_ARM", ArchName.substr(0, 1));
+  else
+    Builder.defineMacro("_M_ARM", "5");
   Builder.defineMacro("UNDER_CE");
   Builder.defineMacro("_WIN32_WCE", "0x0600");
   Builder.defineMacro("__WINCE__");
+}
+
+TargetInfo::CallingConvCheckResult
+WinCEARMTargetInfo::checkCallingConvention(CallingConv CC) const {
+  switch (CC) {
+  // On ARM Windows CE there is exactly one calling convention;
+  // the x86-flavoured keywords are accepted and ignored, as MSVC
+  // does on ARM (WINAPI expands to __stdcall in CE headers).
+  // CCCR_Ignore drops the attribute silently instead of warning
+  // on every Win32-style declaration.  Same set as desktop
+  // Windows ARM (WindowsARMTargetInfo above).
+  case CC_X86StdCall:
+  case CC_X86ThisCall:
+  case CC_X86FastCall:
+  case CC_X86VectorCall:
+    return CCCR_Ignore;
+  case CC_C:
+  case CC_DeviceKernel:
+  case CC_PreserveMost:
+  case CC_PreserveAll:
+  case CC_Swift:
+  case CC_SwiftAsync:
+    return CCCR_OK;
+  default:
+    return CCCR_Warning;
+  }
 }
 
 CygwinARMTargetInfo::CygwinARMTargetInfo(const llvm::Triple &Triple,

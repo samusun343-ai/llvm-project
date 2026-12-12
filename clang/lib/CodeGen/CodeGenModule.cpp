@@ -173,6 +173,17 @@ createTargetCodeGenInfo(CodeGenModule &CGM) {
     if (Triple.getOS() == llvm::Triple::Win32)
       return createWindowsARMTargetCodeGenInfo(CGM, ARMABIKind::AAPCS_VFP);
 
+    // Windows CE is COFF/PE like desktop Windows, so
+    // #pragma comment(lib, ...) must become /DEFAULTLIB:... in
+    // .drectve (and detect-mismatch /FAILIFMISMATCH:...), not
+    // the generic "-l<lib>" linker option.  The ABI kind stays
+    // plain AAPCS (soft-float): WinCE is not the desktop
+    // AAPCS-VFP/Thumb-2 ABI.
+    if (Triple.isOSWinCE())
+      return createWindowsARMTargetCodeGenInfo(
+          CGM, CodeGenOpts.FloatABI == "hard" ? ARMABIKind::AAPCS_VFP
+                                              : ARMABIKind::AAPCS);
+
     ARMABIKind Kind = ARMABIKind::AAPCS;
     StringRef ABIStr = Target.getABI();
     if (ABIStr == "apcs-gnu")

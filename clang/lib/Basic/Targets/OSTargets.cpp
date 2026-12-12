@@ -293,7 +293,18 @@ void addWindowsDefines(const llvm::Triple &Triple, const LangOptions &Opts,
   if (Triple.isWindowsGNUEnvironment())
     addMinGWDefines(Triple, Opts, Builder);
   else if (Triple.isKnownWindowsMSVCEnvironment() ||
-           (Triple.isWindowsItaniumEnvironment() && Opts.MSVCCompat))
+           (Triple.isWindowsItaniumEnvironment() && Opts.MSVCCompat) ||
+           // Windows CE: _MSC_VER and friends are opt-in only.  The
+           // default is no _MSC_VER (like MinGW): the ABI here is
+           // Itanium + EHABI, not MSVC, and code that keys off
+           // _MSC_VER alone would take MSVC-ABI/CRT paths that do
+           // not exist on WinCE.  A user who explicitly asks for
+           // MSVC compatibility (-fms-compatibility and/or
+           // -fms-compatibility-version=...) gets the Visual C
+           // macro set, including _MSC_VER at the requested
+           // version.  See design/msvc.md in the WinCE sandbox.
+           (Triple.isOSWinCE() &&
+            (Opts.MSVCCompat || Opts.MSCompatibilityVersion)))
     addVisualCDefines(Opts, Builder);
 }
 
