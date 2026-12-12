@@ -190,7 +190,7 @@ jobs:
             -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
           ../build/bin/llvm-readobj --file-headers --coff-imports smoke.exe | tee readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARM " readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" readobj.txt
           grep -Eq "Symbol: +\(496\)" readobj.txt
           grep -Eq "Symbol: +\(535\)" readobj.txt
           # ARM mode is the WinCE default: entry RVA must be even (no
@@ -326,7 +326,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/hello.exe | tee hello-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARM " hello-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-readobj.txt
           for ord in 2 4 5 6 12 163 165 166 168 170 171 173 496 516 \
                      524 525 537 541 543 544 553 1177 1231 1492; do
