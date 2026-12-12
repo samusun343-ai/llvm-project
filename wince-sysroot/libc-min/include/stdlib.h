@@ -45,6 +45,48 @@ extern char **environ;
 
 int atoi(const char *str);
 long atol(const char *str);
+long long atoll(const char *str);
+/* strtod is the device implementation (coredll @1403, see
+ * coredll.def); strtof/strtold/atof wrap it in src/stdlib.c. */
+double strtod(const char *__restrict__ str, char **__restrict__ endptr);
+float strtof(const char *__restrict__ str, char **__restrict__ endptr);
+long double strtold(const char *__restrict__ str, char **__restrict__ endptr);
+double atof(const char *str);
+typedef struct __wince_locale *locale_t;
+double strtod_l(const char *__restrict__ str, char **__restrict__ endptr,
+                locale_t locale);
+float strtof_l(const char *__restrict__ str, char **__restrict__ endptr,
+               locale_t locale);
+long double strtold_l(const char *__restrict__ str,
+                      char **__restrict__ endptr, locale_t locale);
+long strtol_l(const char *__restrict__ str, char **__restrict__ endptr,
+              int base, locale_t locale);
+unsigned long strtoul_l(const char *__restrict__ str,
+                        char **__restrict__ endptr, int base,
+                        locale_t locale);
+long long strtoll_l(const char *__restrict__ str,
+                    char **__restrict__ endptr, int base, locale_t locale);
+unsigned long long strtoull_l(const char *__restrict__ str,
+                              char **__restrict__ endptr, int base,
+                              locale_t locale);
+
+/* rand/srand are the device implementations (coredll @1053/@1061).
+ * rand_s (@2655) is the device CSPRNG entry point and backs
+ * std::random_device (libcxx __config selects the win32-random
+ * path for __WINCE__). */
+int rand(void);
+void srand(unsigned int seed);
+typedef int errno_t;
+errno_t rand_s(unsigned int *value);
+
+void qsort(void *base, size_t nmemb, size_t size,
+           int (*compar)(const void *, const void *));
+void *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
+              int (*compar)(const void *, const void *));
+
+/* No shell on the device: system(NULL) reports no command processor
+ * (returns 0), system(cmd) fails with -1/ENOSYS. */
+int system(const char *command);
 long strtol(const char *__restrict__ str, char **__restrict__ endptr, int base);
 unsigned long strtoul(const char *__restrict__ str, char **__restrict__ endptr,
                       int base);

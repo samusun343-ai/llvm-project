@@ -49,3 +49,39 @@ EXPORTS
   GetModuleHandleW @1177 NONAME
   GetCommandLineW @1231 NONAME
   InterlockedCompareExchange @1492 NONAME
+; Phase 3a: time surface (libc-min/src/time.c)
+  GetTickCount @535 NONAME
+  QueryPerformanceCounter @538 NONAME
+  QueryPerformanceFrequency @539 NONAME
+  GetSystemTimeAsFileTime @2536 NONAME
+; Phase 3a: math surface.  coredll forwards these to FPCRT; the
+; ordinal is the coredll one.  float/long-double variants and the
+; rest of C99 math are implemented in libc-min/src/math.c.
+  acos @989 NONAME
+  asin @990 NONAME
+  atan @991 NONAME
+  atan2 @992 NONAME
+  ceil @999 NONAME
+  cos @1004 NONAME
+  cosh @1005 NONAME
+  exp @1009 NONAME
+  fabs @1010 NONAME
+  floor @1013 NONAME
+  fmod @1014 NONAME
+  frexp @1019 NONAME
+  ldexp @1031 NONAME
+  log @1033 NONAME
+  log10 @1034 NONAME
+  modf @1048 NONAME
+  pow @1051 NONAME
+  sin @1058 NONAME
+  sinh @1059 NONAME
+  sqrt @1060 NONAME
+  tan @1075 NONAME
+  tanh @1076 NONAME
+; Phase 3a: conversion surface used by libc-min (strtod is the
+; device implementation; see libc-min/include/stdlib.h).
+  strtod @1403 NONAME
+  rand @1053 NONAME
+  srand @1061 NONAME
+  rand_s @2655 NONAME

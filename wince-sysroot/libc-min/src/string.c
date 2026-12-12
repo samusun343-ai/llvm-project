@@ -13,6 +13,7 @@
  *
  *===----------------------------------------------------------------------===*/
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,4 +218,63 @@ char *strerror(int errnum) {
   case 39: return "Directory not empty";
   default: return "Unknown error";
   }
+}
+
+int strerror_r(int errnum, char *buf, size_t buflen) {
+  const char *msg = strerror(errnum);
+  size_t len = strlen(msg);
+  if (buflen == 0)
+    return ERANGE;
+  if (len >= buflen) {
+    memcpy(buf, msg, buflen - 1);
+    buf[buflen - 1] = 0;
+    return ERANGE;
+  }
+  memcpy(buf, msg, len + 1);
+  return 0;
+}
+
+char *strtok_r(char *restrict str, const char *restrict delim,
+               char **restrict saveptr) {
+  char *p = str ? str : *saveptr;
+  if (!p)
+    return NULL;
+  p += strspn(p, delim);
+  if (*p == 0) {
+    *saveptr = p;
+    return NULL;
+  }
+  char *token = p;
+  p += strcspn(p, delim);
+  if (*p)
+    *p++ = 0;
+  *saveptr = p;
+  return token;
+}
+char *strtok(char *restrict str, const char *restrict delim) {
+  static char *save;
+  return strtok_r(str, delim, &save);
+}
+
+int strcoll(const char *s1, const char *s2) { return strcmp(s1, s2); }
+size_t strxfrm(char *restrict dest, const char *restrict src, size_t n) {
+  size_t len = strlen(src);
+  if (n > 0) {
+    size_t copy = len < n - 1 ? len : n - 1;
+    memcpy(dest, src, copy);
+    dest[copy] = 0;
+  }
+  return len;
+}
+
+void *memccpy(void *restrict dest, const void *restrict src, int c,
+              size_t n) {
+  unsigned char *d = dest;
+  const unsigned char *s = src;
+  for (size_t i = 0; i < n; i++) {
+    d[i] = s[i];
+    if (s[i] == (unsigned char)c)
+      return d + i + 1;
+  }
+  return NULL;
 }

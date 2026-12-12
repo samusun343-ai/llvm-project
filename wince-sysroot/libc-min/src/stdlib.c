@@ -218,3 +218,99 @@ lldiv_t lldiv(long long numer, long long denom) {
   lldiv_t r = {numer / denom, numer % denom};
   return r;
 }
+
+long long atoll(const char *str) { return strtoll(str, NULL, 10); }
+float strtof(const char *restrict str, char **restrict endptr) {
+  return (float)strtod(str, endptr);
+}
+long double strtold(const char *restrict str, char **restrict endptr) {
+  return strtod(str, endptr);
+}
+double atof(const char *str) { return strtod(str, NULL); }
+
+int system(const char *command) {
+  if (!command)
+    return 0; /* no command processor */
+  errno = ENOSYS;
+  return -1;
+}
+
+/* qsort: introsort-flavoured quicksort with insertion sort for small
+ * runs; median-of-three pivot, recursion only into the smaller side
+ * so stack depth stays O(log n). */
+static void swap_bytes(char *a, char *b, size_t size) {
+  for (size_t i = 0; i < size; i++) {
+    char t = a[i];
+    a[i] = b[i];
+    b[i] = t;
+  }
+}
+typedef int (*cmp_fn)(const void *, const void *);
+static void insertion_sort(char *base, size_t n, size_t size, cmp_fn cmp) {
+  for (size_t i = 1; i < n; i++)
+    for (size_t j = i; j > 0 && cmp(base + (j - 1) * size, base + j * size) > 0;
+         j--)
+      swap_bytes(base + (j - 1) * size, base + j * size, size);
+}
+static void quick_sort(char *base, size_t n, size_t size, cmp_fn cmp) {
+  while (n > 16) {
+    char *lo = base, *mid = base + (n / 2) * size, *hi = base + (n - 1) * size;
+    if (cmp(mid, lo) < 0)
+      swap_bytes(mid, lo, size);
+    if (cmp(hi, mid) < 0)
+      swap_bytes(hi, mid, size);
+    if (cmp(mid, lo) < 0)
+      swap_bytes(mid, lo, size);
+    /* mid is the median; stash it at hi-1 as pivot. */
+    swap_bytes(mid, hi - size, size);
+    char *pivot = hi - size;
+    size_t i = 1, j = n - 2;
+    for (;;) {
+      while (cmp(base + i * size, pivot) < 0)
+        i++;
+      while (cmp(base + j * size, pivot) > 0)
+        j--;
+      if (i > j)
+        break;
+      swap_bytes(base + i * size, base + j * size, size);
+      i++;
+      if (j == 0)
+        break;
+      j--;
+    }
+    swap_bytes(base + i * size, pivot, size);
+    /* Recurse into the smaller side, loop on the larger. */
+    size_t left_n = i, right_n = n - i - 1;
+    if (left_n < right_n) {
+      quick_sort(base, left_n, size, cmp);
+      base = base + (i + 1) * size;
+      n = right_n;
+    } else {
+      quick_sort(base + (i + 1) * size, right_n, size, cmp);
+      n = left_n;
+    }
+  }
+  insertion_sort(base, n, size, cmp);
+}
+void qsort(void *base, size_t nmemb, size_t size, cmp_fn compar) {
+  if (!base || nmemb < 2 || size == 0)
+    return;
+  quick_sort((char *)base, nmemb, size, compar);
+}
+
+void *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
+              cmp_fn compar) {
+  const char *b = (const char *)base;
+  size_t lo = 0, hi = nmemb;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    int c = compar(key, b + mid * size);
+    if (c == 0)
+      return (void *)(b + mid * size);
+    if (c < 0)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return NULL;
+}

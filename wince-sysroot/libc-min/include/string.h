@@ -34,6 +34,20 @@ char *strstr(const char *haystack, const char *needle);
 char *strdup(const char *s);
 char *strndup(const char *s, size_t n);
 char *strerror(int errnum);
+int strerror_r(int errnum, char *buf, size_t buflen);
+char *strtok(char *__restrict__ str, const char *__restrict__ delim);
+char *strtok_r(char *__restrict__ str, const char *__restrict__ delim,
+               char **__restrict__ saveptr);
+/* C locale only: collation is byte order. */
+int strcoll(const char *s1, const char *s2);
+size_t strxfrm(char *__restrict__ dest, const char *__restrict__ src,
+               size_t n);
+void *memccpy(void *__restrict__ dest, const void *__restrict__ src, int c,
+              size_t n);
+typedef struct __wince_locale *locale_t;
+int strcoll_l(const char *s1, const char *s2, locale_t locale);
+size_t strxfrm_l(char *__restrict__ dest, const char *__restrict__ src,
+                 size_t n, locale_t locale);
 size_t strspn(const char *s, const char *accept);
 size_t strcspn(const char *s, const char *reject);
 char *strpbrk(const char *s, const char *accept);

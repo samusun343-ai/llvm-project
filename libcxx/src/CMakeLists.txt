@@ -95,7 +95,25 @@ if (LIBCXX_ENABLE_LOCALIZATION)
     )
 endif()
 
-if(WIN32)
+# WinCE (armv5te-unknown-wince) configures with
+# CMAKE_SYSTEM_NAME=Windows, so WIN32 is set, but it has no desktop
+# Win32 API surface: support/win32/* (windows.h, SRWLOCK,
+# GetLocaleInfoEx, wcrtomb_s, ...) does not exist there, and
+# libcxx/include/__config correspondingly leaves _LIBCPP_WIN32API /
+# _LIBCPP_MSVCRT_LIKE undefined.  Exclude the win32 support sources
+# for the wince triple; the POSIX-shaped libc surface comes from the
+# sysroot libc instead.
+# (The __WINCE__ flag check covers host-clang pseudo builds that use
+# a bare-metal triple plus -D__WINCE__ instead of the wince triple.)
+if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
+  set(LIBCXX_WINCE ON)
+else()
+  set(LIBCXX_WINCE OFF)
+endif()
+
+if(WIN32 AND NOT LIBCXX_WINCE)
   list(APPEND LIBCXX_SOURCES
     support/win32/compiler_rt_shims.cpp
     support/win32/locale_win32.cpp

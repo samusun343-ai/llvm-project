@@ -7,7 +7,9 @@
  * Minimal stdio over the fd layer (src/file.c). stdin reads EOF,
  * stdout/stderr go to OutputDebugStringW unless redirected to a file
  * with __wince_stdio_set_file() (the QEMU result-file mechanism).
- * No buffering beyond a small per-FILE write buffer; no scanf yet.
+ * No buffering beyond a small per-FILE write buffer.  Phase 3a
+ * added the scanf family (src/scanf.c), %f/%e/%g/%a formatting,
+ * ungetc pushback and wide stdio (see wchar.h).
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_STDIO_H
@@ -33,6 +35,15 @@ extern FILE *stderr;
 #define SEEK_CUR 1
 #define SEEK_END 2
 #define FILENAME_MAX 1024
+#define FOPEN_MAX 32
+#define BUFSIZ 512
+#define L_tmpnam 64
+#define TMP_MAX 10000
+#define _IOFBF 0
+#define _IOLBF 1
+#define _IONBF 2
+
+typedef long fpos_t;
 
 FILE *fopen(const char *__restrict__ path, const char *__restrict__ mode);
 int fclose(FILE *stream);
@@ -72,6 +83,32 @@ int vsnprintf(char *__restrict__ str, size_t size, const char *__restrict__ form
 int remove(const char *path);
 int rename(const char *oldpath, const char *newpath);
 void perror(const char *s);
+
+int ungetc(int c, FILE *stream);
+void rewind(FILE *stream);
+int fgetpos(FILE *__restrict__ stream, fpos_t *__restrict__ pos);
+int fsetpos(FILE *stream, const fpos_t *pos);
+FILE *freopen(const char *__restrict__ path, const char *__restrict__ mode,
+              FILE *__restrict__ stream);
+void setbuf(FILE *__restrict__ stream, char *__restrict__ buf);
+int setvbuf(FILE *__restrict__ stream, char *__restrict__ buf, int mode,
+            size_t size);
+char *tmpnam(char *s);
+FILE *tmpfile(void);
+
+/* scanf family (src/scanf.c). */
+int scanf(const char *__restrict__ format, ...);
+int fscanf(FILE *__restrict__ stream, const char *__restrict__ format, ...);
+int sscanf(const char *__restrict__ str, const char *__restrict__ format,
+           ...);
+int vscanf(const char *__restrict__ format, va_list ap);
+int vfscanf(FILE *__restrict__ stream, const char *__restrict__ format,
+            va_list ap);
+int vsscanf(const char *__restrict__ str, const char *__restrict__ format,
+            va_list ap);
+int asprintf(char **__restrict__ strp, const char *__restrict__ format, ...);
+int vasprintf(char **__restrict__ strp, const char *__restrict__ format,
+              va_list ap);
 
 #ifdef __cplusplus
 }

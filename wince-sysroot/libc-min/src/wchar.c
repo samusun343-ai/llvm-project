@@ -185,3 +185,388 @@ wchar_t *wmemset(wchar_t *s, wchar_t c, size_t n) {
 }
 
 int mbsinit(const mbstate_t *ps) { return ps == NULL || ps->__state == 0; }
+
+/* --- Phase 3a: UTF-8 <-> UTF-16 multibyte conversion --- */
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Decode one UTF-8 code point from s[0..n).  Returns bytes consumed,
+ * 0 if incomplete, -1 if invalid. */
+static int utf8_decode(const unsigned char *s, size_t n, uint32_t *cp) {
+  if (n == 0)
+    return 0;
+  unsigned char c = s[0];
+  if (c < 0x80) {
+    *cp = c;
+    return 1;
+  }
+  int len;
+  uint32_t min_cp;
+  if ((c & 0xE0) == 0xC0) {
+    len = 2;
+    *cp = c & 0x1F;
+    min_cp = 0x80;
+  } else if ((c & 0xF0) == 0xE0) {
+    len = 3;
+    *cp = c & 0x0F;
+    min_cp = 0x800;
+  } else if ((c & 0xF8) == 0xF0) {
+    len = 4;
+    *cp = c & 0x07;
+    min_cp = 0x10000;
+  } else {
+    return -1;
+  }
+  if (n < (size_t)len)
+    return 0;
+  for (int i = 1; i < len; i++) {
+    if ((s[i] & 0xC0) != 0x80)
+      return -1;
+    *cp = (*cp << 6) | (s[i] & 0x3F);
+  }
+  if (*cp < min_cp || *cp > 0x10FFFF || (*cp >= 0xD800 && *cp <= 0xDFFF))
+    return -1; /* overlong, out of range, or surrogate */
+  return len;
+}
+
+/* Encode one code point as UTF-8; returns bytes written (<=4). */
+static size_t utf8_encode(char *dst, uint32_t cp) {
+  if (cp < 0x80) {
+    dst[0] = (char)cp;
+    return 1;
+  }
+  if (cp < 0x800) {
+    dst[0] = (char)(0xC0 | (cp >> 6));
+    dst[1] = (char)(0x80 | (cp & 0x3F));
+    return 2;
+  }
+  if (cp < 0x10000) {
+    dst[0] = (char)(0xE0 | (cp >> 12));
+    dst[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    dst[2] = (char)(0x80 | (cp & 0x3F));
+    return 3;
+  }
+  dst[0] = (char)(0xF0 | (cp >> 18));
+  dst[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+  dst[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+  dst[3] = (char)(0x80 | (cp & 0x3F));
+  return 4;
+}
+
+size_t mbrtowc(wchar_t *restrict pwc, const char *restrict s, size_t n,
+               mbstate_t *restrict ps) {
+  static mbstate_t internal;
+  if (!ps)
+    ps = &internal;
+  if (!s) {
+    ps->__state = 0;
+    ps->__wc = 0;
+    return 0;
+  }
+  /* A pending low surrogate from a supplementary character is
+   * delivered first, consuming no input. */
+  if (ps->__state == 1) {
+    if (pwc)
+      *pwc = ps->__wc;
+    ps->__state = 0;
+    return 0;
+  }
+  uint32_t cp;
+  int used = utf8_decode((const unsigned char *)s, n, &cp);
+  if (used == 0)
+    return (size_t)-2; /* incomplete */
+  if (used < 0) {
+    errno = EILSEQ;
+    return (size_t)-1;
+  }
+  if (cp == 0) {
+    if (pwc)
+      *pwc = 0;
+    return 0;
+  }
+  if (cp > 0xFFFF) {
+    cp -= 0x10000;
+    if (pwc)
+      *pwc = (wchar_t)(0xD800 + (cp >> 10));
+    ps->__wc = (wchar_t)(0xDC00 + (cp & 0x3FF));
+    ps->__state = 1;
+  } else if (pwc) {
+    *pwc = (wchar_t)cp;
+  }
+  return (size_t)used;
+}
+
+size_t wcrtomb(char *restrict s, wchar_t wc, mbstate_t *restrict ps) {
+  static mbstate_t internal;
+  if (!ps)
+    ps = &internal;
+  if (!s) {
+    ps->__state = 0;
+    ps->__wc = 0;
+    return 1; /* no shift sequences */
+  }
+  uint32_t cp = wc;
+  if (ps->__state == 2) {
+    /* Expecting the low surrogate. */
+    if (wc < 0xDC00 || wc > 0xDFFF) {
+      ps->__state = 0;
+      errno = EILSEQ;
+      return (size_t)-1;
+    }
+    cp = 0x10000 + (((uint32_t)ps->__wc - 0xD800) << 10) + (wc - 0xDC00);
+    ps->__state = 0;
+  } else if (wc >= 0xD800 && wc <= 0xDBFF) {
+    ps->__wc = wc;
+    ps->__state = 2;
+    return 0; /* nothing emitted yet */
+  } else if (wc >= 0xDC00 && wc <= 0xDFFF) {
+    errno = EILSEQ;
+    return (size_t)-1;
+  }
+  return utf8_encode(s, cp);
+}
+
+size_t mbrlen(const char *restrict s, size_t n, mbstate_t *restrict ps) {
+  return mbrtowc(NULL, s, n, ps);
+}
+
+size_t mbsnrtowcs(wchar_t *restrict dst, const char **restrict src,
+                  size_t nms, size_t len, mbstate_t *restrict ps) {
+  static mbstate_t internal;
+  if (!ps)
+    ps = &internal;
+  const char *p = *src;
+  size_t written = 0;
+  while (nms > 0) {
+    wchar_t wc;
+    size_t used = mbrtowc(&wc, p, nms, ps);
+    if (used == (size_t)-1)
+      return (size_t)-1;
+    if (used == (size_t)-2)
+      break;
+    if (dst) {
+      if (written >= len)
+        break;
+      dst[written] = wc;
+    }
+    written++;
+    if (wc == 0) {
+      *src = NULL;
+      return written - 1;
+    }
+    p += used;
+    nms -= used;
+    /* Pending low surrogate: deliver without consuming input. */
+    while (ps->__state == 1) {
+      used = mbrtowc(&wc, p, nms, ps);
+      if (dst) {
+        if (written >= len) {
+          *src = p;
+          return written;
+        }
+        dst[written] = wc;
+      }
+      written++;
+    }
+  }
+  *src = p;
+  return written;
+}
+
+size_t mbsrtowcs(wchar_t *restrict dst, const char **restrict src, size_t len,
+                 mbstate_t *restrict ps) {
+  return mbsnrtowcs(dst, src, (size_t)-1, len, ps);
+}
+
+size_t wcsnrtombs(char *restrict dst, const wchar_t **restrict src,
+                  size_t nwc, size_t len, mbstate_t *restrict ps) {
+  static mbstate_t internal;
+  if (!ps)
+    ps = &internal;
+  const wchar_t *p = *src;
+  size_t written = 0;
+  while (nwc > 0) {
+    char tmp[4];
+    size_t used = wcrtomb(tmp, *p, ps);
+    if (used == (size_t)-1)
+      return (size_t)-1;
+    if (dst && written + used > len)
+      break;
+    if (dst)
+      memcpy(dst + written, tmp, used);
+    written += used;
+    if (*p == 0) {
+      *src = NULL;
+      return written - 1;
+    }
+    p++;
+    nwc--;
+  }
+  *src = p;
+  return written;
+}
+
+size_t wcsrtombs(char *restrict dst, const wchar_t **restrict src, size_t len,
+                 mbstate_t *restrict ps) {
+  return wcsnrtombs(dst, src, (size_t)-1, len, ps);
+}
+
+size_t mbstowcs(wchar_t *restrict dst, const char *restrict src, size_t len) {
+  mbstate_t ps = {0, 0};
+  const char *p = src;
+  return mbsrtowcs(dst, &p, len, &ps);
+}
+size_t wcstombs(char *restrict dst, const wchar_t *restrict src, size_t len) {
+  mbstate_t ps = {0, 0};
+  const wchar_t *p = src;
+  return wcsrtombs(dst, &p, len, &ps);
+}
+
+int mblen(const char *s, size_t n) {
+  if (!s)
+    return 0;
+  size_t r = mbrlen(s, n, NULL);
+  return r == (size_t)-1 || r == (size_t)-2 ? -1 : (int)r;
+}
+int mbtowc(wchar_t *restrict pwc, const char *restrict s, size_t n) {
+  if (!s)
+    return 0;
+  size_t r = mbrtowc(pwc, s, n, NULL);
+  return r == (size_t)-1 || r == (size_t)-2 ? -1 : (int)r;
+}
+int wctomb(char *s, wchar_t wc) {
+  if (!s)
+    return 0;
+  size_t r = wcrtomb(s, wc, NULL);
+  return r == (size_t)-1 ? -1 : (int)r;
+}
+wint_t btowc(int c) { return c < 0 || c > 0x7F ? (wint_t)-1 : (wint_t)c; }
+int wctob(wint_t c) { return c > 0x7F ? -1 : (int)c; }
+
+int wcscoll(const wchar_t *s1, const wchar_t *s2) { return wcscmp(s1, s2); }
+size_t wcsxfrm(wchar_t *restrict dest, const wchar_t *restrict src,
+               size_t n) {
+  size_t len = wcslen(src);
+  if (n > 0) {
+    size_t copy = len < n - 1 ? len : n - 1;
+    wmemcpy(dest, src, copy);
+    dest[copy] = 0;
+  }
+  return len;
+}
+wchar_t *wcsdup(const wchar_t *s) {
+  size_t len = wcslen(s) + 1;
+  wchar_t *copy = malloc(len * sizeof(wchar_t));
+  if (copy)
+    wmemcpy(copy, s, len);
+  return copy;
+}
+
+/* wcsto* via UTF-8 conversion + the narrow parsers, mapping the end
+ * pointer back by counting converted units. */
+static char *wcs_to_utf8(const wchar_t *str, size_t *units_out) {
+  size_t bytes = wcstombs(NULL, str, 0);
+  if (bytes == (size_t)-1)
+    return NULL;
+  char *buf = malloc(bytes + 1);
+  if (!buf)
+    return NULL;
+  wcstombs(buf, str, bytes + 1);
+  *units_out = wcslen(str);
+  return buf;
+}
+static const wchar_t *map_endptr(const wchar_t *str, const char *utf8,
+                                 const char *end) {
+  /* Count code points consumed in the UTF-8 form; each is 1 or 2
+   * UTF-16 units. */
+  size_t units = 0;
+  const char *p = utf8;
+  while (p < end) {
+    uint32_t cp;
+    int used = utf8_decode((const unsigned char *)p, (size_t)(end - p), &cp);
+    if (used <= 0)
+      break;
+    units += cp > 0xFFFF ? 2 : 1;
+    p += used;
+  }
+  return str + units;
+}
+
+#define WCSTO_IMPL(name, type, narrow)                                         \
+  type name(const wchar_t *restrict str, wchar_t **restrict endptr,           \
+            int base) {                                                        \
+    size_t units;                                                              \
+    char *utf8 = wcs_to_utf8(str, &units);                                     \
+    if (!utf8) {                                                               \
+      if (endptr)                                                              \
+        *endptr = (wchar_t *)str;                                              \
+      return 0;                                                                \
+    }                                                                          \
+    char *end = NULL;                                                          \
+    type value = narrow(utf8, &end, base);                                     \
+    if (endptr)                                                                \
+      *endptr = (wchar_t *)map_endptr(str, utf8, end);                         \
+    free(utf8);                                                                \
+    return value;                                                              \
+  }
+WCSTO_IMPL(wcstol, long, strtol)
+WCSTO_IMPL(wcstoul, unsigned long, strtoul)
+WCSTO_IMPL(wcstoll, long long, strtoll)
+WCSTO_IMPL(wcstoull, unsigned long long, strtoull)
+#undef WCSTO_IMPL
+
+double wcstod(const wchar_t *restrict str, wchar_t **restrict endptr) {
+  size_t units;
+  char *utf8 = wcs_to_utf8(str, &units);
+  if (!utf8) {
+    if (endptr)
+      *endptr = (wchar_t *)str;
+    return 0;
+  }
+  char *end = NULL;
+  double value = strtod(utf8, &end);
+  if (endptr)
+    *endptr = (wchar_t *)map_endptr(str, utf8, end);
+  free(utf8);
+  return value;
+}
+float wcstof(const wchar_t *restrict str, wchar_t **restrict endptr) {
+  return (float)wcstod(str, endptr);
+}
+long double wcstold(const wchar_t *restrict str, wchar_t **restrict endptr) {
+  return wcstod(str, endptr);
+}
+
+#include <time.h>
+size_t wcsftime(wchar_t *restrict s, size_t maxsize,
+                const wchar_t *restrict format,
+                const struct tm *restrict tm) {
+  size_t flen = wcslen(format);
+  char *fmt = malloc(flen * 4 + 1);
+  if (!fmt)
+    return 0;
+  if (wcstombs(fmt, format, flen * 4 + 1) == (size_t)-1) {
+    free(fmt);
+    return 0;
+  }
+  size_t cap = maxsize * 4 + 64;
+  char *out = malloc(cap);
+  if (!out) {
+    free(fmt);
+    return 0;
+  }
+  size_t len = strftime(out, cap, fmt, tm);
+  free(fmt);
+  if (len == 0) {
+    free(out);
+    return 0;
+  }
+  size_t units = mbstowcs(s, out, maxsize > 0 ? maxsize - 1 : 0);
+  free(out);
+  if (units == (size_t)-1)
+    return 0;
+  if (maxsize > 0)
+    s[units] = 0;
+  return units;
+}

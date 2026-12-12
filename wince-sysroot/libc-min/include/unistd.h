@@ -18,6 +18,13 @@ extern "C" {
 typedef intptr_t ssize_t;
 typedef intptr_t off_t;
 
+/* POSIX feature macros for what libc-min actually implements
+ * (clock_gettime/timespec_get in src/time.c).  libc++'s chrono
+ * selects its clock_gettime path from _POSIX_TIMERS. */
+#define _POSIX_VERSION 200809L
+#define _POSIX_TIMERS 200809L
+#define _POSIX_MONOTONIC_CLOCK 200809L
+
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2

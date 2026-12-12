@@ -29,3 +29,15 @@ int iscntrl(int c) { return (c >= 0 && c < 0x20) || c == 0x7f; }
 int isblank(int c) { return c == ' ' || c == '\t'; }
 int toupper(int c) { return islower(c) ? c - 'a' + 'A' : c; }
 int tolower(int c) { return isupper(c) ? c - 'A' + 'a' : c; }
+
+/* *_l variants: C locale only (see locale.h). */
+#define CTYPE_L(name)                                                          \
+  int name##_l(int c, locale_t locale) {                                       \
+    (void)locale;                                                              \
+    return name(c);                                                            \
+  }
+CTYPE_L(isalpha) CTYPE_L(isdigit) CTYPE_L(isalnum) CTYPE_L(isspace)
+CTYPE_L(isupper) CTYPE_L(islower) CTYPE_L(isxdigit) CTYPE_L(isprint)
+CTYPE_L(ispunct) CTYPE_L(iscntrl) CTYPE_L(isgraph) CTYPE_L(isblank)
+CTYPE_L(toupper) CTYPE_L(tolower)
+#undef CTYPE_L

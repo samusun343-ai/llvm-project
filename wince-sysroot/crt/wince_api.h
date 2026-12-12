@@ -126,6 +126,15 @@ WINCE_API void RaiseException(DWORD code, DWORD flags, DWORD nargs,
                               const uintptr_t *args);     /* @543  */
 WINCE_API void Sleep(DWORD milliseconds);                  /* @496  */
 WINCE_API DWORD GetTickCount(void);                        /* @535  */
+/* Phase 3a time surface (libc-min/src/time.c).  FILETIME is 100ns
+ * units since 1601-01-01 UTC; LARGE_INTEGER is a plain int64 here. */
+typedef struct _WINCE_FILETIME {
+  DWORD low;
+  DWORD high;
+} WINCE_FILETIME;
+WINCE_API void GetSystemTimeAsFileTime(WINCE_FILETIME *ft); /* @2536 */
+WINCE_API BOOL QueryPerformanceCounter(int64_t *count);     /* @538  */
+WINCE_API BOOL QueryPerformanceFrequency(int64_t *freq);    /* @539  */
 WINCE_API void OutputDebugStringW(const WCHAR *str);      /* @541  */
 
 /* --- errors --- */

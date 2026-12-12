@@ -343,6 +343,30 @@ option(LIBCXX_HERMETIC_STATIC_LIBRARY
 # Check option configurations
 #===============================================================================
 
+# WinCE (armv5te-unknown-wince) defines _WIN32 but has no desktop
+# Win32 thread API (no SRWLOCK/CONDITION_VARIABLE/INIT_ONCE/FlsAlloc)
+# and no pthread layer yet, so there is no thread API to select;
+# __config leaves _LIBCPP_WIN32API undefined for __WINCE__.  Fail at
+# configure time rather than with a header error.  Filesystem,
+# localization and random_device are not forbidden here: they are
+# being brought up on the POSIX-shaped sysroot libc surface and fail
+# honestly at compile time until that surface is complete.
+# (The __WINCE__ flag check covers host-clang pseudo builds that use
+# a bare-metal triple plus -D__WINCE__ instead of the wince triple.)
+if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
+  if (LIBCXX_ENABLE_THREADS)
+    message(FATAL_ERROR
+      "libc++ for WinCE has no threading support yet; set "
+      "LIBCXX_ENABLE_THREADS=OFF.")
+  endif()
+  if (LIBCXX_ENABLE_SHARED)
+    message(FATAL_ERROR
+      "libc++ for WinCE is static-only; set LIBCXX_ENABLE_SHARED=OFF.")
+  endif()
+endif()
+
 # Ensure LIBCXX_ENABLE_MONOTONIC_CLOCK is set to ON only when
 # LIBCXX_ENABLE_THREADS is on.
 if(LIBCXX_ENABLE_THREADS AND NOT LIBCXX_ENABLE_MONOTONIC_CLOCK)
