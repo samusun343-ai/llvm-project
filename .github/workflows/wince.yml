@@ -593,6 +593,13 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" ehabi-run-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/ehabi-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/ehabi-run.exe
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+            sh wince-smoke/build-ehabi-run.sh
+          python3 wince-smoke/check_pe.py build-sysroot/ehabi-run-llvm.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/ehabi-run-llvm.exe
       # Phase 3a: libc++ self-check (containers/streams/locale/chrono/
       # random/math) linked against libc++.a + libc++abi + libunwind.
       - name: Build cxx-run (libc++ self-check)
@@ -835,6 +842,16 @@ jobs:
             grep -Eq "Symbol: +\([0-9]+\)" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
           done
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          ZLIB_DIR="$GITHUB_WORKSPACE/oss-fetch/zlib-1.3.1" \
+          LUA_DIR="$GITHUB_WORKSPACE/oss-fetch/lua-5.4.7" \
+          SQLITE_DIR="$GITHUB_WORKSPACE/oss-fetch/sqlite-amalgamation-3500400" \
+            sh wince-smoke/build-oss-run.sh
+          for exe in oss-zlib-run-llvm oss-lua-run-llvm oss-sqlite-run-llvm; do
+            python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
+          done
       # ARM/Thumb interworking: one ARM TU + one -mthumb TU in a
       # single exe (symbol-value LSB, BL/BLX rewriting, veneers).
       - name: Build mixed-run (ARM/Thumb interworking)
@@ -852,6 +869,14 @@ jobs:
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" mixed-run-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/mixed-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/mixed-run.exe
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-mixed-run.sh
+          python3 wince-smoke/check_pe.py build-sysroot/mixed-run-llvm.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/mixed-run-llvm.exe
       # Delay-load: ARM thunk/tail-merge + crt __delayLoadHelper2,
       # ws2.dll loaded on first call.  delay-fail-run delay-loads a
       # nonexistent DLL; its failure hook writes DONE pass=1 then
@@ -870,6 +895,15 @@ jobs:
             grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" "$exe-readobj.txt"
             grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" "$exe-readobj.txt"
             grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
+            python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
+          done
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-delay-run.sh
+          for exe in delay-run-llvm delay-fail-run-llvm; do
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
           done
       # Self-built DLL (D1: DLL-internal exceptions/alloc, name +
@@ -893,6 +927,19 @@ jobs:
           done
           python3 wince-smoke/check_ehabi.py build-sysroot/wince_dll_test.dll
           python3 wince-smoke/check_ehabi.py build-sysroot/wince_dll_test2.dll
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          OUT_DIR="$GITHUB_WORKSPACE/build-sysroot-llvm-dll" \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+          SYSROOT="$GITHUB_WORKSPACE/build-sysroot-llvm" \
+            sh wince-smoke/build-dll-run.sh
+          for exe in dll-run-llvm.exe wince_dll_test.dll wince_dll_test2.dll; do
+            python3 wince-smoke/check_pe.py "build-sysroot-llvm-dll/$exe"
+          done
+          python3 wince-smoke/check_ehabi.py build-sysroot-llvm-dll/wince_dll_test.dll
+          python3 wince-smoke/check_ehabi.py build-sysroot-llvm-dll/wince_dll_test2.dll
       # MSVC-compat self-check (design/msvc.md): __declspec,
       # calling conventions, CRT names, SAL/intrin, asm-label
       # mangled symbol, #pragma comment(lib) -> /DEFAULTLIB.
@@ -960,6 +1007,15 @@ jobs:
             "$GITHUB_WORKSPACE/oss-fetch/Python-3.13.9/Lib" \
             build-sysroot/python313.zip
           ls -la build-sysroot/python313.zip
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          OUT_DIR="$GITHUB_WORKSPACE/build-sysroot-llvm-python" \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          PYTHON_DIR="$GITHUB_WORKSPACE/oss-fetch/Python-3.13.9" \
+          FREEZE_MODULE="$GITHUB_WORKSPACE/oss-fetch/host-python/Programs/_freeze_module" \
+            sh wince-smoke/build-python-run.sh
+          python3 wince-smoke/check_pe.py \
+            build-sysroot-llvm-python/python-run-llvm.exe
       # Whole-program -mthumb (T1/T2): rebuild builtins/libunwind/
       # libc++abi with -mthumb, then hello-thumb + ehabi-thumb.
       # Entry mode comes from the entry symbol LSB (driver no longer
@@ -1088,6 +1144,26 @@ jobs:
             -j "$(nproc)"
           find build-runtimes-thumb -name "libc++abi.a" | tee libcxxabi-thumb-archive.txt
           test -s libcxxabi-thumb-archive.txt
+      - name: Build LLVM libc (Thumb)
+        run: |
+          set -x
+          cmake -S runtimes -B build-llvm-libc-thumb -G Ninja \
+            -C libc/cmake/caches/armv5te-unknown-wince-thumb.cmake \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-llvm-libc-thumb --target libc libm \
+            -j "$(nproc)"
+          build/bin/llvm-nm build-llvm-libc-thumb/libc/lib/libc.a \
+            > llvm-libc-thumb-nm.txt
+          grep -Eq "[13579bdf] T malloc$" llvm-libc-thumb-nm.txt
+          grep -Eq "[13579bdf] T printf$" llvm-libc-thumb-nm.txt
+          build/bin/llvm-nm build-llvm-libc-thumb/libc/lib/libm.a \
+            > llvm-libm-thumb-nm.txt
+          grep -Eq "[13579bdf] T sqrt$" llvm-libm-thumb-nm.txt
       - name: Build hello-thumb + ehabi-thumb (whole-program -mthumb)
         run: |
           set -x
@@ -1103,6 +1179,17 @@ jobs:
             build-sysroot-thumb/ehabi-thumb.exe | tee ehabi-thumb-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[13579BDFbdf]$" \
             ehabi-thumb-readobj.txt
+          LIBC_FLAVOR=llvm OUT_SUFFIX=-llvm \
+          OUT_DIR="$GITHUB_WORKSPACE/build-sysroot-thumb-llvm" \
+          BUILTINS_THUMB="$(head -1 builtins-thumb-archive.txt)" \
+          LIBUNWIND_THUMB="$(head -1 libunwind-thumb-archive.txt)" \
+          LIBCXXABI_THUMB="$(head -1 libcxxabi-thumb-archive.txt)" \
+            sh wince-smoke/build-thumb-run.sh
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot-thumb-llvm/hello-thumb-llvm.exe \
+            | tee hello-thumb-llvm-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[13579BDFbdf]$" \
+            hello-thumb-llvm-readobj.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -1138,6 +1225,19 @@ jobs:
             build-sysroot/libc-l7-llvm.exe
             libc-l7-llvm-readobj.txt
             build-sysroot/msvc-run-llvm.exe
+            build-sysroot/ehabi-run-llvm.exe
+            build-sysroot/oss-zlib-run-llvm.exe
+            build-sysroot/oss-lua-run-llvm.exe
+            build-sysroot/oss-sqlite-run-llvm.exe
+            build-sysroot/mixed-run-llvm.exe
+            build-sysroot/delay-run-llvm.exe
+            build-sysroot/delay-fail-run-llvm.exe
+            build-sysroot-llvm-dll/dll-run-llvm.exe
+            build-sysroot-llvm-dll/wince_dll_test.dll
+            build-sysroot-llvm-dll/wince_dll_test2.dll
+            build-sysroot-llvm-python/python-run-llvm.exe
+            build-sysroot-thumb-llvm/hello-thumb-llvm.exe
+            build-sysroot-thumb-llvm/ehabi-thumb-llvm.exe
             build-sysroot/pthread-run-llvm.exe
             build-sysroot/socket-run-llvm.exe
             build-sysroot/cxx-run-llvm.exe
