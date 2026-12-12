@@ -163,7 +163,7 @@ thumb_qsort_with_arm_compare(int *values, int count) {
   return values[0];
 }
 
-extern "C" int thumb_global_ran;
+extern "C" int thumb_global_ran = 0;
 namespace {
 struct ThumbGlobal {
   ThumbGlobal() { thumb_global_ran = 42; }
@@ -219,8 +219,8 @@ __attribute__((noinline)) Shape *make_thumb_shape() {
 #include <cstring>
 #include <functional>
 
-extern "C" char mixed_dtor_log[32];
-extern "C" int mixed_dtor_len;
+extern "C" char mixed_dtor_log[32] = {0};
+extern "C" int mixed_dtor_len = 0;
 extern "C" void mixed_dtor_push(char id) {
   if (mixed_dtor_len < (int)sizeof(mixed_dtor_log) - 1) {
     mixed_dtor_log[mixed_dtor_len++] = id;
