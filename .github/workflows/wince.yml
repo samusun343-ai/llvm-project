@@ -643,8 +643,10 @@ jobs:
             grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" "$exe-readobj.txt"
             grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
-            python3 wince-smoke/check_ehabi.py "build-sysroot/$exe.exe"
           done
+          # Pure-C hello has no EH personality in .extab; check the
+          # EHABI shape on the C++ binary only.
+          python3 wince-smoke/check_ehabi.py build-sysroot/cxx-default.exe
           # C hello must not import ws2 (socket layer not pulled in).
           ! grep -q "Name: ws2.dll" hello-default-readobj.txt
           grep -Eq "Symbol: +\([0-9]+\)" hello-default-readobj.txt
@@ -680,7 +682,6 @@ jobs:
             grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
             grep -Eq "Symbol: +\([0-9]+\)" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
-            python3 wince-smoke/check_ehabi.py "build-sysroot/$exe.exe"
           done
       - uses: actions/upload-artifact@v4
         with:
