@@ -688,6 +688,17 @@ int utimensat(int dirfd, const char *path, const struct timespec times[2],
   return rc;
 }
 
+int futimes(int fd, const struct timeval times[2]) {
+  if (times == NULL)
+    return futimens(fd, NULL);
+  struct timespec ts[2];
+  for (int i = 0; i < 2; ++i) {
+    ts[i].tv_sec = times[i].tv_sec;
+    ts[i].tv_nsec = times[i].tv_usec * 1000L;
+  }
+  return futimens(fd, ts);
+}
+
 int utimes(const char *path, const struct timeval times[2]) {
   if (times == NULL)
     return utimensat(AT_FDCWD, path, NULL, 0);
