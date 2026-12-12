@@ -319,7 +319,8 @@ jobs:
             build-sysroot/wchar.o build-sysroot/fenv.o \
             build-sysroot/locale.o build-sysroot/math.o \
             build-sysroot/scanf.o build-sysroot/time.o \
-            build-sysroot/wctype.o
+            build-sysroot/wctype.o \
+            build-sysroot/pthread.o
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -351,7 +352,7 @@ jobs:
             -DLIBUNWIND_IS_BAREMETAL=ON \
             -DLIBUNWIND_ENABLE_SHARED=OFF \
             -DLIBUNWIND_ENABLE_STATIC=ON \
-            -DLIBUNWIND_ENABLE_THREADS=OFF \
+            -DLIBUNWIND_ENABLE_THREADS=ON \
             -DLIBUNWIND_USE_COMPILER_RT=ON \
             -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
             -DLIBUNWIND_HIDE_SYMBOLS=ON \
@@ -372,7 +373,7 @@ jobs:
                      _Unwind_Resume _Unwind_Backtrace __unw_getcontext; do
             grep -Eq " T ${sym}$" libunwind-nm.txt || { echo "missing $sym"; exit 1; }
           done
-          ! grep -Eq " U (pthread_|dladdr|dl_iterate_phdr|EnumProcessModules|_malloca)" libunwind-nm.txt
+          ! grep -Eq " U (dladdr|dl_iterate_phdr|EnumProcessModules|_malloca)" libunwind-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBUNWIND" > libunwind-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libunwind-dis.txt
       # Phase 1b: link hello against crt0 + libc-min + builtins +
@@ -399,8 +400,8 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
-      # cxxabi_static).  Threads and filesystem stay OFF (no thread
-      # API; no sys/stat+dirent layer yet -- design/libcxx.md 4).
+      # cxxabi_static).  Filesystem stays OFF (no sys/stat+dirent layer yet);
+      # threads ON via the sysroot pthread layer (Phase 2b).
       # Monotonic clock (clock_gettime in libc-min), random_device
       # (coredll rand_s), localization (POSIX locale_t surface,
       # C/POSIX locale only) and unicode are ON.
@@ -426,14 +427,15 @@ jobs:
             -DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" \
             -DLIBUNWIND_IS_BAREMETAL=ON \
             -DLIBUNWIND_ENABLE_SHARED=OFF \
-            -DLIBUNWIND_ENABLE_THREADS=OFF \
+            -DLIBUNWIND_ENABLE_THREADS=ON \
             -DLIBUNWIND_USE_COMPILER_RT=ON \
             -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
             -DLIBCXXABI_BAREMETAL=ON \
             -DLIBCXXABI_ENABLE_SHARED=OFF \
             -DLIBCXXABI_ENABLE_STATIC=ON \
             -DLIBCXXABI_ENABLE_EXCEPTIONS=ON \
-            -DLIBCXXABI_ENABLE_THREADS=OFF \
+            -DLIBCXXABI_ENABLE_THREADS=ON \
+            -DLIBCXXABI_HAS_PTHREAD_API=ON \
             -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
             -DLIBCXXABI_ENABLE_STATIC_UNWINDER=OFF \
             -DLIBCXXABI_USE_COMPILER_RT=ON \
@@ -443,7 +445,8 @@ jobs:
             -DLIBCXX_ENABLE_STATIC=ON \
             -DLIBCXX_ENABLE_EXCEPTIONS=ON \
             -DLIBCXX_ENABLE_RTTI=ON \
-            -DLIBCXX_ENABLE_THREADS=OFF \
+            -DLIBCXX_ENABLE_THREADS=ON \
+            -DLIBCXX_HAS_PTHREAD_API=ON \
             -DLIBCXX_ENABLE_MONOTONIC_CLOCK=ON \
             -DLIBCXX_ENABLE_FILESYSTEM=OFF \
             -DLIBCXX_ENABLE_RANDOM_DEVICE=ON \
@@ -470,7 +473,7 @@ jobs:
                      _ZNSt3__16chrono12steady_clock3nowEv; do
             grep -Eq " [TW] ${sym}\$" libcxx-nm.txt || { echo "missing $sym"; exit 1; }
           done
-          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_)" libcxx-nm.txt
+          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_)" libcxx-nm.txt
           grep -Eq " U rand_s$" libcxx-nm.txt
           grep -Eq " U clock_gettime$" libcxx-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXX" > libcxx-dis.txt
@@ -485,7 +488,7 @@ jobs:
                      __cxa_guard_acquire _ZSt9terminatev; do
             grep -Eq " [TW] ${sym}$" libcxxabi-nm.txt || { echo "missing $sym"; exit 1; }
           done
-          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_)" libcxxabi-nm.txt
+          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_)" libcxxabi-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXXABI" > libcxxabi-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxxabi-dis.txt
       # Phase 1d-4/1d-5: throw/catch self-check linked against the
@@ -527,6 +530,29 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" cxx-run-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/cxx-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/cxx-run.exe
+      # Phase 2b: pthread layer + libc++ threads self-check.
+      - name: Build pthread-run (pthread + std::thread)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-pthread-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/pthread-run.exe | tee pthread-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" pthread-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" pthread-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" pthread-run-readobj.txt
+          for ord in 492 494 495 497 527 1233; do
+            grep -Eq "Symbol: +\(${ord}\)" pthread-run-readobj.txt \
+              || { echo "pthread-run missing ordinal $ord"; exit 1; }
+          done
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/pthread-run.exe > pthread-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" pthread-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/pthread-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/pthread-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -550,4 +576,5 @@ jobs:
             libcxxabi-nm.txt
             build-sysroot/ehabi-run.exe
             build-sysroot/cxx-run.exe
+            build-sysroot/pthread-run.exe
             libcxx-nm.txt
