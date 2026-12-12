@@ -33,7 +33,10 @@ LLVM_LIBC_FUNCTION(int, sigsetjmp,
   asm(R"(
       tst r1, r1
       bne .Ldosave
-      b %c[setjmp]
+      ldr r3, .Lsetjmp_addr
+      bx r3
+.Lsetjmp_addr:
+      .word %c[setjmp]
 .Ldosave:
       str r4, [r0, #%c[extra]]
       mov r4, lr
@@ -45,11 +48,14 @@ LLVM_LIBC_FUNCTION(int, sigsetjmp,
       ldr r4, [r0, #%c[retaddr]]
       mov lr, r4
       ldr r4, [r0, #%c[extra]]
-      b %c[epilogue]
+      ldr r3, .Lepilogue_addr
+      bx r3
+.Lepilogue_addr:
+      .word %c[epilogue]
   )" ::[retaddr] "i"(offsetof(__jmp_buf, sig_retaddr)),
       [extra] "i"(offsetof(__jmp_buf, sig_extra)), [setjmp] "i"(setjmp),
       [epilogue] "i"(sigsetjmp_epilogue)
-      : "r0", "r1", "r4");
+      : "r0", "r1", "r3", "r4");
 #else
   // Some thumb2 linkers do not support conditional branch to PLT.
   // We branch to local labels instead.
