@@ -450,6 +450,14 @@ jobs:
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l3-llvm-readobj.txt
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l3-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l3-llvm.exe
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-smoke/build-libc-l4-llvm.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/libc-l4-llvm.exe | tee libc-l4-llvm-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l4-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l4-llvm-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/libc-l4-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
@@ -743,6 +751,15 @@ jobs:
             wince-sysroot/hello.c
           python3 wince-smoke/check_pe.py \
             build-sysroot/hello-default-llvm.exe
+          for pair in "pthread-run wince-smoke/pthread_run.cpp" \
+                      "cxx-default wince-smoke/cxx_run.cpp" \
+                      "posix-run wince-smoke/posix_run.cpp"; do
+            set -- $pair
+            build/bin/clang++ --target=armv5te-unknown-wince \
+              --sysroot="$GITHUB_WORKSPACE/build-sysroot-llvm" \
+              -fuse-ld=lld -std=c++20 -o "build-sysroot/$1-llvm.exe" "$2"
+            python3 wince-smoke/check_pe.py "build-sysroot/$1-llvm.exe"
+          done
           # Demand check: libc++/abi/unwind/crt needs vs LLVM libc.
           build/bin/llvm-nm -u "$(head -1 libcxx-archive.txt)" \
             "$(head -1 libcxxabi-archive.txt)" \
@@ -1085,6 +1102,11 @@ jobs:
             libc-l2-llvm-readobj.txt
             build-sysroot/libc-l3-llvm.exe
             libc-l3-llvm-readobj.txt
+            build-sysroot/libc-l4-llvm.exe
+            libc-l4-llvm-readobj.txt
+            build-sysroot/pthread-run-llvm.exe
+            build-sysroot/cxx-default-llvm.exe
+            build-sysroot/posix-run-llvm.exe
             llvm-libm-nm.txt
             libunwind-nm.txt
             libcxxabi-nm.txt
