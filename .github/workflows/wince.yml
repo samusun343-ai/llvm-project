@@ -257,7 +257,7 @@ jobs:
           $CLANG $TARGET -c ehabi_c.c -o ehabi_c.o
           $CLANG $TARGET -c ehabi_cxx.cpp -o ehabi_cxx.o
           $CLANG $TARGET -fno-builtin -c ehabi_stubs.c -o ehabi_stubs.o
-          ../build/bin/llvm-readobj --sections --coff-relocations ehabi_cxx.o > ehabi-readobj.txt
+          ../build/bin/llvm-readobj --sections --relocations ehabi_cxx.o > ehabi-readobj.txt
           grep -q "Name: .exidx" ehabi-readobj.txt
           grep -q "Name: .extab" ehabi-readobj.txt
           grep -q "IMAGE_REL_ARM_PREL31" ehabi-readobj.txt
@@ -315,6 +315,28 @@ jobs:
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
             build-sysroot/crt0.o | tee crt0-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w)\b" crt0-dis.txt
+      # Phase 1b: link hello against crt0 + libc-min + builtins +
+      # coredll import library (from wince-sysroot/coredll.def).
+      # Static checks only; QEMU execution reads RESULT-HELLO.TXT.
+      - name: Build hello (crt0 + libc-min link)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+            sh wince-sysroot/build-hello.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/hello.exe | tee hello-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" hello-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-readobj.txt
+          for ord in 2 4 5 6 12 163 165 166 168 170 171 173 496 516 \
+                     524 525 537 541 543 544 553 1177 1231 1492; do
+            grep -Eq "Symbol: +\(${ord}\)" hello-readobj.txt \
+              || { echo "hello missing ordinal $ord"; exit 1; }
+          done
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/hello.exe | tee hello-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/hello.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -332,3 +354,5 @@ jobs:
             wince-smoke/ehabi-readobj.txt
             wince-smoke/ehabi-macros.txt
             builtins-nm.txt
+            build-sysroot/hello.exe
+            hello-readobj.txt
