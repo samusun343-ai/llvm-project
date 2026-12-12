@@ -35,3 +35,18 @@ functions:
     arguments:
       - type: sigjmp_buf
       - type: int
+  - name: _setjmp
+    standards:
+      - posix
+    return_type: int
+    attributes:
+      - _Returns_twice
+    arguments:
+      - type: jmp_buf
+  - name: _longjmp
+    standards:
+      - posix
+    return_type: _Noreturn void
+    arguments:
+      - type: jmp_buf
+      - type: int
