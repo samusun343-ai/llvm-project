@@ -632,7 +632,7 @@ jobs:
           build/bin/clang --target=armv5te-unknown-wince \
             --sysroot="$SYSROOT" -fuse-ld=lld \
             -o build-sysroot/hello-default.exe wince-sysroot/hello.c
-          cp build/bin/clang build/bin/clang++
+          [ -e build/bin/clang++ ] || cp build/bin/clang build/bin/clang++
           build/bin/clang++ --target=armv5te-unknown-wince \
             --sysroot="$SYSROOT" -fuse-ld=lld -std=c++20 \
             -o build-sysroot/cxx-default.exe wince-smoke/cxx_run.cpp
