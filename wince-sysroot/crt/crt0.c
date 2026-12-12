@@ -8,9 +8,12 @@
 //
 // Common startup behind mainCRTStartup (crt0_main.c) and
 // WinMainCRTStartup (crt0_winmain.c). The two entry points live in
-// separate objects so that linking one does not require the user's
-// program to define both main and WinMain; the driver picks the entry
-// symbol (next-stage.md 2).
+// separate objects and main/WinMain are weak references below, so
+// linking one entry does not require the user's program to define
+// both main and WinMain; the driver picks the entry symbol
+// (next-stage.md 2). (Separate entry objects alone were not enough:
+// this common object referenced both symbols strongly, so a
+// main-only program failed to link with an undefined WinMain.)
 //
 // Sequence: libc init -> .CRT$XI* / .CRT$XC* initialisers -> user entry
 // -> .CRT$XP* / .CRT$XT* terminators + atexit chain -> return exit code
@@ -105,10 +108,15 @@ static void check_exidx(void) {
   }
 }
 
-/* User entry points (exactly one is referenced, via its crt0 object). */
-extern int main(int argc, char **argv, char **envp);
+/* User entry points. Both are weak: a program defines exactly one
+ * of them, and the other must resolve to NULL instead of failing
+ * the link. Verified with host clang/lld on COFF-ARM: an undefined
+ * weak function reference links and its .refptr slot is zero. */
+extern int main(int argc, char **argv, char **envp)
+    __attribute__((weak));
 extern int WinMain(HINSTANCE instance, HINSTANCE prev_instance,
-                   uint16_t *cmd_line, int cmd_show);
+                   uint16_t *cmd_line, int cmd_show)
+    __attribute__((weak));
 
 /* SW_SHOWDEFAULT value from the Win32 contract. */
 #define WINCE_SW_SHOWDEFAULT 10
@@ -134,6 +142,14 @@ int __wince_crt_startup(int winmain_mode) {
     return rc;
   }
   run_void_fns(&__xc_a + 1, &__xc_z);
+
+  if (winmain_mode ? WinMain == NULL : main == NULL) {
+    /* Entry symbol and user program disagree (e.g. mainCRTStartup
+     * linked against a WinMain-only program). There is no console
+     * to report to; a distinctive exit code is the diagnostic. */
+    __wince_libc_fini();
+    return 127;
+  }
 
   if (winmain_mode) {
     uint16_t *cmd = GetCommandLineW();

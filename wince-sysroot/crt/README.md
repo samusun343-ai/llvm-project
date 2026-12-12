@@ -10,9 +10,14 @@
 | `wince_api.h` | crt/libc-minが直接呼ぶcoredll入口の最小宣言。ordinalはコメントのみ（実バインドは生成def由来import lib） |
 | `crt_internal.h` | crt0⇔libc契約（`__wince_libc_init/fini`、`__wince_exit_process`） |
 | `crt0.c` | 共通起動：exidx順序検証→argv構築→libc初期化→`.CRT$XIA..XIZ`→`.CRT$XCA..XCZ`→main/WinMain→`.CRT$XPA..XPZ`→atexit/stdio→`.CRT$XTA..XTZ`→終了コードをローダへ返す |
-| `crt0_main.c` / `crt0_winmain.c` | `mainCRTStartup` / `WinMainCRTStartup`。別オブジェクトなのでmainのみ／WinMainのみのプログラムで他方を要求しない。driverがentryを選ぶ |
+| `crt0_main.c` / `crt0_winmain.c` | `mainCRTStartup` / `WinMainCRTStartup`。別オブジェクト＋crt0.cのmain/WinMain weak参照で、mainのみ／WinMainのみのプログラムで他方を要求しない。driverがentryを選ぶ |
 | `argv.c` | argv[0]=GetModuleFileNameW、以降=GetCommandLineWをWindows引用規則で分割しUTF-8化 |
 | `utfconv.c/.h` | UTF-16⇔UTF-8自前変換（サロゲート対応、不正はU+FFFD）。libc全体の境界変換に共用 |
+| `ehabi_personality_stub.c` | 暫定。`__aeabi_unwind_cpp_pr0/1/2`→abort。crt archiveには入れず、`../build-hello.sh` が明示リンク。libunwind（Phase 1d-4）着地で外す |
+
+helloリンク（`../hello.c`＋`../coredll.def`＋`../build-hello.sh`）の
+詳細はサンドボックス側 `design/hello-link.md`。coredll.defは
+crt+libc-minの未定義シンボル閉包から出した24件のみ。
 
 ## デバイスAPI存在確認（2026-12-12、生成coredll.def読み取り参照、ordinalのみ）
 
@@ -82,3 +87,8 @@ CryptGenRandom、OutputDebugStringA、GetCommandLineA、DebugBreak。
 - `libc-min/tests/host_test.c` でUTF変換・argv分割・malloc・strtol/envを
   ホスト実行しPASS（デバイス挙動の証明ではない）。
 - QEMU実行は未実施（担当外）。
+- helloリンク準備（同日）: 全17ファイル（crt 6＋libc-min 10＋hello）を
+  armv5te-none-eabiで警告なしコンパイルし、未定義閉包が
+  `../coredll.def` 24件＋builtins除算5件＋weakのみで閉じることを確認。
+  COFF代替リンク（armv7-windows-msvc＋dlltool生成import lib）でも
+  24 ordinal全importを確認。実ターゲットリンクはCI待ち。

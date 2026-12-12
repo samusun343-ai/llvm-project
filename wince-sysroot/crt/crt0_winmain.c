@@ -6,7 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Separate object from crt0_main.c; see that file. WinMain receives
+// Separate object from crt0_main.c; together with the weak
+// main/WinMain references in crt0.c, a WinMain-only program does
+// not need main. See crt0_main.c. WinMain receives
 // hInstance = GetModuleHandleW(NULL), hPrevInstance = NULL, the raw
 // UTF-16 command line from GetCommandLineW, and SW_SHOWDEFAULT.
 // wWinMain/wmain are intentionally not provided (internal UTF-8).

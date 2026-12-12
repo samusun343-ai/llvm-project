@@ -1,0 +1,48 @@
+; coredll ordinal imports needed by crt/ + libc-min/ (Phase 1b hello).
+;
+; This is the complete set of coredll entry points referenced by the
+; undefined symbols of wince-sysroot/crt/*.c and
+; wince-sysroot/libc-min/src/*.c (verified by compiling all 15 files
+; for armv5te and taking the undefined-symbol closure against the
+; symbols those files define; the only remaining undefined symbols
+; are main/WinMain, the weak __exidx_start/__exidx_end, and the
+; compiler-rt builtins __aeabi_uidiv/__aeabi_uldivmod).
+;
+; Ordinal numbers only were confirmed 2026-12-12 against the
+; device-derived generated def (read-only reference):
+;   brain-sdk-generator/remeasure/kit-run/kit/def/coredll.def
+; No header content is reproduced here. Ordinals are device/sysroot
+; data: a different device image may need a different .def, which is
+; why this file lives in the sysroot, not in the compiler.
+;
+; Generate the import library with llvm-dlltool (a .def passed
+; directly to lld-link / the MinGW driver is treated as the export
+; list of the output, not as an import library):
+;   llvm-dlltool -m arm -d coredll.def -l coredll.lib
+; See build-hello.sh.
+LIBRARY coredll.dll
+EXPORTS
+  InitializeCriticalSection @2 NONAME
+  EnterCriticalSection @4 NONAME
+  LeaveCriticalSection @5 NONAME
+  ExitThread @6 NONAME
+  InterlockedExchange @12 NONAME
+  MoveFileW @163 NONAME
+  DeleteFileW @165 NONAME
+  GetFileAttributesW @166 NONAME
+  CreateFileW @168 NONAME
+  ReadFile @170 NONAME
+  WriteFile @171 NONAME
+  SetFilePointer @173 NONAME
+  Sleep @496 NONAME
+  GetLastError @516 NONAME
+  VirtualAlloc @524 NONAME
+  VirtualFree @525 NONAME
+  GetModuleFileNameW @537 NONAME
+  OutputDebugStringW @541 NONAME
+  RaiseException @543 NONAME
+  TerminateProcess @544 NONAME
+  CloseHandle @553 NONAME
+  GetModuleHandleW @1177 NONAME
+  GetCommandLineW @1231 NONAME
+  InterlockedCompareExchange @1492 NONAME
