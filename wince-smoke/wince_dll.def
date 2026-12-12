@@ -1,0 +1,8 @@
+; Export definition for the self-built DLL sample (dll_run.cpp,
+; -DDLL_BUILD).  Name exports come from __declspec(dllexport) in the
+; source; this file adds the one ordinal-only export.  NONAME means
+; the function is reachable by ordinal (@7) but not by name, which
+; dll-run.exe verifies from both sides.
+LIBRARY wince_dll_test.dll
+EXPORTS
+    wince_dll_ordinal_fn @7 NONAME

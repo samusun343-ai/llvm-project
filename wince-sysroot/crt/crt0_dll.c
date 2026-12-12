@@ -1,0 +1,275 @@
+//===-- crt0_dll.c - DllMainCRTStartup for WinCE DLLs -------------*- C -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// DLL startup (design/compiler-gaps.md chapter 4, stage D1;
+// design/dll.md).  The driver names DllMainCRTStartup as the entry
+// point for `clang -shared --target=armv5te-unknown-wince`
+// (CrossWindows.cpp, no leading underscore on ARM WinCE), and this
+// object -- a libwince-crt.a member, pulled in only when that entry
+// symbol is demanded -- is the implementation.  Executables never
+// reference it, so exe links are unchanged.
+//
+// Sequence, mirroring crt0.c for executables:
+//   DLL_PROCESS_ATTACH: .exidx order check -> libc init (this
+//     image's own libc copy, cwd seeded from this DLL's directory)
+//     -> .CRT$XIA..XIZ / .CRT$XCA..XCZ initialisers (C++ global
+//     constructors register their destructors through this image's
+//     __cxa_atexit registry) -> user DllMain (weak; absent means
+//     TRUE).  Any failure unwinds what already ran and returns
+//     FALSE, which tells the loader to fail the load; the loader
+//     will not then call DLL_PROCESS_DETACH.
+//   DLL_PROCESS_DETACH: user DllMain first (while the runtime is
+//     still up, the mirror of attach), then .CRT$XPA..XPZ,
+//     __wince_libc_fini (atexit/__cxa_atexit chain in reverse
+//     registration order, stdio flush, fd table close), then
+//     .CRT$XTA..XTZ.
+//   DLL_THREAD_ATTACH / DLL_THREAD_DETACH: forwarded to the user
+//     DllMain only.  There is no per-thread runtime registration in
+//     D1: emutls thread contexts are registered by the pthread
+//     layer's CreateThread trampoline for threads this image
+//     creates, and foreign threads (created by the exe or coredll)
+//     calling into this DLL share emutls' default context, exactly
+//     as they do when calling into the exe.  Registering foreign
+//     threads here would need a per-thread handle store, and this
+//     device has no TlsAlloc to build one on (wince_api.h).
+//
+// Runtime duplication contract (the D1 boundary): the exe and each
+// DLL statically link their own libc/libc++abi/libunwind copies.
+// State is therefore per-image -- malloc arena, fd table, errno
+// (emutls), atexit registry, __cxa_eh_globals, stdio.  What is
+// supported in D1 is everything that stays inside one image:
+// exceptions thrown and caught inside the DLL (its own .exidx is
+// synthesised/sorted by LLD under the windowsce subsystem gate,
+// which does not distinguish exe from DLL -- Driver.cpp/Writer.cpp),
+// malloc/free pairs inside the DLL, global constructors/destructors,
+// atexit.  What is NOT supported until D2/D3 (design/dll.md):
+// an exception escaping an exported function into the exe (the exe
+// unwinder cannot find this image's .exidx), freeing in one image
+// what another allocated, sharing FILE*/fd/errno state, and
+// typeinfo/vtable pointer identity across the boundary (name-based
+// type comparison still works).  Exported functions must catch
+// everything and return error codes, the same contract as the
+// coredll callback boundary.
+//
+// Loader-context constraints, same status as delay-load's
+// (design/delayload.md): initialisers and DllMain run in loader
+// context.  Whether CE serialises that the way desktop Windows
+// does is unmeasured.  Do not LoadLibrary, create threads and wait
+// on them, or call delay-loaded functions from initialisers or
+// DllMain; do not depend on the exe's runtime being initialised
+// (a statically imported DLL attaches before the exe's crt0 runs).
+//
+// Unload/reload: after DETACH the state machine returns to
+// uninitialised and the libc init/fini latches are cleared
+// (__wince_libc_reset_after_fini), so a FreeLibrary followed by a
+// fresh LoadLibrary re-runs initialisers whether or not the loader
+// re-mapped a pristine image.  What cannot be rewound: heap arenas
+// (malloc blocks outstanding at detach leak; the arena list itself
+// stays valid if .data persisted, and is rebuilt if it did not),
+// emutls slots, and any OS handles user code leaked.  Detach also
+// assumes no thread is still executing inside this DLL; the loader
+// cannot know, and neither can we.
+//
+//===----------------------------------------------------------------------===//
+
+#include "crt_internal.h"
+#include "utfconv.h"
+#include "wince_api.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef void (*void_fn)(void);
+typedef int (*int_fn)(void);
+
+/* Sentinels bracketing the initialiser/terminator ranges, same
+ * scheme as crt0.c.  They are static, so if a link ever pulls both
+ * crt0.o and crt0_dll.o into one image the ranges simply contain
+ * two NULL sentinels each and both walks skip them. */
+#define CRT_SENTINEL(name, section_name, type)                                 \
+  __attribute__((section(section_name), used)) static type name = NULL
+
+CRT_SENTINEL(__xi_a, ".CRT$XIA", int_fn);
+CRT_SENTINEL(__xi_z, ".CRT$XIZ", int_fn);
+CRT_SENTINEL(__xc_a, ".CRT$XCA", void_fn);
+CRT_SENTINEL(__xc_z, ".CRT$XCZ", void_fn);
+CRT_SENTINEL(__xp_a, ".CRT$XPA", void_fn);
+CRT_SENTINEL(__xp_z, ".CRT$XPZ", void_fn);
+CRT_SENTINEL(__xt_a, ".CRT$XTA", void_fn);
+CRT_SENTINEL(__xt_z, ".CRT$XTZ", void_fn);
+
+static int run_int_inits(int_fn *begin, int_fn *end) {
+  for (int_fn *p = begin; p < end; ++p) {
+    if (*p != NULL) {
+      int rc = (*p)();
+      if (rc != 0)
+        return rc;
+    }
+  }
+  return 0;
+}
+
+static void run_void_fns(void_fn *begin, void_fn *end) {
+  for (void_fn *p = begin; p < end; ++p)
+    if (*p != NULL)
+      (*p)();
+}
+
+/* EHABI exidx presence/order check, same as crt0.c.  The result
+ * symbol is a weak definition here and in crt0.c so the two objects
+ * can coexist in one image without a duplicate-symbol error; in
+ * the normal case exactly one of them is linked. */
+extern const uint32_t __exidx_start[] __attribute__((weak));
+extern const uint32_t __exidx_end[] __attribute__((weak));
+
+/* -1 = no table, 0 = present but unsorted, 1 = present and sorted. */
+__attribute__((weak)) int __wince_exidx_state = -1;
+
+static int32_t prel31_decode(const uint32_t *word) {
+  int32_t v = (int32_t)(*word << 1) >> 1; /* sign-extend 31 bits */
+  return v + (int32_t)(uintptr_t)word;
+}
+
+static void check_exidx(void) {
+  if (__exidx_start == NULL || __exidx_end <= __exidx_start) {
+    __wince_exidx_state = -1;
+    return;
+  }
+  __wince_exidx_state = 1;
+  int32_t prev = prel31_decode(&__exidx_start[0]);
+  for (const uint32_t *p = __exidx_start + 2; p < __exidx_end; p += 2) {
+    int32_t cur = prel31_decode(&p[0]);
+    if (cur < prev) {
+      __wince_exidx_state = 0;
+      return;
+    }
+    prev = cur;
+  }
+}
+
+/* User DllMain, weak: a DLL that does not define one gets TRUE for
+ * every reason.  Signature follows the Win32 contract with plain C
+ * types (no windows.h in this sysroot). */
+extern BOOL DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+    __attribute__((weak));
+
+/* Reason codes (Win32 contract values). */
+#define WINCE_DLL_PROCESS_DETACH 0u
+#define WINCE_DLL_PROCESS_ATTACH 1u
+#define WINCE_DLL_THREAD_ATTACH 2u
+#define WINCE_DLL_THREAD_DETACH 3u
+
+/* State machine.  The loader is expected to serialise PROCESS
+ * attach/detach for a given image; the intermediate states exist so
+ * a recursive entry (an initialiser that somehow re-enters this
+ * DLL's entry point) fails cleanly instead of re-running the
+ * initialiser walk. */
+enum dll_state {
+  DLL_UNINITIALISED = 0,
+  DLL_INITIALISING,
+  DLL_INITIALISED,
+  DLL_TERMINATING
+};
+static volatile int dll_state;
+
+/* Full path of this DLL in UTF-8, for libc init's cwd seeding.
+ * GetModuleFileNameW with the instance handle the loader passed;
+ * if that yields nothing (handle semantics on CE are unmeasured),
+ * libc init falls back to cwd "/".  Fixed buffers: malloc is not
+ * up yet, and must not be needed to bring it up. */
+static void module_path_utf8(HINSTANCE instance, char *dst, size_t cap) {
+  static uint16_t units[512];
+  dst[0] = '\0';
+  DWORD got = GetModuleFileNameW((HMODULE)instance, units,
+                                 (DWORD)(sizeof(units) / sizeof(units[0])));
+  if (got == 0 || got >= sizeof(units) / sizeof(units[0]))
+    return;
+  __wince_utf16_to_utf8(dst, cap, units);
+}
+
+/* Run terminators + libc fini in exe-crt0 order.  Used by both
+ * PROCESS_DETACH and the attach-failure unwind. */
+static void run_terminators(void) {
+  run_void_fns(&__xp_a + 1, &__xp_z);
+  __wince_libc_fini();
+  run_void_fns(&__xt_a + 1, &__xt_z);
+  __wince_libc_reset_after_fini();
+}
+
+BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
+  switch (reason) {
+  case WINCE_DLL_PROCESS_ATTACH: {
+    if (dll_state == DLL_INITIALISED)
+      return 1; /* already up; loader refcounting is its business */
+    if (dll_state != DLL_UNINITIALISED)
+      return 0; /* recursive entry during init/fini */
+    dll_state = DLL_INITIALISING;
+
+    check_exidx();
+
+    char module_path[1024];
+    module_path_utf8(instance, module_path, sizeof(module_path));
+    __wince_libc_init(module_path);
+
+    int rc = run_int_inits(&__xi_a + 1, &__xi_z);
+    if (rc != 0) {
+      /* Initialiser failure: unwind and fail the load.  The XC
+       * range has not run, so only libc fini (which also drains
+       * any atexit registrations the XI range made). */
+      __wince_libc_fini();
+      __wince_libc_reset_after_fini();
+      dll_state = DLL_UNINITIALISED;
+      return 0;
+    }
+    run_void_fns(&__xc_a + 1, &__xc_z);
+
+    if (DllMain != NULL && !DllMain(instance, reason, reserved)) {
+      /* User DllMain vetoed the load: full unwind, no DETACH will
+       * follow. */
+      run_terminators();
+      dll_state = DLL_UNINITIALISED;
+      return 0;
+    }
+
+    dll_state = DLL_INITIALISED;
+    return 1;
+  }
+
+  case WINCE_DLL_PROCESS_DETACH: {
+    if (dll_state != DLL_INITIALISED)
+      return 1; /* attach never completed; nothing to unwind */
+    dll_state = DLL_TERMINATING;
+
+    /* User DllMain first, while the runtime is still up.
+     * reserved != NULL means the process is terminating rather
+     * than FreeLibrary; the full fini still runs (atexit handlers
+     * and static destructors are exactly what process exit owes),
+     * accepting that other DLLs may already be gone -- the same
+     * exposure the exe crt0 fini has. */
+    if (DllMain != NULL)
+      (void)DllMain(instance, reason, reserved);
+    run_terminators();
+
+    dll_state = DLL_UNINITIALISED;
+    return 1;
+  }
+
+  case WINCE_DLL_THREAD_ATTACH:
+  case WINCE_DLL_THREAD_DETACH:
+    /* No per-thread runtime work in D1 (see header).  Forward to
+     * the user DllMain only once the DLL is fully up: a thread
+     * attach racing process attach would otherwise observe a
+     * half-initialised runtime. */
+    if (dll_state == DLL_INITIALISED && DllMain != NULL)
+      return DllMain(instance, reason, reserved);
+    return 1;
+
+  default:
+    return 1;
+  }
+}

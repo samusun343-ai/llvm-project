@@ -123,9 +123,14 @@ void tools::CrossWindows::Linker::ConstructJob(
   if (Args.hasArg(options::OPT_shared)) {
     if (IsWinCE) {
       // No leading underscore on ARM WinCE (mainCRTStartup has none
-      // either).  The crt does not provide DllMainCRTStartup yet;
-      // DLL startup is not implemented, this only names the entry
-      // the future crt DLL object will provide.
+      // either).  Provided by wince-sysroot/crt/crt0_dll.c in
+      // libwince-crt.a (design/dll.md): PROCESS_ATTACH runs libc
+      // init + .CRT$XI/XC initialisers + weak user DllMain,
+      // PROCESS_DETACH mirrors it.  The default library line below
+      // is shared with the exe path, so a -shared link gets the
+      // same crt/libc/libc++/libunwind/builtins/import libraries;
+      // exports come from __declspec(dllexport) and/or a .def input,
+      // and --out-implib is added below for -shared.
       EntryPoint.append("DllMainCRTStartup");
     } else {
       switch (T.getArch()) {

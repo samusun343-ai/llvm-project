@@ -46,6 +46,14 @@ void __wince_libc_init(const char *module_path_utf8);
  * guarded inside the library. */
 void __wince_libc_fini(void);
 
+/* Clear the init/fini latches after __wince_libc_fini so the same
+ * image can initialise again.  Only the DLL crt (crt0_dll.c) calls
+ * this, after DLL_PROCESS_DETACH, so FreeLibrary + LoadLibrary
+ * re-runs initialisers even if the loader kept the image mapped.
+ * State that cannot be rewound (malloc arenas, emutls slots, leaked
+ * handles) is documented in crt0_dll.c. */
+void __wince_libc_reset_after_fini(void);
+
 /* Terminate the process with the given code; never returns.
  * There is no ExitProcess export on this device, so the implementation
  * (libc-min/src/exit.c) tries the candidates documented in

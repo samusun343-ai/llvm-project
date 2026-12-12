@@ -85,8 +85,10 @@ static void run_void_fns(void_fn *begin, void_fn *end) {
 extern const uint32_t __exidx_start[] __attribute__((weak));
 extern const uint32_t __exidx_end[] __attribute__((weak));
 
-/* -1 = no table, 0 = present but unsorted, 1 = present and sorted. */
-int __wince_exidx_state = -1;
+/* -1 = no table, 0 = present but unsorted, 1 = present and sorted.
+ * Weak definition: crt0_dll.c defines it too, and a link that pulls
+ * both objects into one image must not duplicate-symbol. */
+__attribute__((weak)) int __wince_exidx_state = -1;
 
 static int32_t prel31_decode(const uint32_t *word) {
   int32_t v = (int32_t)(*word << 1) >> 1; /* sign-extend 31 bits */

@@ -72,6 +72,11 @@ meaning: `-nostdlib` (nothing added, no entry forced),
 compiler-rt are the only C++ standard / runtime libraries;
 `-stdlib=libstdc++` and `--rtlib=libgcc` are diagnosed.
 
-Not yet supported: DLL startup (`-shared` names
-`DllMainCRTStartup` as the entry, but the crt does not provide it
-yet), delay-load, resources.
+DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided
+by `crt/crt0_dll.c` in libwince-crt.a (libc init, `.CRT$XI/XC`
+initialisers, weak user `DllMain`, atexit/`__cxa_atexit` on
+detach).  Each image carries its own statically linked runtime;
+exceptions and malloc/free must stay inside one image for now
+(design/dll.md, stage D1).  Delay-load is supported
+(`-Wl,--delayload=<dll>`, design/delayload.md).  Not yet
+supported: resources.

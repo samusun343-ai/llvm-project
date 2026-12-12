@@ -1,0 +1,170 @@
+#!/bin/sh
+# Build wince_dll_test.dll + dll-run.exe: dll_run.cpp in both modes
+# (design/compiler-gaps.md chapter 4 stage D1, design/dll.md).
+#
+# The DLL link exercises the driver -shared path as far as the
+# explicit-archive layout allows: -shared itself (LLD -dll,
+# -Bstatic, --enable-auto-image-base, --out-implib for the import
+# library, windowsce subsystem default) comes from the driver;
+# entry and the library list are explicit because -nostdlib /
+# -nostartfiles suppress the sysroot defaults in this layout.
+# Exports: __declspec(dllexport) names from the source plus the
+# ordinal-only @7 NONAME from wince_dll.def, passed as a linker
+# input.  The exe links the generated import library with
+# -Wl,--delayload=wince_dll_test.dll, so its one direct call is a
+# delay-load *name* import from a self-built DLL (the path
+# design/delayload.md left unmeasured); everything else goes
+# through LoadLibraryW/GetProcAddressA/W at runtime.
+#
+# If SYSROOT points at a packaged sysroot (package-sysroot.sh) AND
+# the crt archive already contains crt0_dll.o, a second DLL is also
+# linked with pure driver defaults --
+#   clang++ -shared --target=armv5te-unknown-wince --sysroot=$SYSROOT
+# -- and statically checked, proving the user-facing command line.
+# Until the CI crt archive list gains crt0_dll.o (design/dll.md CI
+# section; workflow is not edited here), that check is skipped with
+# a message and this script compiles crt0_dll.c directly, the same
+# staging build-delay-run.sh used for delayimp.o.
+#
+# Inputs (environment, defaults match the CI layout; same contract
+# as build-delay-run.sh):
+#   CLANG     just-built clang with the WinCE target
+#             (default: build/bin/clang)
+#   DLLTOOL   llvm-dlltool from the same build
+#             (default: build/bin/llvm-dlltool)
+#   NM        llvm-nm from the same build (default: build/bin/llvm-nm)
+#   BUILTINS  libclang_rt.builtins archive (required)
+#   LIBUNWIND libunwind.a, baremetal EHABI build (required)
+#   LIBCXXABI libc++abi.a (required)
+#   LIBCXX    libc++.a (required)
+#   LIBCXX_INC directory containing the generated libc++ headers
+#             (default: build-runtimes/include/c++/v1)
+#   CRT_LIB   libwince-crt.a      (default: build-sysroot/libwince-crt.a)
+#   LIBC_LIB  libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
+#   OUT_DIR   output directory    (default: build-sysroot)
+#   SYSROOT   packaged sysroot for the driver-defaults DLL link
+#             (optional; see above)
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SYSROOT_DIR="$SCRIPT_DIR/../wince-sysroot"
+CLANG=${CLANG:-build/bin/clang}
+DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
+NM=${NM:-build/bin/llvm-nm}
+CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
+LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
+LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
+OUT_DIR=${OUT_DIR:-build-sysroot}
+SYSROOT=${SYSROOT:-}
+: "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
+: "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
+: "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
+: "${LIBCXX:?set LIBCXX to the libc++.a path}"
+
+mkdir -p "$OUT_DIR"
+
+TARGET="-target armv5te-unknown-wince -mfloat-abi=soft"
+INCLUDES="-nostdlibinc -nostdinc++ -I$LIBCXX_INC -I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include -I$SYSROOT_DIR/crt"
+
+# Where does DllMainCRTStartup come from?
+"$NM" "$CRT_LIB" > "$OUT_DIR/crt-nm-dll.txt"
+CRT0_DLL_OBJ=""
+CRT_ARCHIVE_HAS_DLL=0
+if grep -Eq " T DllMainCRTStartup\$" "$OUT_DIR/crt-nm-dll.txt"; then
+  echo "DllMainCRTStartup: from $CRT_LIB (crt0_dll.o archive member)"
+  CRT_ARCHIVE_HAS_DLL=1
+else
+  echo "DllMainCRTStartup: $CRT_LIB has no crt0_dll.o yet; compiling" \
+       "wince-sysroot/crt/crt0_dll.c directly (CI archive list" \
+       "update pending, see design/dll.md)"
+  # Same flags as the CI crt compile step.
+  # shellcheck disable=SC2086
+  "$CLANG" $TARGET -nostdlibinc -fno-builtin -Wall -Wextra \
+    -I"$SYSROOT_DIR/libc-min/include" -I"$SYSROOT_DIR/include" \
+    -I"$SYSROOT_DIR/crt" \
+    -c "$SYSROOT_DIR/crt/crt0_dll.c" -o "$OUT_DIR/crt0_dll.o"
+  "$NM" "$OUT_DIR/crt0_dll.o" | grep -Eq " T DllMainCRTStartup\$" || {
+    echo "crt0_dll.o does not define DllMainCRTStartup" >&2
+    exit 1
+  }
+  CRT0_DLL_OBJ="$OUT_DIR/crt0_dll.o"
+fi
+
+# shellcheck disable=SC2086
+"$CLANG" $TARGET $INCLUDES -std=c++20 -funwind-tables -Wall -Wextra \
+  -DDLL_BUILD \
+  -c "$SCRIPT_DIR/dll_run.cpp" -o "$OUT_DIR/dll_test.o"
+# shellcheck disable=SC2086
+"$CLANG" $TARGET $INCLUDES -std=c++20 -funwind-tables -Wall -Wextra \
+  -c "$SCRIPT_DIR/dll_run.cpp" -o "$OUT_DIR/dll_run.o"
+
+"$DLLTOOL" -m arm -d "$SYSROOT_DIR/coredll.def" \
+  -l "$OUT_DIR/coredll.lib"
+"$DLLTOOL" -m arm -d "$SYSROOT_DIR/ws2.def" \
+  -l "$OUT_DIR/ws2.lib"
+
+# DLL: driver -shared (subsystem, --out-implib, auto image base from
+# the driver), explicit entry + archives.  The .def is a linker
+# input.  Output name matters: the import library records
+# wince_dll_test.dll, which is what the exe delay-loads by name.
+# shellcheck disable=SC2086
+"$CLANG" $TARGET -shared -nostdlib -nostartfiles -fuse-ld=lld \
+  -o "$OUT_DIR/wince_dll_test.dll" \
+  "$OUT_DIR/dll_test.o" "$SCRIPT_DIR/wince_dll.def" $CRT0_DLL_OBJ \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
+  -Wl,--entry,DllMainCRTStartup
+
+test -e "$OUT_DIR/wince_dll_test.lib" || {
+  echo "driver -shared did not produce wince_dll_test.lib (--out-implib)" >&2
+  exit 1
+}
+
+# Exe: delay-load name import from the self-built DLL.
+# shellcheck disable=SC2086
+"$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
+  -o "$OUT_DIR/dll-run.exe" \
+  "$OUT_DIR/dll_run.o" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
+  "$OUT_DIR/wince_dll_test.lib" \
+  -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0 \
+  -Wl,--delayload=wince_dll_test.dll
+
+# Static shape: DLL header/exports/reloc/exidx, exe delay directory
+# naming the self-built DLL.
+python3 "$SCRIPT_DIR/check_dll_pe.py" "$OUT_DIR/wince_dll_test.dll"
+python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/dll-run.exe" \
+  wince_dll_test.dll
+
+# Pure driver-defaults DLL link, when a packaged sysroot with the
+# DLL crt in its archive is available.
+if [ -n "$SYSROOT" ] && [ "$CRT_ARCHIVE_HAS_DLL" = 1 ]; then
+  mkdir -p "$OUT_DIR/driver-default"
+  CLANGXX="$CLANG"
+  case "$CLANG" in
+    */clang) [ -e "${CLANG}++" ] && CLANGXX="${CLANG}++" ;;
+  esac
+  echo "driver-defaults DLL link: $CLANGXX -shared --sysroot=$SYSROOT"
+  "$CLANGXX" --target=armv5te-unknown-wince --sysroot="$SYSROOT" \
+    -fuse-ld=lld -shared -std=c++20 -funwind-tables \
+    -I"$SYSROOT_DIR/crt" \
+    -o "$OUT_DIR/driver-default/wince_dll_test.dll" \
+    "$SCRIPT_DIR/dll_run.cpp" "$SCRIPT_DIR/wince_dll.def" \
+    -DDLL_BUILD
+  test -e "$OUT_DIR/driver-default/wince_dll_test.lib" || {
+    echo "driver-defaults -shared produced no import library" >&2
+    exit 1
+  }
+  python3 "$SCRIPT_DIR/check_dll_pe.py" \
+    "$OUT_DIR/driver-default/wince_dll_test.dll"
+else
+  echo "driver-defaults DLL link skipped (SYSROOT unset or crt" \
+       "archive has no crt0_dll.o yet; see design/dll.md)"
+fi
+
+echo "built $OUT_DIR/wince_dll_test.dll $OUT_DIR/dll-run.exe"

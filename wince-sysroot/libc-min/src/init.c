@@ -41,6 +41,14 @@ void __wince_libc_init(const char *module_path_utf8) {
   __wince_fd_init(module_path_utf8);
 }
 
+void __wince_libc_reset_after_fini(void) {
+  /* DLL unload/reload only (crt0_dll.c).  The atexit registry has
+   * been drained by fini and the fd table closed; clearing the
+   * latches lets a later __wince_libc_init re-seed both. */
+  libc_initialised = 0;
+  libc_finalised = 0;
+}
+
 void __wince_libc_fini(void) {
   if (libc_finalised)
     return;
