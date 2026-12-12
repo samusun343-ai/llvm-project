@@ -24,7 +24,10 @@
 #endif
 
 #if defined(_WIN32)
- #if defined(_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS) || (defined(__MINGW32__) && !defined(_LIBCXXABI_BUILDING_LIBRARY))
+ // WinCE defines _WIN32 but libc++abi is static-only there (ARM EHABI,
+ // baremetal): dllexport in a static archive would become executable
+ // exports, and dllimport declarations would not bind to the archive.
+ #if defined(_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS) || defined(__WINCE__) || (defined(__MINGW32__) && !defined(_LIBCXXABI_BUILDING_LIBRARY))
   #define _LIBCXXABI_HIDDEN
   #define _LIBCXXABI_DATA_VIS
   #define _LIBCXXABI_FUNC_VIS
@@ -75,7 +78,9 @@
 #  define _LIBCXXABI_NO_EXCEPTIONS
 #endif
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(__WINCE__)
+// __thiscall is the x86 desktop-Windows destructor convention; WinCE
+// uses the plain ARM AAPCS function-pointer type.
 #define _LIBCXXABI_DTOR_FUNC __thiscall
 #else
 #define _LIBCXXABI_DTOR_FUNC

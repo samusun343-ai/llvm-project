@@ -42,7 +42,15 @@
 #    define _LIBCPP_ABI_VCRUNTIME
 #  endif
 
-#  if defined(_WIN32)
+#  if defined(__WINCE__)
+// WinCE defines _WIN32 (COFF, 2-byte wchar_t) but has no desktop
+// Win32 API surface and no MSVC runtime: _LIBCPP_WIN32API /
+// _LIBCPP_MSVCRT_LIKE would select windows.h, _aligned_malloc and
+// the Win32 thread API, none of which exist there.  It is a
+// baremetal-like static target with a minimal libc.
+#    define _LIBCPP_SHORT_WCHAR 1
+#    define _LIBCPP_HAS_OPEN_WITH_WCHAR 0
+#  elif defined(_WIN32)
 #    define _LIBCPP_WIN32API
 #    define _LIBCPP_SHORT_WCHAR 1
 // Both MinGW and native MSVC provide a "MSVC"-like environment

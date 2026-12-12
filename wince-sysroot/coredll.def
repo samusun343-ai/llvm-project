@@ -1,4 +1,6 @@
-; coredll ordinal imports needed by crt/ + libc-min/ (Phase 1b hello).
+; coredll ordinal imports needed by crt/ + libc-min/ (Phase 1b hello)
+; plus compiler-rt builtins' emutls WinCE branch (Phase 1d-5:
+; DeleteCriticalSection; its other imports are already listed).
 ;
 ; This is the complete set of coredll entry points referenced by the
 ; undefined symbols of wince-sysroot/crt/*.c and
@@ -23,6 +25,7 @@
 LIBRARY coredll.dll
 EXPORTS
   InitializeCriticalSection @2 NONAME
+  DeleteCriticalSection @3 NONAME
   EnterCriticalSection @4 NONAME
   LeaveCriticalSection @5 NONAME
   ExitThread @6 NONAME

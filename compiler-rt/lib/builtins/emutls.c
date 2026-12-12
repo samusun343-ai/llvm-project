@@ -49,11 +49,36 @@ static void emutls_shutdown(emutls_address_array *array);
 
 // WinCE defines _WIN32 (for declspec/wchar), but the desktop Windows
 // branch below needs INIT_ONCE, FormatMessageA and _aligned_malloc,
-// which WinCE does not provide. This branch uses only the small set of
-// WinCE primitives we rely on elsewhere (critical sections, TLS slots,
-// interlocked compare-exchange), declared here directly because there
-// is no windows.h in the WinCE sysroot yet. Failure handling is abort
-// only: there is no stderr to report to at this layer.
+// which WinCE does not provide.  It also cannot use the Win32 TLS
+// allocation API: the device coredll has TlsGetValue/TlsSetValue but
+// no TlsAlloc/TlsFree (verified against the device-generated import
+// definitions), and how TLS slot indices are obtained on WinCE is
+// unmeasured, so claiming a fixed slot could collide with the OS or
+// another library.  This branch therefore keeps the per-thread
+// emutls_address_array in its own table instead of an OS TLS slot.
+//
+// Thread identity: there is no GetCurrentThreadId export either, so a
+// thread is identified by the stack range it registered with
+// __wince_emutls_register_thread() (the future CreateThread wrapper
+// in the crt registers [stack_low, stack_high) from its trampoline
+// and unregisters on thread exit, after thread_local destructors).
+// The current stack pointer selects the context.
+//
+// Single-thread premise (current state, LIBCXXABI_ENABLE_THREADS=OFF
+// and no CreateThread wrapper yet): unregistered threads all share
+// the default context.  That is correct for a single-threaded
+// program -- including __cxa_eh_globals, which is a plain static when
+// threads are off and an emutls thread_local otherwise -- but if a
+// second unregistered thread touches a thread_local variable or
+// throws/catches concurrently, both threads share one storage array
+// (and one eh_globals), which corrupts exception state.  Registering
+// the thread's stack range is what removes that restriction; nothing
+// else in this file needs to change.
+//
+// Failure handling is abort only: there is no stderr to report to at
+// this layer.  The OS primitives used (critical sections, interlocked
+// compare-exchange, Sleep) are declared here directly because there
+// is no windows.h in the WinCE sysroot yet.
 
 typedef struct {
   _Alignas(8) unsigned char opaque[64];
@@ -63,23 +88,25 @@ void InitializeCriticalSection(void *section);
 void EnterCriticalSection(void *section);
 void LeaveCriticalSection(void *section);
 void DeleteCriticalSection(void *section);
-unsigned long TlsAlloc(void);
-void *TlsGetValue(unsigned long index);
-int TlsSetValue(unsigned long index, void *value);
-int TlsFree(unsigned long index);
 long InterlockedCompareExchange(volatile long *dest, long exchange,
                                 long comparand);
 long InterlockedExchange(volatile long *dest, long value);
 void Sleep(unsigned long milliseconds);
 
-#define WINCE_TLS_OUT_OF_INDEXES 0xFFFFFFFFul
-
-static wince_critical_section emutls_mutex;
-static unsigned long emutls_tls_index = WINCE_TLS_OUT_OF_INDEXES;
-static volatile long emutls_init_state; // 0 = uninit, 1 = busy, 2 = done
-
 typedef uintptr_t gcc_word;
 typedef void *gcc_pointer;
+
+typedef struct wince_emutls_context {
+  uintptr_t stack_low;  // 0 for the default (unregistered) context
+  uintptr_t stack_high; // exclusive; 0 for the default context
+  emutls_address_array *array;
+  struct wince_emutls_context *next;
+} wince_emutls_context;
+
+static wince_critical_section emutls_mutex;
+static volatile long emutls_init_state; // 0 = uninit, 1 = busy, 2 = done
+static wince_emutls_context emutls_default_context;
+static wince_emutls_context *emutls_contexts = &emutls_default_context;
 
 static __inline void *emutls_memalign_alloc(size_t align, size_t size) {
 #define EXTRA_ALIGN_PTR_BYTES (align - 1 + sizeof(void *))
@@ -98,12 +125,18 @@ static __inline void emutls_memalign_free(void *base) {
   free(((void **)base)[-1]);
 }
 
+static __inline void emutls_lock(void) { EnterCriticalSection(&emutls_mutex); }
+
+static __inline void emutls_unlock(void) {
+  LeaveCriticalSection(&emutls_mutex);
+}
+
 static void emutls_exit(void) {
-  if (emutls_tls_index != WINCE_TLS_OUT_OF_INDEXES) {
-    emutls_shutdown((emutls_address_array *)TlsGetValue(emutls_tls_index));
-    TlsFree(emutls_tls_index);
-    emutls_tls_index = WINCE_TLS_OUT_OF_INDEXES;
-  }
+  // Registered threads must have unregistered by now; only the
+  // default context is released here.
+  emutls_shutdown(emutls_default_context.array);
+  free(emutls_default_context.array);
+  emutls_default_context.array = NULL;
   DeleteCriticalSection(&emutls_mutex);
 }
 
@@ -112,9 +145,6 @@ static __inline void emutls_init_once(void) {
     return;
   if (InterlockedCompareExchange(&emutls_init_state, 1, 0) == 0) {
     InitializeCriticalSection(&emutls_mutex);
-    emutls_tls_index = TlsAlloc();
-    if (emutls_tls_index == WINCE_TLS_OUT_OF_INDEXES)
-      abort();
     atexit(&emutls_exit);
     InterlockedExchange(&emutls_init_state, 2);
   } else {
@@ -123,19 +153,88 @@ static __inline void emutls_init_once(void) {
   }
 }
 
-static __inline void emutls_lock(void) { EnterCriticalSection(&emutls_mutex); }
-
-static __inline void emutls_unlock(void) {
-  LeaveCriticalSection(&emutls_mutex);
+// Caller must hold emutls_mutex.
+static wince_emutls_context *emutls_current_context(void) {
+  uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+  wince_emutls_context *ctx;
+  for (ctx = emutls_contexts; ctx != NULL; ctx = ctx->next) {
+    if (ctx->stack_low != 0 && sp >= ctx->stack_low && sp < ctx->stack_high)
+      return ctx;
+  }
+  return &emutls_default_context;
 }
 
 static __inline void emutls_setspecific(emutls_address_array *value) {
-  if (!TlsSetValue(emutls_tls_index, (void *)value))
-    abort();
+  emutls_init_once();
+  emutls_lock();
+  emutls_current_context()->array = value;
+  emutls_unlock();
 }
 
 static __inline emutls_address_array *emutls_getspecific(void) {
-  return (emutls_address_array *)TlsGetValue(emutls_tls_index);
+  emutls_address_array *array;
+  emutls_init_once();
+  emutls_lock();
+  array = emutls_current_context()->array;
+  emutls_unlock();
+  return array;
+}
+
+// Register the calling thread's stack range so its emulated TLS
+// storage is separate from the default context.  Returns an opaque
+// handle for __wince_emutls_unregister_thread(), or NULL if the range
+// is empty or overlaps an already-registered range.  Intended for the
+// crt CreateThread wrapper; see the branch comment above.
+void *__wince_emutls_register_thread(void *stack_low, void *stack_high) {
+  wince_emutls_context *ctx;
+  uintptr_t low = (uintptr_t)stack_low;
+  uintptr_t high = (uintptr_t)stack_high;
+  if (low == 0 || low >= high)
+    return NULL;
+  ctx = (wince_emutls_context *)malloc(sizeof(*ctx));
+  if (ctx == NULL)
+    abort();
+  ctx->stack_low = low;
+  ctx->stack_high = high;
+  ctx->array = NULL;
+  emutls_init_once();
+  emutls_lock();
+  for (wince_emutls_context *other = emutls_contexts; other != NULL;
+       other = other->next) {
+    if (other->stack_low != 0 && low < other->stack_high &&
+        other->stack_low < high) {
+      emutls_unlock();
+      free(ctx);
+      return NULL;
+    }
+  }
+  ctx->next = emutls_contexts;
+  emutls_contexts = ctx;
+  emutls_unlock();
+  return ctx;
+}
+
+// Release a registered thread's emulated TLS storage.  Must be called
+// by the exiting thread itself, after its thread_local destructors
+// have run and before its stack is torn down; no thread_local access
+// may follow on that thread.
+void __wince_emutls_unregister_thread(void *handle) {
+  wince_emutls_context *ctx = (wince_emutls_context *)handle;
+  wince_emutls_context **link;
+  if (ctx == NULL || ctx == &emutls_default_context)
+    return;
+  emutls_init_once();
+  emutls_lock();
+  for (link = &emutls_contexts; *link != NULL; link = &(*link)->next) {
+    if (*link == ctx) {
+      *link = ctx->next;
+      break;
+    }
+  }
+  emutls_unlock();
+  emutls_shutdown(ctx->array);
+  free(ctx->array);
+  free(ctx);
 }
 
 #elif !defined(_WIN32)

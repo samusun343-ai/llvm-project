@@ -55,7 +55,9 @@
 #    define _LIBCPP_CRT_FUNC
 #  endif
 
-#  if defined(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS) || (defined(__MINGW32__) && !defined(_LIBCPP_BUILDING_LIBRARY))
+#  if defined(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS) || defined(__WINCE__) || (defined(__MINGW32__) && !defined(_LIBCPP_BUILDING_LIBRARY))
+    // WinCE is COFF but static-only: no dllexport/dllimport (see
+    // __cxxabi_config.h for the libc++abi side).
 #    define _LIBCPP_EXTERN_TEMPLATE_TYPE_VIS
 #    define _LIBCPP_CLASS_TEMPLATE_INSTANTIATION_VIS
 #    define _LIBCPP_OVERRIDABLE_FUNC_VIS

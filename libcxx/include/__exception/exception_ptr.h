@@ -43,7 +43,9 @@ struct __cxa_exception;
 _LIBCPP_OVERRIDABLE_FUNC_VIS __cxa_exception* __cxa_init_primary_exception(
     void*,
     std::type_info*,
-#    if defined(_WIN32)
+#    if defined(_WIN32) && !defined(__WINCE__)
+    // __thiscall is x86 desktop Windows; WinCE destructors are plain
+    // ARM AAPCS function pointers (see __cxxabi_config.h).
     void(__thiscall*)(void*)) throw();
 #    elif defined(__wasm__)
     // In Wasm, a destructor returns its argument

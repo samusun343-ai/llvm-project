@@ -256,7 +256,10 @@ namespace __cxxabiv1 {
 struct __attribute__((aligned)) __aligned_type {};
 
 void* __aligned_malloc_with_fallback(size_t size) {
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(__WINCE__)
+  // Desktop Windows only: __libcpp_aligned_alloc is _aligned_malloc
+  // there.  WinCE has no _aligned_malloc; it takes the aligned_alloc
+  // path below (provided by the minimal libc).
   if (void* dest = std::__libcpp_aligned_alloc(alignof(__aligned_type), size))
     return dest;
 #elif !_LIBCPP_HAS_LIBRARY_ALIGNED_ALLOCATION

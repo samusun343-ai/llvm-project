@@ -393,6 +393,20 @@ __cxa_end_cleanup_impl()
     return &exception_header->unwindHeader;
 }
 
+#if defined(__WINCE__)
+// COFF object format: no ELF .pushsection/%progbits/.type directives.
+// The register contract is identical to the ELF version below.
+asm("\t.text\n"
+    "\t.globl\t__cxa_end_cleanup\n"
+    "__cxa_end_cleanup:\n"
+    "\tpush\t{r1, r2, r3, r4}\n"
+    "\tmov\tr4, lr\n"
+    "\tbl\t__cxa_end_cleanup_impl\n"
+    "\tmov\tlr, r4\n"
+    "\tldr\tip, =_Unwind_Resume\n"
+    "\tpop\t{r1, r2, r3, r4}\n"
+    "\tbx\tip\n");
+#else
 asm("	.pushsection	.text.__cxa_end_cleanup,\"ax\",%progbits\n"
     "	.globl	__cxa_end_cleanup\n"
     "	.type	__cxa_end_cleanup,%function\n"
@@ -415,6 +429,7 @@ asm("	.pushsection	.text.__cxa_end_cleanup,\"ax\",%progbits\n"
     "	b	_Unwind_Resume\n"
 #endif
     "	.popsection");
+#endif // !defined(__WINCE__)
 #endif // defined(_LIBCXXABI_ARM_EHABI)
 
 /*

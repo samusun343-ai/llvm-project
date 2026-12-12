@@ -65,6 +65,17 @@ int __wince_build_argv(int *argc_out, char ***argv_out,
  * initially-empty table; environ points at it. */
 extern char **environ;
 
+/* Emulated TLS thread registration, provided by compiler-rt builtins
+ * (emutls.c, WinCE branch).  WinCE has no TlsAlloc/TlsFree and no
+ * GetCurrentThreadId, so a thread is identified by its stack range:
+ * the future CreateThread wrapper registers [stack_low, stack_high)
+ * from its trampoline and unregisters on thread exit, after
+ * thread_local destructors have run.  Until then, unregistered
+ * threads share the default context (single-thread premise; see
+ * emutls.c).  Referencing these pulls emutls.o from builtins. */
+void *__wince_emutls_register_thread(void *stack_low, void *stack_high);
+void __wince_emutls_unregister_thread(void *handle);
+
 #ifdef __cplusplus
 }
 #endif

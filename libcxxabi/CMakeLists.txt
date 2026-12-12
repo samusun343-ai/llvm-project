@@ -160,6 +160,41 @@ if (NOT LIBCXXABI_ENABLE_SHARED AND NOT LIBCXXABI_ENABLE_STATIC)
   message(FATAL_ERROR "libc++abi must be built as either a shared or static library.")
 endif()
 
+# WinCE (armv5te-unknown-wince) uses ARM EHABI with the baremetal
+# TARGET2 interpretation (read_target2_value: ptr + offset, matching
+# the linker's private TARGET2 relocation) and is static-only.  It
+# defines _WIN32, so without LIBCXXABI_BAREMETAL the personality would
+# silently take the GOT-relative TARGET2 path and misread every
+# typeinfo pointer.  Threading is not supported yet: there is no
+# Win32 thread API surface to select (see libcxx/include/__config)
+# and __cxa_eh_globals relies on the single-thread emutls premise
+# (compiler-rt emutls.c).  Fail at configure time instead.  RTTI is
+# always enabled in libc++abi; there is no option to turn it off.
+if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince")
+  if (NOT LIBCXXABI_BAREMETAL)
+    message(FATAL_ERROR
+      "libc++abi for WinCE requires LIBCXXABI_BAREMETAL=ON "
+      "(ARM EHABI TARGET2 = ptr + offset).")
+  endif()
+  if (LIBCXXABI_ENABLE_SHARED)
+    message(FATAL_ERROR
+      "libc++abi for WinCE is static-only; set "
+      "LIBCXXABI_ENABLE_SHARED=OFF.")
+  endif()
+  if (LIBCXXABI_ENABLE_THREADS)
+    message(FATAL_ERROR
+      "libc++abi for WinCE has no threading support yet; set "
+      "LIBCXXABI_ENABLE_THREADS=OFF.")
+  endif()
+  if (NOT LIBCXXABI_ENABLE_EXCEPTIONS)
+    message(WARNING
+      "libc++abi for WinCE without exceptions provides no "
+      "__gxx_personality_v0/__cxa_throw; EHABI throw/catch needs "
+      "LIBCXXABI_ENABLE_EXCEPTIONS=ON.")
+  endif()
+endif()
+
 set(LIBCXXABI_HERMETIC_STATIC_LIBRARY_DEFAULT OFF)
 if (WIN32)
   set(LIBCXXABI_HERMETIC_STATIC_LIBRARY_DEFAULT ON)

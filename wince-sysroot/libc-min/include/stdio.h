@@ -16,11 +16,13 @@
 #include <stdarg.h>
 #include <stddef.h>
 
+/* FILE stays outside extern "C": libc++'s <cstdio>/<cwchar> both do
+ * using ::FILE, which conflicts for a C-linkage typedef. */
+typedef struct _WINCE_FILE FILE;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-typedef struct _WINCE_FILE FILE;
 
 extern FILE *stdin;
 extern FILE *stdout;
