@@ -32,6 +32,28 @@ macros:
     macro_header: unistd-macros.h
   - macro_name: _POSIX_THREADS
     macro_header: unistd-macros.h
+  - macro_name: F_OK
+    macro_header: unistd-macros.h
+  - macro_name: R_OK
+    macro_header: unistd-macros.h
+  - macro_name: W_OK
+    macro_header: unistd-macros.h
+  - macro_name: X_OK
+    macro_header: unistd-macros.h
+  - macro_name: _PC_PATH_MAX
+    macro_header: unistd-macros.h
+  - macro_name: _PC_NAME_MAX
+    macro_header: unistd-macros.h
+  - macro_name: _SC_CLK_TCK
+    macro_header: unistd-macros.h
+  - macro_name: _SC_IOV_MAX
+    macro_header: unistd-macros.h
+  - macro_name: _POSIX_VERSION
+    macro_header: unistd-macros.h
+  - macro_name: _POSIX_TIMERS
+    macro_header: unistd-macros.h
+  - macro_name: _POSIX_MONOTONIC_CLOCK
+    macro_header: unistd-macros.h
 types:
   - type_name: uid_t
   - type_name: gid_t
@@ -436,3 +458,21 @@ functions:
       - type: size_t
     guard: null
     attributes: []
+  - name: fdatasync
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+  - name: getdtablesize
+    standards:
+      - bsd
+    return_type: int
+    arguments:
+      - type: void
+  - name: pause
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: void

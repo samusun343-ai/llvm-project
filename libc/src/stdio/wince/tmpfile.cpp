@@ -1,4 +1,4 @@
-//===-- WinCE implementation of tmpfile ------------------------*- C++ -*-===//
+//===-- WinCE implementation of tmpfile -------------------------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,10 +6,10 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// The file cannot be unlinked while open yet (that emulation is
-// stage L3), so the name is removed when the stream is closed
-// instead.  Until then the name is visible in the directory,
-// unlike a POSIX tmpfile.
+// Stage L3: the name is unlinked as soon as the file is open; the
+// fd layer's trash emulation keeps the fd usable and deletes the
+// file for real on last close, as POSIX tmpfile requires.  (Stage
+// L2 kept the name visible until close.)
 
 #include "src/stdio/tmpfile.h"
 
@@ -17,6 +17,8 @@
 #include "hdr/stdio_macros.h" // L_tmpnam
 #include "src/__support/File/file.h"
 #include "src/__support/File/wince/file.h"
+#include "src/__support/OSUtil/wince/fd.h"
+#include "src/__support/OSUtil/wince/heap.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
@@ -35,7 +37,10 @@ LLVM_LIBC_FUNCTION(::FILE *, tmpfile, ()) {
       libc_errno = result.error();
       return nullptr;
     }
-    int rc = set_delete_on_close(result.value(), name);
+    int error = 0;
+    char *resolved = wince::resolve_path(name, &error);
+    int rc = resolved != nullptr ? wince::unlink_resolved(resolved) : error;
+    wince::heap_free(resolved);
     if (rc != 0) {
       result.value()->close();
       libc_errno = rc;

@@ -13,6 +13,8 @@
 
 #ifdef __linux__
 typedef __futex_word pthread_once_t;
+#elif defined(__WINCE__)
+typedef unsigned int pthread_once_t; // libc-min value, L4 defines use
 #else
 #error "Once flag type not defined for the target platform."
 #endif

@@ -38,6 +38,16 @@ add_header_library(
     libc.src.__support.macros.config
 )
 
+add_header_library(
+  posix
+  HDRS
+    posix.h
+  DEPENDS
+    .api
+    libc.src.__support.error_or
+    libc.src.__support.macros.config
+)
+
 add_object_library(
   wince_util
   SRCS
@@ -46,17 +56,20 @@ add_object_library(
     fd.cpp
     heap.cpp
     io.cpp
+    posix.cpp
   HDRS
     api.h
     errno.h
     fd.h
     heap.h
     io.h
+    posix.h
   DEPENDS
     libc.hdr.errno_macros
     libc.src.__support.CPP.string_view
     libc.src.__support.common
     libc.src.__support.error_or
     libc.src.__support.macros.config
+    libc.src.__support.time.wince.clock_impl
     libc.src.string.memory_utils.inline_memcpy
 )

@@ -1,58 +1,70 @@
-add_entrypoint_object(
-  dlclose
-  SRCS
-    dlclose.cpp
-  HDRS
-    dlclose.h
-)
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_subdirectory(wince)
+  foreach(dl_entrypoint dlopen dlsym dlclose dlerror)
+    add_entrypoint_object(
+      ${dl_entrypoint}
+      ALIAS
+      DEPENDS
+        .wince.${dl_entrypoint}
+    )
+  endforeach()
+else()
+  add_entrypoint_object(
+    dlclose
+    SRCS
+      dlclose.cpp
+    HDRS
+      dlclose.h
+  )
 
-add_entrypoint_object(
-  dlerror
-  SRCS
-    dlerror.cpp
-  HDRS
-    dlerror.h
-  DEPENDS
-    libc.include.dlfcn
-)
+  add_entrypoint_object(
+    dlerror
+    SRCS
+      dlerror.cpp
+    HDRS
+      dlerror.h
+    DEPENDS
+      libc.include.dlfcn
+  )
 
-add_entrypoint_object(
-  dlopen
-  SRCS
-    dlopen.cpp
-  HDRS
-    dlopen.h
-  DEPENDS
-    libc.include.dlfcn
-)
+  add_entrypoint_object(
+    dlopen
+    SRCS
+      dlopen.cpp
+    HDRS
+      dlopen.h
+    DEPENDS
+      libc.include.dlfcn
+  )
 
-add_entrypoint_object(
-  dlsym
-  SRCS
-    dlsym.cpp
-  HDRS
-    dlsym.h
-  DEPENDS
-    libc.include.dlfcn
-)
+  add_entrypoint_object(
+    dlsym
+    SRCS
+      dlsym.cpp
+    HDRS
+      dlsym.h
+    DEPENDS
+      libc.include.dlfcn
+  )
 
-add_entrypoint_object(
-  dlinfo
-  SRCS
-    dlinfo.cpp
-  HDRS
-    dlinfo.h
-  DEPENDS
-    libc.include.dlfcn
-)
+  add_entrypoint_object(
+    dlinfo
+    SRCS
+      dlinfo.cpp
+    HDRS
+      dlinfo.h
+    DEPENDS
+      libc.include.dlfcn
+  )
 
-add_entrypoint_object(
-  dladdr
-  SRCS
-    dladdr.cpp
-  HDRS
-    dladdr.h
-  DEPENDS
-    libc.include.dlfcn
-    libc.hdr.types.dl_info
-)
+  add_entrypoint_object(
+    dladdr
+    SRCS
+      dladdr.cpp
+    HDRS
+      dladdr.h
+    DEPENDS
+      libc.include.dlfcn
+      libc.hdr.types.dl_info
+  )
+endif()

@@ -14,7 +14,9 @@
 #include "size_t.h"
 
 typedef struct {
-#ifdef __linux__
+#if defined(__linux__) || defined(__WINCE__)
+  // WinCE: storage only until the pthread stage (L4) defines the
+  // real mutex representation; sys/types.h needs the type complete.
   __futex_word __ftxw;
 #else
 #error "Mutex type not defined for the target platform."

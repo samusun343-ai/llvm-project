@@ -259,6 +259,20 @@
 
 #endif // __linux__
 
+#ifdef __WINCE__
+// The fd layer caps resolved paths at 1024 bytes and the fd table
+// at 1024 entries (libc-min values; design/libc-migration.md L3).
+#ifndef PATH_MAX
+#define PATH_MAX 1024
+#endif
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
+#ifndef OPEN_MAX
+#define OPEN_MAX 1024
+#endif
+#endif // __WINCE__
+
 #ifndef _POSIX_ARG_MAX
 #define _POSIX_ARG_MAX 4096
 #endif

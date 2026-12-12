@@ -1,6 +1,11 @@
 header: sys/statvfs.h
 standards:
   - posix
+macros:
+  - macro_name: ST_RDONLY
+    macro_value: "0x0001"
+  - macro_name: ST_NOSUID
+    macro_value: "0x0002"
 types:
   - type_name: struct_statvfs
   - type_name: fsblkcnt_t

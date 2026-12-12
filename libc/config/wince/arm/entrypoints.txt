@@ -1,10 +1,14 @@
-# WinCE (armv5te-unknown-wince) entrypoints, stages L1+L2 of the
+# WinCE (armv5te-unknown-wince) entrypoints, stages L1+L2+L3 of the
 # libc-min -> LLVM libc migration (design/libc-migration.md).
 #
 # L1 was the smallest set that links and runs a hello-equivalent
 # program.  L2 adds printf/scanf in full, strtod and friends,
 # minimal locale (C/POSIX), basic time, setjmp, synchronous
-# signal, the wide surface (2-byte wchar_t) and libm.  Entrypoints
+# signal, the wide surface (2-byte wchar_t) and libm.  L3 adds
+# the POSIX/file surface (fd table complete: dir/socket-fd
+# groundwork, dup, locks, trash unlink; unistd/fcntl/dirent/
+# sys/stat/statvfs/uio/mman/file/ioctl/wait/time, dlfcn).
+# Entrypoints
 # are added stage by stage, each stage gated on the corresponding
 # sample passing on device/QEMU; do not add an entrypoint here
 # before its OS-layer backing exists.
@@ -347,8 +351,127 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.wctype.towupper
     libc.src.wctype.wctype
 
-    # unistd.h entrypoints (environ only: crt0 passes it to main)
+    # unistd.h environ (crt0 passes it to main)
     libc.src.unistd.environ
+
+
+    # dirent.h entrypoints (snapshot enumeration, stage L3)
+    libc.src.dirent.opendir
+    libc.src.dirent.fdopendir
+    libc.src.dirent.readdir
+    libc.src.dirent.closedir
+    libc.src.dirent.rewinddir
+    libc.src.dirent.dirfd
+
+    # dlfcn.h entrypoints (LoadLibraryW/GetProcAddress, stage L3)
+    libc.src.dlfcn.dlopen
+    libc.src.dlfcn.dlsym
+    libc.src.dlfcn.dlclose
+    libc.src.dlfcn.dlerror
+
+    # fcntl.h entrypoints (stage L3)
+    libc.src.fcntl.open
+    libc.src.fcntl.openat
+    libc.src.fcntl.creat
+    libc.src.fcntl.fcntl
+
+    # stdio.h renameat (stage L3)
+    libc.src.stdio.renameat
+
+    # stdlib.h realpath/mkstemp (stage L3)
+    libc.src.stdlib.realpath
+    libc.src.stdlib.mkstemp
+
+    # sys/file.h entrypoints (stage L3)
+    libc.src.sys.file.flock
+
+    # sys/ioctl.h entrypoints (stage L3)
+    libc.src.sys.ioctl.ioctl
+
+    # sys/mman.h entrypoints (VirtualAlloc copy, stage L3)
+    libc.src.sys.mman.mmap
+    libc.src.sys.mman.munmap
+    libc.src.sys.mman.mprotect
+    libc.src.sys.mman.msync
+    libc.src.sys.mman.madvise
+
+    # sys/stat.h entrypoints (stage L3)
+    libc.src.sys.stat.stat
+    libc.src.sys.stat.lstat
+    libc.src.sys.stat.fstat
+    libc.src.sys.stat.fstatat
+    libc.src.sys.stat.mkdir
+    libc.src.sys.stat.mkdirat
+    libc.src.sys.stat.chmod
+    libc.src.sys.stat.fchmod
+    libc.src.sys.stat.fchmodat
+    libc.src.sys.stat.utimensat
+    libc.src.sys.stat.futimens
+    libc.src.sys.stat.umask
+
+    # sys/statvfs.h entrypoints (stage L3)
+    libc.src.sys.statvfs.statvfs
+    libc.src.sys.statvfs.fstatvfs
+
+    # sys/time.h entrypoints (stage L3)
+    libc.src.sys.time.utimes
+    libc.src.sys.time.futimes
+
+    # sys/uio.h entrypoints (stage L3)
+    libc.src.sys.uio.readv
+    libc.src.sys.uio.writev
+    libc.src.sys.uio.preadv
+    libc.src.sys.uio.pwritev
+
+    # sys/wait.h entrypoints (ECHILD: no child processes, L3)
+    libc.src.sys.wait.wait
+    libc.src.sys.wait.waitpid
+
+    # unistd.h entrypoints (stage L3; environ was L1)
+    libc.src.unistd.access
+    libc.src.unistd.chdir
+    libc.src.unistd.chown
+    libc.src.unistd.close
+    libc.src.unistd.dup
+    libc.src.unistd.dup2
+    libc.src.unistd.dup3
+    libc.src.unistd.faccessat
+    libc.src.unistd.fchdir
+    libc.src.unistd.fchown
+    libc.src.unistd.fdatasync
+    libc.src.unistd.fpathconf
+    libc.src.unistd.fsync
+    libc.src.unistd.ftruncate
+    libc.src.unistd.getcwd
+    libc.src.unistd.getdtablesize
+    libc.src.unistd.getentropy
+    libc.src.unistd.geteuid
+    libc.src.unistd.getgid
+    libc.src.unistd.getpagesize
+    libc.src.unistd.getpid
+    libc.src.unistd.getuid
+    libc.src.unistd.isatty
+    libc.src.unistd.link
+    libc.src.unistd.lseek
+    libc.src.unistd.pause
+    libc.src.unistd.pathconf
+    libc.src.unistd.pread
+    libc.src.unistd.pwrite
+    libc.src.unistd.read
+    libc.src.unistd.readlink
+    libc.src.unistd.rmdir
+    libc.src.unistd.symlink
+    libc.src.unistd.sysconf
+    libc.src.unistd.truncate
+    libc.src.unistd.unlink
+    libc.src.unistd.unlinkat
+    libc.src.unistd.write
+    libc.src.unistd.getopt
+    libc.src.unistd.optarg
+    libc.src.unistd.optind
+    libc.src.unistd.optopt
+    libc.src.unistd.opterr
+    libc.src.unistd.swab
 
     # internal entrypoints: crt0 contract (startup/wince)
     libc.startup.wince.init

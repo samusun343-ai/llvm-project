@@ -410,6 +410,26 @@ add_entrypoint_object(
     libc.hdr.types.size_t
 )
 
+if(LIBC_TARGET_OS_IS_WINCE)
+# The generic mkstemp depends on Linux syscall wrappers; WinCE
+# provides its own (src/stdlib/wince/mkstemp.cpp, stage L3).  The
+# wince subdirectory is added below, so name the source directly.
+add_entrypoint_object(
+  mkstemp
+  SRCS
+    wince/mkstemp.cpp
+  HDRS
+    mkstemp.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+else()
 add_entrypoint_object(
   mkstemp
   SRCS
@@ -426,6 +446,7 @@ add_entrypoint_object(
     libc.src.__support.macros.config
     libc.src.__support.macros.null_check
 )
+endif()
 
 add_entrypoint_object(
   mbtowc

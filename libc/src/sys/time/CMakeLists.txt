@@ -22,3 +22,10 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.getitimer 
 )
+
+add_entrypoint_object(
+  futimes
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.futimes
+)

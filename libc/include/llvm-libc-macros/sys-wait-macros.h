@@ -11,6 +11,8 @@
 
 #ifdef __linux__
 #include "linux/sys-wait-macros.h"
+#elif defined(__WINCE__)
+#include "wince/sys-wait-macros.h"
 #endif
 
 #endif // LLVM_LIBC_MACROS_SYS_WAIT_MACROS_H

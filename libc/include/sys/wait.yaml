@@ -4,6 +4,22 @@ standards:
 macros:
   - macro_name: WCOREDUMP
     macro_header: sys-wait-macros.h
+  - macro_name: WNOHANG
+    macro_header: sys-wait-macros.h
+  - macro_name: WUNTRACED
+    macro_header: sys-wait-macros.h
+  - macro_name: WIFEXITED
+    macro_header: sys-wait-macros.h
+  - macro_name: WEXITSTATUS
+    macro_header: sys-wait-macros.h
+  - macro_name: WIFSIGNALED
+    macro_header: sys-wait-macros.h
+  - macro_name: WTERMSIG
+    macro_header: sys-wait-macros.h
+  - macro_name: WIFSTOPPED
+    macro_header: sys-wait-macros.h
+  - macro_name: WSTOPSIG
+    macro_header: sys-wait-macros.h
 types:
   - type_name: siginfo_t
   - type_name: struct_rusage

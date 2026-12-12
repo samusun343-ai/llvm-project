@@ -4,6 +4,42 @@ standards:
 macros:
   - macro_name: MAP_FAILED
     macro_header: sys-mman-macros.h
+  - macro_name: PROT_NONE
+    macro_header: sys-mman-macros.h
+  - macro_name: PROT_READ
+    macro_header: sys-mman-macros.h
+  - macro_name: PROT_WRITE
+    macro_header: sys-mman-macros.h
+  - macro_name: PROT_EXEC
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_SHARED
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_PRIVATE
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_FIXED
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_ANONYMOUS
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_ANON
+    macro_header: sys-mman-macros.h
+  - macro_name: MAP_NORESERVE
+    macro_header: sys-mman-macros.h
+  - macro_name: MS_ASYNC
+    macro_header: sys-mman-macros.h
+  - macro_name: MS_INVALIDATE
+    macro_header: sys-mman-macros.h
+  - macro_name: MS_SYNC
+    macro_header: sys-mman-macros.h
+  - macro_name: MADV_NORMAL
+    macro_header: sys-mman-macros.h
+  - macro_name: MADV_RANDOM
+    macro_header: sys-mman-macros.h
+  - macro_name: MADV_SEQUENTIAL
+    macro_header: sys-mman-macros.h
+  - macro_name: MADV_WILLNEED
+    macro_header: sys-mman-macros.h
+  - macro_name: MADV_DONTNEED
+    macro_header: sys-mman-macros.h
 types:
   - type_name: mode_t
   - type_name: size_t

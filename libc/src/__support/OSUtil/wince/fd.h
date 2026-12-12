@@ -19,11 +19,13 @@
 // stdio_set_file() redirects any of them to a real file, which is
 // the QEMU result-file mechanism.
 //
-// Stage L1 scope: regular files plus the std fds.  Directory fds,
-// socket fds, dup refcounts, record locks and the unlink-to-trash
-// emulation from libc-min/src/file.c arrive with the POSIX/socket
-// stages (design/libc-migration.md L3/L5); the table layout and
-// limits already match the final form.
+// Stage L3 completes the table (design/libc-migration.md): directory
+// fds (path-backed), socket fds (ws2 reached through weak hooks so
+// file-only programs do not pull ws2 in; the socket layer itself is
+// stage L5), dup refcounts, process-local record/flock locks, and
+// the unlink-to-trash emulation (CE CreateFileW has no
+// FILE_SHARE_DELETE, so unlink of an open file renames it into a
+// per-volume trash directory and deletes it on last close).
 //
 // Wrappers return errno values; they never set libc_errno.
 //
@@ -47,13 +49,32 @@ namespace wince {
 // the table can hand out (0..1023) is selectable and pollable.
 inline constexpr int MAX_FDS = 1024;
 inline constexpr size_t MAX_PATH_UTF8 = 1024;
+inline constexpr int AT_FDCWD_VALUE = -100;
+
+// open flag values: identical to the public fcntl.h macros
+// (include/llvm-libc-macros/wince/fcntl-macros.h) and to libc-min.
+inline constexpr int O_RDONLY_V = 0x0000;
+inline constexpr int O_WRONLY_V = 0x0001;
+inline constexpr int O_RDWR_V = 0x0002;
+inline constexpr int O_ACCMODE_V = 0x0003;
+inline constexpr int O_CREAT_V = 0x0040;
+inline constexpr int O_EXCL_V = 0x0080;
+inline constexpr int O_TRUNC_V = 0x0200;
+inline constexpr int O_APPEND_V = 0x0400;
+inline constexpr int O_NONBLOCK_V = 0x0800;
+inline constexpr int O_BINARY_V = 0x8000; // accepted, no-op
+inline constexpr int O_TEXT_V = 0x4000;   // accepted, no-op
+inline constexpr int O_DIRECTORY_V = 0x10000;
+inline constexpr int O_NOFOLLOW_V = 0x20000; // no-op: no symlinks
+inline constexpr int O_CLOEXEC_V = 0x80000;  // recorded, no exec
 
 enum class FdKind : uint8_t {
   FREE = 0,
   FILE,
   DEBUG_OUT,
   NULL_IN,
-  // DIR and SOCKET arrive with stages L3/L5.
+  DIR,
+  SOCKET,
 };
 
 enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
@@ -61,9 +82,9 @@ enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
 // Disposition mirrors the fopen mode / open flags distinction the
 // caller has already decoded.
 enum class OpenDisposition : uint8_t {
-  EXISTING,       // must exist ("r")
-  CREATE_TRUNCATE, // create or truncate ("w")
-  CREATE_APPEND,   // create if needed, append ("a")
+  EXISTING,         // must exist ("r")
+  CREATE_TRUNCATE,  // create or truncate ("w")
+  CREATE_APPEND,    // create if needed, append ("a")
   CREATE_EXCLUSIVE, // create, fail if exists ("x")
 };
 
@@ -82,15 +103,30 @@ void fd_fini();
 // absolute '/'-path.  Caller frees with heap_free.  On error returns
 // nullptr and stores an errno value in *error.
 char *resolve_path(const char *path, int *error);
+// Same, relative to a directory fd (AT_FDCWD_VALUE means the cwd).
+char *resolve_at(int dirfd, const char *path, int *error);
 // Convert a resolved '/'-path to a NUL-terminated UTF-16 '\\'-path.
 // Caller frees with heap_free.
 WCHAR *resolved_to_utf16(const char *resolved, int *error);
+// Verify every component of a path (as written, before lexical
+// folding) exists and non-final components are directories; chdir
+// and realpath need this because resolution itself is lexical.
+// Returns 0 or an errno value.
+int validate_components(const char *path);
 
-// Open a regular file.  Returns the fd or an errno value.
+// Open a regular file (stdio/File backend form).  Returns the fd
+// or an errno value.
 ErrorOr<int> fd_open(const char *path, OpenAccess access,
                      OpenDisposition disposition, bool append);
+// Open with POSIX flags (O_*_V values), relative to dirfd.
+// Directory opens yield path-backed DIR fds.
+ErrorOr<int> fd_open_flags(int dirfd, const char *path, int flags);
 IoResult fd_read(int fd, void *buf, size_t count);
 IoResult fd_write(int fd, const void *buf, size_t count);
+// Positioned I/O: regular files only (ESPIPE elsewhere, EISDIR on
+// directories), save/seek/transfer/restore; O_APPEND pwrite appends.
+IoResult fd_pread(int fd, void *buf, size_t count, int64_t offset);
+IoResult fd_pwrite(int fd, const void *buf, size_t count, int64_t offset);
 // whence: 0=SEEK_SET, 1=SEEK_CUR, 2=SEEK_END (POSIX values).
 ErrorOr<int64_t> fd_seek(int fd, int64_t offset, int whence);
 // Returns 0 or an errno value.  The slot is freed either way.
@@ -98,31 +134,65 @@ int fd_close(int fd);
 bool fd_is_open(int fd);
 bool fd_readable(int fd);
 bool fd_writable(int fd);
+FdKind fd_kind(int fd);
+HANDLE fd_handle(int fd);    // nullptr unless FILE
+const char *fd_path(int fd); // resolved path or nullptr
+ErrorOr<int> fd_flags(int fd);
+bool fd_nonblock(int fd);
+int fd_set_nonblock(int fd, bool nonblock); // 0 or errno
+
+// Duplicate oldfd onto the lowest free slot >= minfd, or exactly
+// exactfd when >= 0.  Slots share the description via a refcount.
+ErrorOr<int> fd_dup(int oldfd, int minfd, int exactfd);
+
+// F_SETFL: only O_NONBLOCK/O_APPEND are mutable.
+int fd_setfl(int fd, int flags);
+// Record locks, process-local with POSIX self-semantics: type is
+// F_RDLCK/F_WRLCK/F_UNLCK (0/1/2), start already absolute.
+int fd_record_lock(int fd, int type, int64_t start, int64_t len);
+// BSD flock: operation is LOCK_SH/EX/UN (|LOCK_NB), values 1/2/8/4.
+int fd_flock(int fd, int operation);
+
+// Socket fds (stage L5 plugs the ws2 side in through weak hooks;
+// a SOCKET fd can only exist when that layer is linked).
+ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock);
+ErrorOr<uintptr_t> fd_socket(int fd);
+
+// Directory fds: allocate one owning a copy of a resolved path,
+// and detach one for fdopendir (hands the path to the caller,
+// who frees it with heap_free).
+ErrorOr<int> open_dir_fd(const char *resolved);
+int detach_dir_fd(int fd, char **path_out); // 0 or errno
+
+// POSIX unlink of an already-resolved path, with trash emulation
+// for files this process holds open.  0 or an errno value.
+int unlink_resolved(const char *resolved);
+// MoveFileW of already-resolved paths with sharing backoff and
+// fd-path retargeting.  0 or an errno value.
+int move_file_resolved(const char *old_resolved, const char *new_resolved);
 
 // Remove a file, or an empty directory (remove() semantics).
-// Returns 0 or an errno value.  Removing a file this process holds
-// open is not emulated yet: the trash-directory unlink emulation
-// from libc-min arrives with the POSIX stage (L3), so DeleteFileW
-// sharing violations surface as errno here.
 int remove_path(const char *path);
-// Rename, replacing an existing destination file when the OS
-// refuses to move over it (POSIX rename semantics for files).
-// Returns 0 or an errno value.
+// POSIX rename: same-path succeeds, file-over-file replaces (the
+// destination is unlinked first, trash-emulated when open, after
+// checking the source exists so a doomed rename keeps it).
 int rename_path(const char *old_path, const char *new_path);
+int rename_at(int olddirfd, const char *old_path, int newdirfd,
+              const char *new_path);
 
 // Redirect a std fd (0..2) to a real file.  mode: 0=read,
-// 1=write/truncate, 2=write/append (same contract as libc-min's
-// __wince_stdio_set_file).  Returns 0 or an errno value; on failure
-// the std fd is left intact.
+// 1=write/truncate, 2=write/append.  On failure the std fd is
+// left intact.  Returns 0 or an errno value.
 int stdio_set_file(int fd, const char *path_utf8, int mode);
 
-// Current emulated cwd (normalised '/'-path, never nullptr after
-// fd_init; "/" before it).
+// Current emulated cwd (normalised '/'-path; "/" before fd_init).
 const char *cwd();
-// Set the emulated cwd from a UTF-8 path (resolved against the old
-// cwd).  Returns 0 or an errno value.  Existence is not checked here;
-// the chdir entrypoint validates before calling this (stage L3).
-int set_cwd(const char *path);
+// Validate and set the emulated cwd.  Returns 0 or an errno value.
+int chdir_path(const char *path);
+int set_cwd(const char *path); // unvalidated form (init)
+
+// access(): mode is F_OK/R_OK/W_OK/X_OK values 0/4/2/1.
+int access_at(int dirfd, const char *path, int mode);
 
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL

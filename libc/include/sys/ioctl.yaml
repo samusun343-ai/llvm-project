@@ -6,6 +6,8 @@ macros:
     macro_header: sys-ioctl-macros.h
   - macro_name: TIOCGWINSZ
     macro_header: sys-ioctl-macros.h
+  - macro_name: FIONBIO
+    macro_header: sys-ioctl-macros.h
 types:
   - type_name: struct_winsize
 enums: []

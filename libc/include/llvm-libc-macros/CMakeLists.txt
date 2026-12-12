@@ -381,6 +381,18 @@ add_macro_header(
 )
 
 add_macro_header(
+  dirent_macros
+  HDR
+    dirent-macros.h
+)
+
+add_macro_header(
+  sys_file_macros
+  HDR
+    sys-file-macros.h
+)
+
+add_macro_header(
   dlfcn_macros
   HDR
     dlfcn-macros.h

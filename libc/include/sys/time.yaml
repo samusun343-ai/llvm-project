@@ -34,3 +34,8 @@ functions:
     arguments:
       - type: int
       - type: struct itimerval *
+  - name: futimes
+    return_type: int
+    arguments:
+      - type: int
+      - type: const struct timeval *

@@ -15,3 +15,51 @@ add_header(
   HDR
     signal-macros.h
 )
+
+add_header(
+  fcntl_macros
+  HDR
+    fcntl-macros.h
+)
+
+add_header(
+  unistd_macros
+  HDR
+    unistd-macros.h
+)
+
+add_header(
+  sys_stat_macros
+  HDR
+    sys-stat-macros.h
+)
+
+add_header(
+  sys_mman_macros
+  HDR
+    sys-mman-macros.h
+)
+
+add_header(
+  dirent_macros
+  HDR
+    dirent-macros.h
+)
+
+add_header(
+  sys_file_macros
+  HDR
+    sys-file-macros.h
+)
+
+add_header(
+  sys_ioctl_macros
+  HDR
+    sys-ioctl-macros.h
+)
+
+add_header(
+  sys_wait_macros
+  HDR
+    sys-wait-macros.h
+)

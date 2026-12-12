@@ -49,7 +49,9 @@ inline constexpr DWORD MEM_COMMIT = 0x00001000u;
 inline constexpr DWORD MEM_RESERVE = 0x00002000u;
 inline constexpr DWORD MEM_RELEASE = 0x00008000u;
 inline constexpr DWORD PAGE_NOACCESS = 0x01u;
+inline constexpr DWORD PAGE_READONLY = 0x02u;
 inline constexpr DWORD PAGE_READWRITE = 0x04u;
+inline constexpr DWORD PAGE_EXECUTE_READWRITE = 0x40u;
 
 // CreateFileW access / share / disposition.  Note: there is no
 // FILE_SHARE_DELETE on CE; passing the desktop bit makes every open
@@ -64,6 +66,7 @@ inline constexpr DWORD CREATE_ALWAYS = 2u;
 inline constexpr DWORD OPEN_EXISTING = 3u;
 inline constexpr DWORD OPEN_ALWAYS = 4u;
 inline constexpr DWORD TRUNCATE_EXISTING = 5u;
+inline constexpr DWORD FILE_ATTRIBUTE_READONLY = 0x00000001u;
 inline constexpr DWORD FILE_ATTRIBUTE_NORMAL = 0x00000080u;
 inline constexpr DWORD FILE_ATTRIBUTE_DIRECTORY = 0x00000010u;
 inline constexpr DWORD INVALID_FILE_ATTRIBUTES = 0xFFFFFFFFu;
@@ -179,12 +182,93 @@ RemoveDirectoryW(const LIBC_NAMESPACE::wince::WCHAR *name); // @161
 LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD
 GetFileAttributesW(const LIBC_NAMESPACE::wince::WCHAR *name); // @166
 
-// Time.  FILETIME is 100ns ticks since 1601-01-01 UTC, split into
-// low/high 32-bit halves.
 struct WINCE_FILETIME {
   LIBC_NAMESPACE::wince::DWORD low;
   LIBC_NAMESPACE::wince::DWORD high;
 };
+
+// Find-data in the Windows CE layout, which differs from desktop
+// Win32: a single oid word where the desktop has two reserved words
+// and no alternate file name (measured on device, QEMU posix-run9:
+// the desktop layout cut the first two characters off every name).
+// file_name is 260 UTF-16 units; the whole struct is 560 bytes.
+struct FIND_DATA {
+  LIBC_NAMESPACE::wince::DWORD file_attributes;
+  WINCE_FILETIME creation_time;
+  WINCE_FILETIME last_access_time;
+  WINCE_FILETIME last_write_time;
+  LIBC_NAMESPACE::wince::DWORD file_size_high;
+  LIBC_NAMESPACE::wince::DWORD file_size_low;
+  LIBC_NAMESPACE::wince::DWORD oid;
+  LIBC_NAMESPACE::wince::WCHAR file_name[260];
+};
+static_assert(sizeof(FIND_DATA) == 560, "CE FIND_DATA size");
+struct BY_HANDLE_FILE_INFORMATION {
+  LIBC_NAMESPACE::wince::DWORD file_attributes;
+  WINCE_FILETIME creation_time;
+  WINCE_FILETIME last_access_time;
+  WINCE_FILETIME last_write_time;
+  LIBC_NAMESPACE::wince::DWORD volume_serial_number;
+  LIBC_NAMESPACE::wince::DWORD file_size_high;
+  LIBC_NAMESPACE::wince::DWORD file_size_low;
+  LIBC_NAMESPACE::wince::DWORD number_of_links;
+  LIBC_NAMESPACE::wince::DWORD file_index_high;
+  LIBC_NAMESPACE::wince::DWORD file_index_low;
+};
+
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+CreateDirectoryW(const LIBC_NAMESPACE::wince::WCHAR *name,
+                 void *security); // @160
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+FindFirstFileW(const LIBC_NAMESPACE::wince::WCHAR *pattern,
+               FIND_DATA *find_data); // @167
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+FindNextFileW(LIBC_NAMESPACE::wince::HANDLE find,
+              FIND_DATA *find_data); // @181
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+FindClose(LIBC_NAMESPACE::wince::HANDLE find); // @180
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+SetFileAttributesW(const LIBC_NAMESPACE::wince::WCHAR *name,
+                   LIBC_NAMESPACE::wince::DWORD attrs); // @169
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL GetFileInformationByHandle(
+    LIBC_NAMESPACE::wince::HANDLE file,
+    BY_HANDLE_FILE_INFORMATION *info); // @174
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+GetFileTime(LIBC_NAMESPACE::wince::HANDLE file, WINCE_FILETIME *creation,
+            WINCE_FILETIME *last_access,
+            WINCE_FILETIME *last_write); // @176
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+SetFileTime(LIBC_NAMESPACE::wince::HANDLE file,
+            const WINCE_FILETIME *creation,
+            const WINCE_FILETIME *last_access,
+            const WINCE_FILETIME *last_write); // @177
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+SetEndOfFile(LIBC_NAMESPACE::wince::HANDLE file); // @178
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+GetDiskFreeSpaceExW(const LIBC_NAMESPACE::wince::WCHAR *directory,
+                    uint64_t *free_available, uint64_t *total_bytes,
+                    uint64_t *total_free); // @184
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+VirtualProtect(void *addr, size_t size,
+               LIBC_NAMESPACE::wince::DWORD new_protect,
+               LIBC_NAMESPACE::wince::DWORD *old_protect); // @526
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+LoadLibraryW(const LIBC_NAMESPACE::wince::WCHAR *name); // @528
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+FreeLibrary(LIBC_NAMESPACE::wince::HANDLE module); // @529
+LIBC_WINCE_API void *
+GetProcAddressW(LIBC_NAMESPACE::wince::HANDLE module,
+                const LIBC_NAMESPACE::wince::WCHAR *name); // @530
+LIBC_WINCE_API void *
+GetProcAddressA(LIBC_NAMESPACE::wince::HANDLE module,
+                const char *name); // @1230
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+GetModuleHandleW(const LIBC_NAMESPACE::wince::WCHAR *name); // @1177
+// Device CSPRNG: each call yields 32 fresh bits, 0 on success.
+LIBC_WINCE_API int rand_s(unsigned int *value); // @2655
+
+// Time.  FILETIME is 100ns ticks since 1601-01-01 UTC, split into
+// low/high 32-bit halves (struct WINCE_FILETIME above).
 LIBC_WINCE_API void GetSystemTimeAsFileTime(WINCE_FILETIME *ft); // @2536
 LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetTickCount(void);  // @535
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL

@@ -1,0 +1,1105 @@
+//===-- WinCE POSIX surface over the fd table -------------------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Ported from libc-min/src/posix.c (stage L3; see posix.h).
+// Device entry points (ordinals in api.h): CreateDirectoryW @160,
+// FindFirstFileW @167, SetFileAttributesW @169,
+// GetFileInformationByHandle @174, GetFileTime @176,
+// SetFileTime @177, SetEndOfFile @178, FindClose @180,
+// FindNextFileW @181, GetDiskFreeSpaceExW @184, VirtualProtect
+// @526, LoadLibraryW @528, FreeLibrary @529, GetProcAddressW
+// @530, GetProcAddressA @1230, GetModuleHandleW @1177, rand_s
+// @2655 -- all confirmed against the generated coredll.def
+// (ordinal numbers only).
+//
+//===----------------------------------------------------------------------===//
+
+#include "src/__support/OSUtil/wince/posix.h"
+
+#include "hdr/errno_macros.h"
+#include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/errno.h"
+#include "src/__support/OSUtil/wince/fd.h"
+#include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/macros/config.h"
+#include "src/__support/time/wince/clock_impl.h"
+#include "src/string/memory_utils/inline_memcpy.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace LIBC_NAMESPACE_DECL {
+namespace wince {
+namespace {
+
+size_t str_len(const char *s) {
+  size_t n = 0;
+  while (s[n] != '\0')
+    ++n;
+  return n;
+}
+bool str_eq(const char *a, const char *b) {
+  size_t i = 0;
+  while (a[i] != '\0' && a[i] == b[i])
+    ++i;
+  return a[i] == b[i];
+}
+char *str_dup(const char *s) {
+  size_t n = str_len(s);
+  auto *out = static_cast<char *>(heap_alloc(n + 1));
+  if (out != nullptr)
+    inline_memcpy(out, s, n + 1);
+  return out;
+}
+
+// S_IF* values (public sys/stat.h macros, libc-min identical).
+constexpr uint32_t S_IFDIR_V = 0040000;
+constexpr uint32_t S_IFREG_V = 0100000;
+constexpr uint32_t S_IFCHR_V = 0020000;
+
+// FILETIME (100ns since 1601) <-> unix timespec parts.
+constexpr int64_t FILETIME_EPOCH_OFFSET_100NS = 116444736000000000LL;
+
+void filetime_to_parts(WINCE_FILETIME ft, int64_t *sec, int32_t *nsec) {
+  int64_t v = (static_cast<int64_t>(ft.high) << 32) | ft.low;
+  if (v == 0) { // unset on the device: report the epoch, not 1601
+    *sec = 0;
+    *nsec = 0;
+    return;
+  }
+  int64_t unix100 = v - FILETIME_EPOCH_OFFSET_100NS;
+  int64_t s = unix100 / 10000000LL;
+  int64_t rem = unix100 % 10000000LL;
+  if (rem < 0) {
+    rem += 10000000LL;
+    --s;
+  }
+  *sec = s;
+  *nsec = static_cast<int32_t>(rem * 100);
+}
+
+WINCE_FILETIME parts_to_filetime(int64_t sec, int32_t nsec) {
+  int64_t v = sec * 10000000LL + nsec / 100 + FILETIME_EPOCH_OFFSET_100NS;
+  WINCE_FILETIME ft;
+  ft.low = static_cast<DWORD>(static_cast<uint64_t>(v));
+  ft.high = static_cast<DWORD>(static_cast<uint64_t>(v) >> 32);
+  return ft;
+}
+
+uint32_t mode_from_attrs(DWORD attrs) {
+  if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+    return S_IFDIR_V | 0755;
+  if ((attrs & FILE_ATTRIBUTE_READONLY) != 0)
+    return S_IFREG_V | 0444;
+  return S_IFREG_V | 0644;
+}
+
+void fill_stat(StatResult *out, DWORD attrs, WINCE_FILETIME atime,
+               WINCE_FILETIME mtime, WINCE_FILETIME ctime, uint64_t size,
+               uint64_t dev, uint64_t ino, uint32_t nlink) {
+  *out = StatResult{};
+  out->dev = dev;
+  out->ino = ino;
+  out->mode = mode_from_attrs(attrs);
+  out->nlink = nlink != 0 ? nlink : 1;
+  out->size = static_cast<int64_t>(size);
+  filetime_to_parts(atime, &out->atime_sec, &out->atime_nsec);
+  filetime_to_parts(mtime, &out->mtime_sec, &out->mtime_nsec);
+  filetime_to_parts(ctime, &out->ctime_sec, &out->ctime_nsec);
+}
+
+int stat_resolved(const char *resolved, StatResult *out) {
+  if (str_eq(resolved, "/")) {
+    WINCE_FILETIME zero{0, 0};
+    fill_stat(out, FILE_ATTRIBUTE_DIRECTORY, zero, zero, zero, 0, 0, 1, 1);
+    return 0;
+  }
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    int rc = last_errno();
+    heap_free(wide);
+    return rc;
+  }
+  if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    HANDLE h = ::CreateFileW(wide, GENERIC_READ, FILE_SHARE_RW, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      BY_HANDLE_FILE_INFORMATION info;
+      BOOL ok = ::GetFileInformationByHandle(h, &info);
+      ::CloseHandle(h);
+      if (ok) {
+        uint64_t size =
+            (static_cast<uint64_t>(info.file_size_high) << 32) |
+            info.file_size_low;
+        uint64_t ino =
+            (static_cast<uint64_t>(info.file_index_high) << 32) |
+            info.file_index_low;
+        fill_stat(out, info.file_attributes, info.last_access_time,
+                  info.last_write_time, info.creation_time, size,
+                  info.volume_serial_number, ino, info.number_of_links);
+        heap_free(wide);
+        return 0;
+      }
+    }
+  }
+  // Directory (or a file we could not open): FindFirstFileW on the
+  // exact path.  A path containing '*' or '?' is read as a pattern
+  // by the OS; there is no escape, so such names can stat the
+  // wrong entry -- documented, not hidden.
+  FIND_DATA data;
+  HANDLE find = ::FindFirstFileW(wide, &data);
+  heap_free(wide);
+  if (find == INVALID_HANDLE_VALUE) {
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      WINCE_FILETIME zero{0, 0};
+      fill_stat(out, attrs, zero, zero, zero, 0, 0, 0, 1);
+      return 0;
+    }
+    return last_errno();
+  }
+  ::FindClose(find);
+  uint64_t size =
+      (static_cast<uint64_t>(data.file_size_high) << 32) | data.file_size_low;
+  fill_stat(out, data.file_attributes, data.last_access_time,
+            data.last_write_time, data.creation_time,
+            (data.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 0 : size,
+            0, 0, 1);
+  return 0;
+}
+
+int mkdir_resolved(const char *resolved) {
+  if (str_eq(resolved, "/"))
+    return EEXIST;
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  BOOL ok = ::CreateDirectoryW(wide, nullptr);
+  int rc = ok ? 0 : last_errno();
+  heap_free(wide);
+  return rc;
+}
+
+int rmdir_resolved(const char *resolved) {
+  if (str_eq(resolved, "/"))
+    return EBUSY;
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    int rc = last_errno();
+    heap_free(wide);
+    return rc;
+  }
+  if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    heap_free(wide);
+    return ENOTDIR;
+  }
+  static const DWORD backoff_ms[] = {5, 10, 20, 40, 80, 160, 320, 640};
+  int rc = EIO;
+  for (size_t i = 0;; ++i) {
+    if (::RemoveDirectoryW(wide)) {
+      rc = 0;
+      break;
+    }
+    DWORD err = ::GetLastError();
+    if ((err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION) ||
+        i >= sizeof(backoff_ms) / sizeof(backoff_ms[0])) {
+      rc = errno_from_win32(err);
+      break;
+    }
+    ::Sleep(backoff_ms[i]);
+  }
+  heap_free(wide);
+  return rc;
+}
+
+int chmod_resolved(const char *resolved, uint32_t mode) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    int rc = last_errno();
+    heap_free(wide);
+    return rc;
+  }
+  DWORD next = attrs;
+  if ((mode & 0222) != 0)
+    next &= ~FILE_ATTRIBUTE_READONLY;
+  else
+    next |= FILE_ATTRIBUTE_READONLY;
+  if (next == attrs) {
+    heap_free(wide);
+    return 0;
+  }
+  BOOL ok = ::SetFileAttributesW(wide, next);
+  int rc = ok ? 0 : last_errno();
+  heap_free(wide);
+  return rc;
+}
+
+} // namespace
+
+int stat_at(int dirfd, const char *path, StatResult *out) {
+  int error = 0;
+  char *resolved = resolve_at(dirfd, path, &error);
+  if (resolved == nullptr)
+    return error;
+  int rc = stat_resolved(resolved, out);
+  heap_free(resolved);
+  return rc;
+}
+
+int stat_fd(int fd, StatResult *out) {
+  if (!fd_is_open(fd))
+    return EBADF;
+  if (fd_kind(fd) == FdKind::FILE) {
+    BY_HANDLE_FILE_INFORMATION info;
+    if (::GetFileInformationByHandle(fd_handle(fd), &info)) {
+      uint64_t size = (static_cast<uint64_t>(info.file_size_high) << 32) |
+                      info.file_size_low;
+      uint64_t ino = (static_cast<uint64_t>(info.file_index_high) << 32) |
+                     info.file_index_low;
+      fill_stat(out, info.file_attributes, info.last_access_time,
+                info.last_write_time, info.creation_time, size,
+                info.volume_serial_number, ino, info.number_of_links);
+      return 0;
+    }
+  }
+  const char *path = fd_path(fd);
+  if (path != nullptr)
+    return stat_resolved(path, out);
+  // stdio debug/null endpoints: a character device of size 0.
+  WINCE_FILETIME zero{0, 0};
+  fill_stat(out, 0, zero, zero, zero, 0, 0, 0, 1);
+  out->mode = S_IFCHR_V | 0620;
+  return 0;
+}
+
+int mkdir_at(int dirfd, const char *path) {
+  int error = 0;
+  char *resolved = resolve_at(dirfd, path, &error);
+  if (resolved == nullptr)
+    return error;
+  int rc = mkdir_resolved(resolved);
+  heap_free(resolved);
+  return rc;
+}
+
+int rmdir_path(const char *path) {
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return error;
+  int rc = rmdir_resolved(resolved);
+  heap_free(resolved);
+  return rc;
+}
+
+int chmod_at(int dirfd, const char *path, uint32_t mode) {
+  int error = 0;
+  char *resolved = resolve_at(dirfd, path, &error);
+  if (resolved == nullptr)
+    return error;
+  int rc = chmod_resolved(resolved, mode);
+  heap_free(resolved);
+  return rc;
+}
+
+int chmod_fd(int fd, uint32_t mode) {
+  const char *path = fd_path(fd);
+  if (path == nullptr)
+    return fd_is_open(fd) ? EINVAL : EBADF;
+  return chmod_resolved(path, mode);
+}
+
+int truncate_fd(int fd, int64_t length) {
+  if (length < 0)
+    return EINVAL;
+  HANDLE h = fd_handle(fd);
+  if (h == nullptr)
+    return fd_is_open(fd) ? EINVAL : EBADF;
+  // Preserve the file offset, as POSIX requires.
+  int32_t cur_high = 0;
+  DWORD cur_low = ::SetFilePointer(h, 0, &cur_high, FILE_CURRENT);
+  int32_t high = static_cast<int32_t>(length >> 32);
+  DWORD low = ::SetFilePointer(
+      h, static_cast<int32_t>(length & 0xffffffff), &high, FILE_BEGIN);
+  if (low == INVALID_SET_FILE_POINTER && ::GetLastError() != 0)
+    return last_errno();
+  BOOL ok = ::SetEndOfFile(h);
+  DWORD saved = ok ? 0 : ::GetLastError();
+  ::SetFilePointer(h, static_cast<int32_t>(cur_low), &cur_high, FILE_BEGIN);
+  if (!ok)
+    return errno_from_win32(saved);
+  return 0;
+}
+
+int truncate_path(const char *path, int64_t length) {
+  if (length < 0)
+    return EINVAL;
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, path, O_WRONLY_V);
+  if (!fd.has_value())
+    return fd.error();
+  int rc = truncate_fd(fd.value(), length);
+  fd_close(fd.value());
+  return rc;
+}
+
+int fsync_fd(int fd) {
+  HANDLE h = fd_handle(fd);
+  if (h == nullptr) {
+    if (fd_kind(fd) == FdKind::DIR)
+      return 0; // nothing buffered for a path-backed directory
+    return fd_is_open(fd) ? EINVAL : EBADF;
+  }
+  return ::FlushFileBuffers(h) ? 0 : last_errno();
+}
+
+namespace {
+
+int dir_snapshot(DirStream *dir) {
+  dir->count = 0;
+  dir->pos = 0;
+  char pattern[MAX_PATH_UTF8];
+  size_t plen = str_len(dir->path);
+  if (plen + 3 > sizeof(pattern))
+    return ENAMETOOLONG;
+  inline_memcpy(pattern, dir->path, plen);
+  if (plen == 1 && pattern[0] == '/')
+    inline_memcpy(pattern + plen, "*", 2);
+  else
+    inline_memcpy(pattern + plen, "/*", 3);
+
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(pattern, &error);
+  if (wide == nullptr)
+    return error;
+  FIND_DATA data;
+  HANDLE find = ::FindFirstFileW(wide, &data);
+  heap_free(wide);
+  if (find == INVALID_HANDLE_VALUE) {
+    DWORD err = ::GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES)
+      return 0; // empty directory
+    return errno_from_win32(err);
+  }
+  for (;;) {
+    data.file_name[259] = 0;
+    char name[768];
+    __wince_utf16_to_utf8(name, sizeof(name), data.file_name);
+    if (!str_eq(name, ".") && !str_eq(name, "..") && name[0] != '\0') {
+      if (dir->count == dir->cap) {
+        size_t ncap = dir->cap != 0 ? dir->cap * 2 : 16;
+        auto *fresh = static_cast<DirEntry *>(
+            heap_realloc(dir->entries, ncap * sizeof(DirEntry)));
+        if (fresh == nullptr) {
+          ::FindClose(find);
+          return ENOMEM;
+        }
+        dir->entries = fresh;
+        dir->cap = ncap;
+      }
+      DirEntry &e = dir->entries[dir->count++];
+      e = DirEntry{};
+      e.type = (data.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                   ? 4  // DT_DIR
+                   : 8; // DT_REG
+      size_t nlen = str_len(name);
+      if (nlen >= sizeof(e.name))
+        nlen = sizeof(e.name) - 1;
+      inline_memcpy(e.name, name, nlen);
+      e.name[nlen] = '\0';
+    }
+    if (!::FindNextFileW(find, &data))
+      break;
+  }
+  ::FindClose(find);
+  return 0;
+}
+
+ErrorOr<DirStream *> dir_from_resolved(char *resolved, int owned_fd) {
+  StatResult st;
+  int rc = stat_resolved(resolved, &st);
+  if (rc != 0)
+    return Error(rc);
+  if ((st.mode & 0170000) != S_IFDIR_V)
+    return Error(ENOTDIR);
+  auto *dir = static_cast<DirStream *>(heap_alloc(sizeof(DirStream)));
+  if (dir == nullptr)
+    return Error(ENOMEM);
+  *dir = DirStream{};
+  dir->fd = owned_fd;
+  dir->path = resolved;
+  rc = dir_snapshot(dir);
+  if (rc != 0) {
+    heap_free(dir->entries);
+    heap_free(dir);
+    return Error(rc);
+  }
+  return dir;
+}
+
+} // namespace
+
+ErrorOr<DirStream *> dir_open(const char *path) {
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return Error(error);
+  auto fd = open_dir_fd(resolved);
+  if (!fd.has_value()) {
+    heap_free(resolved);
+    return Error(fd.error());
+  }
+  auto dir = dir_from_resolved(resolved, fd.value());
+  if (!dir.has_value()) {
+    fd_close(fd.value());
+    heap_free(resolved);
+  }
+  return dir;
+}
+
+ErrorOr<DirStream *> dir_open_fd(int fd) {
+  char *resolved = nullptr;
+  int rc = detach_dir_fd(fd, &resolved);
+  if (rc != 0)
+    return Error(rc);
+  auto dir = dir_from_resolved(resolved, -1);
+  if (!dir.has_value()) {
+    heap_free(resolved);
+    return dir;
+  }
+  // Keep a directory fd so dirfd() works and closedir closes it,
+  // matching the POSIX ownership contract.
+  auto new_fd = open_dir_fd(dir.value()->path);
+  dir.value()->fd = new_fd.has_value() ? new_fd.value() : -1;
+  return dir;
+}
+
+const DirEntry *dir_read(DirStream *dir) {
+  if (dir == nullptr || dir->pos >= dir->count)
+    return nullptr; // EOF: errno untouched, per POSIX
+  return &dir->entries[dir->pos++];
+}
+
+int dir_close(DirStream *dir) {
+  if (dir == nullptr)
+    return EBADF;
+  if (dir->fd >= 0)
+    fd_close(dir->fd);
+  heap_free(dir->entries);
+  heap_free(dir->path);
+  heap_free(dir);
+  return 0;
+}
+
+void dir_rewind(DirStream *dir) {
+  if (dir != nullptr)
+    dir_snapshot(dir);
+}
+
+namespace {
+
+constexpr int32_t UTIME_NOW_V = (1 << 30) - 1;
+constexpr int32_t UTIME_OMIT_V = (1 << 30) - 2;
+
+int set_times_handle(HANDLE h, const TimeSpecPair *times) {
+  WINCE_FILETIME cur_access{0, 0}, cur_write{0, 0};
+  bool have_cur =
+      ::GetFileTime(h, nullptr, &cur_access, &cur_write) != 0;
+  WINCE_FILETIME access_ft{0, 0}, write_ft{0, 0};
+  const WINCE_FILETIME *access_p = nullptr;
+  const WINCE_FILETIME *write_p = nullptr;
+  bool have_now = false;
+  int64_t now_sec = 0;
+  int32_t now_nsec = 0;
+  for (int i = 0; i < 2; ++i) {
+    WINCE_FILETIME *dst = i == 0 ? &access_ft : &write_ft;
+    const WINCE_FILETIME **pp = i == 0 ? &access_p : &write_p;
+    if (times == nullptr || times[i].nsec == UTIME_NOW_V) {
+      if (!have_now) {
+        int64_t ns = realtime_ns();
+        now_sec = ns / 1000000000LL;
+        now_nsec = static_cast<int32_t>(ns % 1000000000LL);
+        have_now = true;
+      }
+      *dst = parts_to_filetime(now_sec, now_nsec);
+      *pp = dst;
+    } else if (times[i].nsec == UTIME_OMIT_V) {
+      if (have_cur) {
+        *dst = i == 0 ? cur_access : cur_write;
+        *pp = dst;
+      }
+    } else {
+      if (times[i].nsec < 0 || times[i].nsec >= 1000000000)
+        return EINVAL;
+      *dst = parts_to_filetime(times[i].sec, times[i].nsec);
+      *pp = dst;
+    }
+  }
+  return ::SetFileTime(h, nullptr, access_p, write_p) ? 0 : last_errno();
+}
+
+} // namespace
+
+int utimens_at(int dirfd, const char *path, const TimeSpecPair *times) {
+  int error = 0;
+  char *resolved = resolve_at(dirfd, path, &error);
+  if (resolved == nullptr)
+    return error;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  heap_free(resolved);
+  if (wide == nullptr)
+    return error;
+  HANDLE h = ::CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_RW,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return last_errno();
+  int rc = set_times_handle(h, times);
+  ::CloseHandle(h);
+  return rc;
+}
+
+int utimens_fd(int fd, const TimeSpecPair *times) {
+  HANDLE h = fd_handle(fd);
+  if (h != nullptr)
+    return set_times_handle(h, times);
+  const char *path = fd_path(fd);
+  if (path == nullptr)
+    return fd_is_open(fd) ? EINVAL : EBADF;
+  return utimens_at(AT_FDCWD_VALUE, path, times);
+}
+
+namespace {
+
+int statvfs_resolved(const char *resolved, StatvfsResult *out) {
+  // GetDiskFreeSpaceExW wants a directory; walk up from a file.
+  char dir[MAX_PATH_UTF8];
+  size_t len = str_len(resolved);
+  if (len + 1 > sizeof(dir))
+    return ENAMETOOLONG;
+  inline_memcpy(dir, resolved, len + 1);
+  for (;;) {
+    StatResult st;
+    int rc = stat_resolved(dir, &st);
+    if (rc != 0)
+      return rc;
+    if ((st.mode & 0170000) == S_IFDIR_V)
+      break;
+    char *slash = nullptr;
+    for (char *p = dir; *p != '\0'; ++p)
+      if (*p == '/')
+        slash = p;
+    if (slash == nullptr || slash == dir) {
+      dir[0] = '/';
+      dir[1] = '\0';
+    } else {
+      *slash = '\0';
+    }
+  }
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(dir, &error);
+  if (wide == nullptr)
+    return error;
+  uint64_t free_avail = 0, total = 0, total_free = 0;
+  BOOL ok = ::GetDiskFreeSpaceExW(wide, &free_avail, &total, &total_free);
+  int rc = ok ? 0 : last_errno();
+  heap_free(wide);
+  if (rc != 0)
+    return rc;
+  // Byte counts only from the OS: f_bsize/f_frsize are 1 and the
+  // block counts are byte counts (entrypoint fills those fields).
+  out->blocks = total;
+  out->bfree = total_free;
+  out->bavail = free_avail;
+  return 0;
+}
+
+} // namespace
+
+int statvfs_path(const char *path, StatvfsResult *out) {
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return error;
+  int rc = statvfs_resolved(resolved, out);
+  heap_free(resolved);
+  return rc;
+}
+
+int statvfs_fd(int fd, StatvfsResult *out) {
+  const char *path = fd_path(fd);
+  if (path == nullptr)
+    return fd_is_open(fd) ? EINVAL : EBADF;
+  return statvfs_resolved(path, out);
+}
+
+ErrorOr<char *> realpath_resolved(const char *path) {
+  int rc = validate_components(path);
+  if (rc != 0)
+    return Error(rc);
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return Error(error);
+  StatResult st;
+  rc = stat_resolved(resolved, &st);
+  if (rc != 0) {
+    heap_free(resolved);
+    return Error(rc);
+  }
+  return resolved;
+}
+
+// --- mmap: VirtualAlloc copy, writeback on msync/munmap ---
+
+namespace {
+
+constexpr int MAX_MAPPINGS = 64;
+// Public PROT_*/MAP_* values (wince/sys-mman-macros.h).
+constexpr int PROT_READ_V = 0x1;
+constexpr int PROT_WRITE_V = 0x2;
+constexpr int PROT_EXEC_V = 0x4;
+constexpr int MAP_SHARED_V = 0x01;
+constexpr int MAP_PRIVATE_V = 0x02;
+constexpr int MAP_FIXED_V = 0x10;
+constexpr int MAP_ANONYMOUS_V = 0x20;
+
+struct Mapping {
+  bool used = false;
+  void *alloc_base = nullptr;
+  size_t alloc_len = 0;
+  char *base = nullptr;
+  size_t len = 0;
+  bool shared_file = false;
+  char *path = nullptr;
+  int64_t file_offset = 0;
+  uint64_t writeback_len = 0;
+  int prot = 0;
+};
+Mapping mappings[MAX_MAPPINGS];
+
+DWORD page_protect(int prot) {
+  if ((prot & PROT_EXEC_V) != 0)
+    return PAGE_EXECUTE_READWRITE;
+  if ((prot & PROT_WRITE_V) != 0)
+    return PAGE_READWRITE;
+  if ((prot & PROT_READ_V) != 0)
+    return PAGE_READONLY;
+  return PAGE_NOACCESS;
+}
+
+int mapping_writeback(Mapping *m, const char *from, size_t length,
+                      int64_t file_off) {
+  if (!m->shared_file || length == 0)
+    return 0;
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, m->path, O_WRONLY_V);
+  if (!fd.has_value())
+    return fd.error();
+  int rc = 0;
+  auto sought = fd_seek(fd.value(), file_off, 0);
+  if (!sought.has_value())
+    rc = sought.error();
+  size_t done = 0;
+  while (rc == 0 && done < length) {
+    IoResult put = fd_write(fd.value(), from + done, length - done);
+    if (put.error != 0 || put.value == 0) {
+      rc = put.error != 0 ? put.error : EIO;
+      break;
+    }
+    done += put.value;
+  }
+  if (rc == 0)
+    rc = fsync_fd(fd.value());
+  fd_close(fd.value());
+  return rc;
+}
+
+Mapping *find_mapping(const char *addr) {
+  for (int i = 0; i < MAX_MAPPINGS; ++i) {
+    Mapping *m = &mappings[i];
+    if (m->used && addr >= m->base &&
+        addr < m->base + static_cast<ptrdiff_t>(m->len))
+      return m;
+  }
+  return nullptr;
+}
+
+} // namespace
+
+ErrorOr<void *> mmap_impl(void *addr, size_t length, int prot, int flags,
+                          int fd, int64_t offset) {
+  if (length == 0 || offset < 0)
+    return Error(EINVAL);
+  if ((flags & (MAP_SHARED_V | MAP_PRIVATE_V)) == 0)
+    return Error(EINVAL);
+  bool anonymous = (flags & MAP_ANONYMOUS_V) != 0;
+  const char *path = nullptr;
+  uint64_t file_size = 0;
+  if (!anonymous) {
+    if (fd_kind(fd) != FdKind::FILE)
+      return Error(EBADF);
+    path = fd_path(fd);
+    StatResult st;
+    int rc = stat_fd(fd, &st);
+    if (rc != 0)
+      return Error(rc);
+    file_size = st.size > 0 ? static_cast<uint64_t>(st.size) : 0;
+  }
+
+  size_t page = 4096;
+  size_t alloc_len = (length + page - 1) & ~(page - 1);
+  void *base = ::VirtualAlloc(addr, alloc_len, MEM_COMMIT | MEM_RESERVE,
+                              PAGE_READWRITE);
+  if (base == nullptr && addr != nullptr && (flags & MAP_FIXED_V) == 0)
+    base = ::VirtualAlloc(nullptr, alloc_len, MEM_COMMIT | MEM_RESERVE,
+                          PAGE_READWRITE);
+  if (base == nullptr)
+    return Error(ENOMEM);
+  if ((flags & MAP_FIXED_V) != 0 && base != addr) {
+    ::VirtualFree(base, 0, MEM_RELEASE);
+    return Error(ENOMEM);
+  }
+
+  if (!anonymous && static_cast<uint64_t>(offset) < file_size) {
+    uint64_t avail = file_size - static_cast<uint64_t>(offset);
+    size_t to_read = avail < length ? static_cast<size_t>(avail) : length;
+    auto saved_pos = fd_seek(fd, 0, 1);
+    auto sought = fd_seek(fd, offset, 0);
+    IoResult read_result{0, 0};
+    if (sought.has_value())
+      read_result = fd_read(fd, base, to_read);
+    if (!sought.has_value() || read_result.error != 0) {
+      int rc = sought.has_value() ? read_result.error : sought.error();
+      if (saved_pos.has_value())
+        fd_seek(fd, saved_pos.value(), 0);
+      ::VirtualFree(base, 0, MEM_RELEASE);
+      return Error(rc);
+    }
+    if (saved_pos.has_value())
+      fd_seek(fd, saved_pos.value(), 0);
+  }
+
+  if (page_protect(prot) != PAGE_READWRITE) {
+    DWORD old = 0;
+    ::VirtualProtect(base, alloc_len, page_protect(prot), &old);
+  }
+
+  for (int i = 0; i < MAX_MAPPINGS; ++i) {
+    if (!mappings[i].used) {
+      Mapping *m = &mappings[i];
+      *m = Mapping{};
+      m->used = true;
+      m->alloc_base = base;
+      m->alloc_len = alloc_len;
+      m->base = static_cast<char *>(base);
+      m->len = length;
+      m->prot = prot;
+      m->shared_file = !anonymous && (flags & MAP_SHARED_V) != 0;
+      m->file_offset = offset;
+      if (path != nullptr) {
+        m->path = str_dup(path);
+        uint64_t avail = static_cast<uint64_t>(offset) < file_size
+                             ? file_size - static_cast<uint64_t>(offset)
+                             : 0;
+        m->writeback_len = avail < length ? avail : length;
+      }
+      return base;
+    }
+  }
+  ::VirtualFree(base, 0, MEM_RELEASE);
+  return Error(ENOMEM);
+}
+
+int msync_impl(void *addr, size_t length) {
+  Mapping *m = find_mapping(static_cast<const char *>(addr));
+  if (m == nullptr)
+    return ENOMEM;
+  size_t start =
+      static_cast<size_t>(static_cast<char *>(addr) - m->base);
+  size_t avail = m->len - start;
+  size_t n = length < avail ? length : avail;
+  if (static_cast<uint64_t>(start) >= m->writeback_len)
+    return 0;
+  if (static_cast<uint64_t>(start + n) > m->writeback_len)
+    n = static_cast<size_t>(m->writeback_len - start);
+  return mapping_writeback(m, static_cast<const char *>(addr), n,
+                           m->file_offset + static_cast<int64_t>(start));
+}
+
+int munmap_impl(void *addr, size_t length) {
+  if (addr == nullptr || length == 0)
+    return EINVAL;
+  char *start = static_cast<char *>(addr);
+  char *end = start + length;
+  int rc = 0;
+  for (int i = 0; i < MAX_MAPPINGS; ++i) {
+    Mapping *m = &mappings[i];
+    if (!m->used)
+      continue;
+    char *mstart = m->base;
+    char *mend = m->base + m->len;
+    if (end <= mstart || start >= mend)
+      continue;
+    char *cut_start = start > mstart ? start : mstart;
+    char *cut_end = end < mend ? end : mend;
+    if (m->shared_file) {
+      size_t off = static_cast<size_t>(cut_start - mstart);
+      size_t n = static_cast<size_t>(cut_end - cut_start);
+      if (static_cast<uint64_t>(off) < m->writeback_len) {
+        if (static_cast<uint64_t>(off + n) > m->writeback_len)
+          n = static_cast<size_t>(m->writeback_len - off);
+        int wrc = mapping_writeback(m, cut_start, n,
+                                    m->file_offset +
+                                        static_cast<int64_t>(off));
+        if (wrc != 0)
+          rc = wrc;
+      }
+    }
+    if (cut_start == mstart && cut_end == mend) {
+      void *alloc = m->alloc_base;
+      heap_free(m->path);
+      *m = Mapping{};
+      bool still_used = false;
+      for (int j = 0; j < MAX_MAPPINGS; ++j)
+        if (mappings[j].used && mappings[j].alloc_base == alloc)
+          still_used = true;
+      if (!still_used)
+        ::VirtualFree(alloc, 0, MEM_RELEASE);
+    } else if (cut_start == mstart) {
+      size_t delta = static_cast<size_t>(cut_end - mstart);
+      m->base = cut_end;
+      m->len -= delta;
+      m->file_offset += static_cast<int64_t>(delta);
+      m->writeback_len =
+          m->writeback_len > delta ? m->writeback_len - delta : 0;
+    } else if (cut_end == mend) {
+      m->len = static_cast<size_t>(cut_start - mstart);
+      if (m->writeback_len > m->len)
+        m->writeback_len = m->len;
+    } else {
+      Mapping tail = *m;
+      tail.base = cut_end;
+      tail.len = static_cast<size_t>(mend - cut_end);
+      size_t delta = static_cast<size_t>(cut_end - mstart);
+      tail.file_offset += static_cast<int64_t>(delta);
+      tail.writeback_len =
+          m->writeback_len > delta ? m->writeback_len - delta : 0;
+      tail.path = m->path != nullptr ? str_dup(m->path) : nullptr;
+      m->len = static_cast<size_t>(cut_start - mstart);
+      if (m->writeback_len > m->len)
+        m->writeback_len = m->len;
+      bool placed = false;
+      for (int j = 0; j < MAX_MAPPINGS; ++j) {
+        if (!mappings[j].used) {
+          mappings[j] = tail;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        heap_free(tail.path);
+        rc = ENOMEM;
+      }
+    }
+  }
+  return rc;
+}
+
+int mprotect_impl(void *addr, size_t length, int prot) {
+  Mapping *m = find_mapping(static_cast<const char *>(addr));
+  if (m == nullptr)
+    return ENOMEM;
+  DWORD old = 0;
+  if (!::VirtualProtect(addr, length, page_protect(prot), &old))
+    return last_errno();
+  m->prot = prot;
+  return 0;
+}
+
+// --- dlopen over LoadLibraryW/GetProcAddress ---
+
+namespace {
+
+struct DlHandle {
+  HANDLE module;
+  bool is_main;
+};
+
+// dlerror state is process-wide here (libc-min used thread_local;
+// the pthread stage L4 revisits TLS in the OS layer).
+char dl_error_buf[256];
+bool dl_error_set = false;
+
+void dl_set_error(const char *what, const char *name) {
+  char *w = dl_error_buf;
+  char *end = dl_error_buf + sizeof(dl_error_buf) - 1;
+  const char *parts[3] = {what, ": ", name != nullptr ? name : "(null)"};
+  for (int i = 0; i < 3; ++i)
+    for (const char *p = parts[i]; *p != '\0' && w < end; ++p)
+      *w++ = *p;
+  *w = '\0';
+  dl_error_set = true;
+}
+
+} // namespace
+
+ErrorOr<void *> dl_open(const char *filename) {
+  HANDLE module;
+  if (filename == nullptr) {
+    module = ::GetModuleHandleW(nullptr);
+    if (module == nullptr) {
+      dl_set_error("dlopen main module failed", nullptr);
+      return Error(EIO);
+    }
+  } else {
+    bool has_sep = false;
+    for (const char *p = filename; *p != '\0'; ++p)
+      if (*p == '/' || *p == '\\')
+        has_sep = true;
+    WCHAR *wide = nullptr;
+    if (has_sep) {
+      int error = 0;
+      char *resolved = resolve_path(filename, &error);
+      if (resolved == nullptr) {
+        dl_set_error("dlopen path conversion failed", filename);
+        return Error(error);
+      }
+      wide = resolved_to_utf16(resolved, &error);
+      heap_free(resolved);
+      if (wide == nullptr) {
+        dl_set_error("dlopen path conversion failed", filename);
+        return Error(error);
+      }
+    } else {
+      // Bare module name: system search.
+      size_t units = __wince_utf8_to_utf16_len(filename);
+      wide = static_cast<WCHAR *>(heap_alloc((units + 1) * sizeof(WCHAR)));
+      if (wide == nullptr) {
+        dl_set_error("dlopen out of memory", filename);
+        return Error(ENOMEM);
+      }
+      __wince_utf8_to_utf16(wide, units + 1, filename);
+    }
+    module = ::LoadLibraryW(wide);
+    heap_free(wide);
+    if (module == nullptr) {
+      dl_set_error("dlopen failed", filename);
+      return Error(last_errno());
+    }
+  }
+  auto *h = static_cast<DlHandle *>(heap_alloc(sizeof(DlHandle)));
+  if (h == nullptr) {
+    if (filename != nullptr)
+      ::FreeLibrary(module);
+    dl_set_error("dlopen out of memory", filename);
+    return Error(ENOMEM);
+  }
+  h->module = module;
+  h->is_main = filename == nullptr;
+  dl_error_set = false;
+  return static_cast<void *>(h);
+}
+
+ErrorOr<void *> dl_sym(void *handle, const char *symbol) {
+  if (symbol == nullptr) {
+    dl_set_error("dlsym NULL symbol", nullptr);
+    return Error(EINVAL);
+  }
+  HANDLE module;
+  if (handle == nullptr) { // RTLD_DEFAULT: coredll only
+    static const WCHAR coredll[] = {'c', 'o', 'r', 'e', 'd', 'l',
+                                    'l', '.', 'd', 'l', 'l', 0};
+    module = ::GetModuleHandleW(coredll);
+    if (module == nullptr) {
+      dl_set_error("dlsym: coredll not loaded", symbol);
+      return Error(EIO);
+    }
+  } else if (handle == reinterpret_cast<void *>(static_cast<intptr_t>(-1))) {
+    dl_set_error("dlsym RTLD_NEXT unsupported", symbol);
+    return Error(ENOSYS);
+  } else {
+    module = static_cast<DlHandle *>(handle)->module;
+  }
+
+  void *addr;
+  if (symbol[0] == '#' && symbol[1] != '\0') {
+    long ordinal = 0;
+    for (const char *p = symbol + 1; *p != '\0'; ++p) {
+      if (*p < '0' || *p > '9') {
+        dl_set_error("dlsym bad ordinal", symbol);
+        return Error(EINVAL);
+      }
+      ordinal = ordinal * 10 + (*p - '0');
+    }
+    addr = ::GetProcAddressW(
+        module, reinterpret_cast<const WCHAR *>(
+                    static_cast<uintptr_t>(ordinal)));
+  } else {
+    addr = ::GetProcAddressA(module, symbol);
+  }
+  if (addr == nullptr) {
+    dl_set_error("dlsym failed", symbol);
+    return Error(last_errno());
+  }
+  dl_error_set = false;
+  return addr;
+}
+
+int dl_close(void *handle) {
+  if (handle == nullptr ||
+      handle == reinterpret_cast<void *>(static_cast<intptr_t>(-1))) {
+    dl_set_error("dlclose bad handle", nullptr);
+    return EINVAL;
+  }
+  auto *h = static_cast<DlHandle *>(handle);
+  int rc = 0;
+  if (!h->is_main && !::FreeLibrary(h->module)) {
+    dl_set_error("dlclose failed", nullptr);
+    rc = last_errno();
+  }
+  heap_free(h);
+  return rc;
+}
+
+char *dl_error() {
+  if (!dl_error_set)
+    return nullptr;
+  dl_error_set = false;
+  return dl_error_buf;
+}
+
+int get_entropy(void *buf, size_t len) {
+  if (buf == nullptr)
+    return EFAULT;
+  auto *p = static_cast<unsigned char *>(buf);
+  while (len > 0) {
+    unsigned int r = 0;
+    if (::rand_s(&r) != 0)
+      return EIO; // no fallback: entropy unavailable, say so
+    size_t chunk = len < sizeof(r) ? len : sizeof(r);
+    inline_memcpy(p, &r, chunk);
+    p += chunk;
+    len -= chunk;
+  }
+  return 0;
+}
+
+} // namespace wince
+} // namespace LIBC_NAMESPACE_DECL

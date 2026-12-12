@@ -9,6 +9,9 @@
 #ifndef LLVM_LIBC_MACROS_SYS_MMAN_MACROS_H
 #define LLVM_LIBC_MACROS_SYS_MMAN_MACROS_H
 
+#if defined(__WINCE__)
+#include "wince/sys-mman-macros.h"
+#else
 // Use definitions from <linux/mman.h> to dispatch arch-specific flag values.
 // For example, MCL_CURRENT/MCL_FUTURE/MCL_ONFAULT are different on different
 // architectures.
@@ -48,5 +51,7 @@
 #ifndef POSIX_MADV_DONTNEED
 #define POSIX_MADV_DONTNEED MADV_DONTNEED
 #endif
+
+#endif // __WINCE__
 
 #endif // LLVM_LIBC_MACROS_SYS_MMAN_MACROS_H

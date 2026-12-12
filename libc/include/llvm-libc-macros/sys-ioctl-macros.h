@@ -11,6 +11,8 @@
 
 #ifdef __linux__
 #include "linux/sys-ioctl-macros.h"
+#elif defined(__WINCE__)
+#include "wince/sys-ioctl-macros.h"
 #endif
 
 #endif // LLVM_LIBC_MACROS_SYS_IOCTL_MACROS_H
