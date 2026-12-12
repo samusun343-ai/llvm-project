@@ -1694,8 +1694,6 @@ int _chsize(int fd, long size) { return ftruncate(fd, size); }
 int _dup(int fd) { return dup(fd); }
 int _dup2(int oldfd, int newfd) { return dup2(oldfd, newfd); }
 
-int _pipe(int pipefd[2], unsigned int psize, int mode) {
-  (void)psize; /* loopback socketpair buffer size is not tunable */
-  (void)mode;  /* everything is binary */
-  return pipe(pipefd);
-}
+/* _pipe lives in socket.c next to pipe(): defining it here would
+ * pull socket.o (and ws2 imports) into every program that links
+ * file.o, including hello. */

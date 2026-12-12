@@ -2032,3 +2032,9 @@ int pipe(int pipefd[2]) {
    * arrives when the other end closes. */
   return socketpair(AF_INET, SOCK_STREAM, 0, pipefd);
 }
+
+int _pipe(int pipefd[2], unsigned int psize, int mode) {
+  (void)psize; /* loopback socketpair buffer size is not tunable */
+  (void)mode;  /* everything is binary */
+  return pipe(pipefd);
+}
