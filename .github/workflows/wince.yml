@@ -466,6 +466,14 @@ jobs:
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l5-llvm-readobj.txt
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l5-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l5-llvm.exe
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-smoke/build-libc-l6-llvm.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/libc-l6-llvm.exe | tee libc-l6-llvm-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l6-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l6-llvm-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/libc-l6-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
@@ -759,9 +767,11 @@ jobs:
             wince-sysroot/hello.c
           python3 wince-smoke/check_pe.py \
             build-sysroot/hello-default-llvm.exe
-          # cxx/posix need the L6 *_l locale functions; add them back then.
           for pair in "pthread-run wince-smoke/pthread_run.cpp" \
-                      "socket-run wince-smoke/socket_run.cpp"; do
+                      "socket-run wince-smoke/socket_run.cpp" \
+                      "cxx-run wince-smoke/cxx_run.cpp" \
+                      "posix-run wince-smoke/posix_run.cpp" \
+                      "locale-run wince-smoke/locale_run.cpp"; do
             set -- $pair
             build/bin/clang++ --target=armv5te-unknown-wince \
               --sysroot="$GITHUB_WORKSPACE/build-sysroot-llvm" \
@@ -1114,8 +1124,13 @@ jobs:
             libc-l4-llvm-readobj.txt
             build-sysroot/libc-l5-llvm.exe
             libc-l5-llvm-readobj.txt
+            build-sysroot/libc-l6-llvm.exe
+            libc-l6-llvm-readobj.txt
             build-sysroot/pthread-run-llvm.exe
             build-sysroot/socket-run-llvm.exe
+            build-sysroot/cxx-run-llvm.exe
+            build-sysroot/posix-run-llvm.exe
+            build-sysroot/locale-run-llvm.exe
             llvm-libm-nm.txt
             libunwind-nm.txt
             libcxxabi-nm.txt
