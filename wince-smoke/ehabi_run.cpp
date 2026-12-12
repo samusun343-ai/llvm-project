@@ -221,6 +221,7 @@ int main() {
   }
   if (strcmp(dtor_log, "a") != 0)
     fail_mask |= CHK_INT;
+  fprintf(f, "step 1 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- user type, catch by const ref, exception object dtor -------
   dtor_reset();
@@ -239,6 +240,7 @@ int main() {
   // ... and destroyed when the handler exits.
   if (strcmp(dtor_log, "bE") != 0)
     fail_mask |= CHK_USER_TYPE;
+  fprintf(f, "step 2 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- catch(...) ---------------------------------------------------
   try {
@@ -248,6 +250,7 @@ int main() {
   } catch (...) {
     // expected
   }
+  fprintf(f, "step 3 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- type mismatch passes through the inner handler -------------
   try {
@@ -262,6 +265,7 @@ int main() {
     if (e != -1)
       fail_mask |= CHK_MISMATCH;
   }
+  fprintf(f, "step 4 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- derived caught as base --------------------------------------
   try {
@@ -272,6 +276,7 @@ int main() {
   } catch (...) {
     fail_mask |= CHK_BASE;
   }
+  fprintf(f, "step 5 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- destructor order over several frames (+ template frame) ----
   dtor_reset();
@@ -295,6 +300,7 @@ int main() {
   }
   if (strcmp(dtor_log, "t") != 0)
     fail_mask |= CHK_DTOR_ORDER;
+  fprintf(f, "step 6 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- exception crossing a C frame --------------------------------
   dtor_reset();
@@ -311,6 +317,7 @@ int main() {
   }
   if (strcmp(dtor_log, "c") != 0)
     fail_mask |= CHK_C_FRAME;
+  fprintf(f, "step 7 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- rethrow -------------------------------------------------------
   try {
@@ -320,12 +327,14 @@ int main() {
     if (e != -5)
       fail_mask |= CHK_RETHROW;
   }
+  fprintf(f, "step 8 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- noexcept ------------------------------------------------------
   if (!noexcept(noexcept_catcher(1)))
     fail_mask |= CHK_NOEXCEPT;
   if (noexcept_catcher(3) != 3 || noexcept_catcher(-3) != -99)
     fail_mask |= CHK_NOEXCEPT;
+  fprintf(f, "step 9 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- _Unwind_Backtrace ---------------------------------------------
   // At least backtrace_depth + main + crt frames must be walkable;
@@ -335,6 +344,7 @@ int main() {
   if (depth < 2)
     fail_mask |= CHK_BACKTRACE;
 
+  fprintf(f, "step last done fail=0x%x\n", fail_mask); fflush(f);
   int write_ok = 1;
   write_ok &= fprintf(f, "backtrace_depth=%d\n", depth) > 0;
   write_ok &= fprintf(f, "fail_mask=0x%x\n", fail_mask) > 0;
