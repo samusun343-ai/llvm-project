@@ -20,8 +20,10 @@
 #endif // LIBC_FULL_BUILD
 
 // TODO: For now, on windows, let's always include the extension header.
-// We will need to decide how to export this header.
-#ifdef _WIN32
+// We will need to decide how to export this header.  WinCE is excluded:
+// its clock ids come from wince/time-macros.h and differ from the
+// desktop extension values.
+#if defined(_WIN32) && !defined(__WINCE__)
 #include "include/llvm-libc-macros/windows/time-macros-ext.h"
 #endif // _WIN32
 

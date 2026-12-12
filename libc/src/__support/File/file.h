@@ -293,6 +293,20 @@ public:
   void lock() { mutex.lock(); }
   void unlock() { mutex.unlock(); }
 
+  // Reset the stream state for freopen: new mode, empty buffer,
+  // no error/EOF, unoriented, initial conversion state.  The
+  // caller flushes and swaps the platform backing first.
+  void reopen_reset(ModeFlags new_mode) {
+    mode = new_mode;
+    pos = 0;
+    read_limit = 0;
+    prev_op = FileOp::NONE;
+    eof = false;
+    err = false;
+    orientation = Orientation::UNORIENTED;
+    mbstate = internal::mbstate();
+  }
+
   bool error_unlocked() const { return err; }
 
   bool error() {

@@ -409,6 +409,84 @@ bool fd_writable(int fd) {
   return fd_is_open(fd) && fd_table[fd].writable;
 }
 
+namespace {
+
+// Resolve + convert a path for a direct OS call.  Caller frees
+// both buffers with heap_free.  Returns 0 or an errno value.
+int path_to_wide(const char *path, char **resolved_out, WCHAR **wide_out) {
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return error;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr) {
+    heap_free(resolved);
+    return error;
+  }
+  *resolved_out = resolved;
+  *wide_out = wide;
+  return 0;
+}
+
+} // namespace
+
+int remove_path(const char *path) {
+  char *resolved = nullptr;
+  WCHAR *wide = nullptr;
+  int error = path_to_wide(path, &resolved, &wide);
+  if (error != 0)
+    return error;
+  int rc = 0;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    rc = last_errno();
+  } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    if (!::RemoveDirectoryW(wide))
+      rc = last_errno();
+  } else if (!::DeleteFileW(wide)) {
+    rc = last_errno();
+  }
+  heap_free(wide);
+  heap_free(resolved);
+  return rc;
+}
+
+int rename_path(const char *old_path, const char *new_path) {
+  char *old_resolved = nullptr;
+  WCHAR *old_wide = nullptr;
+  int error = path_to_wide(old_path, &old_resolved, &old_wide);
+  if (error != 0)
+    return error;
+  char *new_resolved = nullptr;
+  WCHAR *new_wide = nullptr;
+  error = path_to_wide(new_path, &new_resolved, &new_wide);
+  if (error != 0) {
+    heap_free(old_wide);
+    heap_free(old_resolved);
+    return error;
+  }
+  int rc = 0;
+  if (!::MoveFileW(old_wide, new_wide)) {
+    // MoveFileW does not replace an existing destination on CE.
+    // POSIX rename does (for files), so delete the destination
+    // file and retry once.  Directory replacement and renaming
+    // over an open file are L3 (trash emulation) territory.
+    DWORD attrs = ::GetFileAttributesW(new_wide);
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+        ::DeleteFileW(new_wide) && ::MoveFileW(old_wide, new_wide)) {
+      rc = 0;
+    } else {
+      rc = last_errno();
+    }
+  }
+  heap_free(new_wide);
+  heap_free(new_resolved);
+  heap_free(old_wide);
+  heap_free(old_resolved);
+  return rc;
+}
+
 int stdio_set_file(int fd, const char *path_utf8, int mode) {
   if (fd < 0 || fd > 2)
     return EBADF;

@@ -15,7 +15,9 @@
 
 namespace LIBC_NAMESPACE_DECL {
 [[gnu::naked]]
-LLVM_LIBC_FUNCTION(int, sigsetjmp, (sigjmp_buf buf)) {
+LLVM_LIBC_FUNCTION(int, sigsetjmp,
+                   ([[maybe_unused]] sigjmp_buf buf,
+                    [[maybe_unused]] int savesigs)) {
 #if defined(__thumb__) && __ARM_ARCH_ISA_THUMB == 1
   // Thumb1 does not support the high registers > r7 in stmia, so move them
   // into lower GPRs first.

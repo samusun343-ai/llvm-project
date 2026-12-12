@@ -7,8 +7,8 @@
   },
   "printf": {
     "LIBC_CONF_PRINTF_DISABLE_WIDE": {
-      "doc": "Wide printf is not in the initial entrypoint set, wchar_t is 2 bytes on WinCE and the wide surface is audited in a later stage.",
-      "value": true
+      "doc": "Wide printf is enabled since stage L2: wchar_t is 2 bytes on WinCE and the printf_core wide path converts UTF-16 units (surrogate pairs included) to the UTF-8 internal encoding.",
+      "value": false
     }
   },
   "threads": {
@@ -21,6 +21,12 @@
     "LIBC_CONF_ENABLE_STRONG_STACK_PROTECTOR": {
       "value": false,
       "doc": "No stack guard TLS setup in crt0 yet, same choice as baremetal."
+    }
+  },
+  "wctype": {
+    "LIBC_CONF_WCTYPE_MODE": {
+      "doc": "UTF-8/Unicode wide classification, matching the libc-min non-ASCII ranges this port replaces (kana/CJK are alpha).",
+      "value": "LIBC_WCTYPE_MODE_UTF8"
     }
   }
 }

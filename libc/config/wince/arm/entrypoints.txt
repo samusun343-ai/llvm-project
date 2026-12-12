@@ -1,15 +1,18 @@
-# WinCE (armv5te-unknown-wince) entrypoints, stage L1 of the
+# WinCE (armv5te-unknown-wince) entrypoints, stages L1+L2 of the
 # libc-min -> LLVM libc migration (design/libc-migration.md).
 #
-# This is deliberately the smallest set that links and runs a
-# hello-equivalent program (argv, atexit order, printf family,
-# malloc, string, env, result-file write/read-back) on top of the
-# WinCE OS layer in src/__support/OSUtil/wince.  Entrypoints are
-# added stage by stage, each stage gated on the corresponding
+# L1 was the smallest set that links and runs a hello-equivalent
+# program.  L2 adds printf/scanf in full, strtod and friends,
+# minimal locale (C/POSIX), basic time, setjmp, synchronous
+# signal, the wide surface (2-byte wchar_t) and libm.  Entrypoints
+# are added stage by stage, each stage gated on the corresponding
 # sample passing on device/QEMU; do not add an entrypoint here
 # before its OS-layer backing exists.
 
 set(TARGET_LIBC_ENTRYPOINTS
+    # assert.h entrypoints
+    libc.src.assert.__assert_fail
+
     # ctype.h entrypoints
     libc.src.ctype.isalnum
     libc.src.ctype.isalpha
@@ -27,52 +30,130 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.ctype.toascii
     libc.src.ctype.tolower
     libc.src.ctype.toupper
+    libc.src.ctype.isalnum_l
+    libc.src.ctype.isalpha_l
+    libc.src.ctype.isblank_l
+    libc.src.ctype.iscntrl_l
+    libc.src.ctype.isdigit_l
+    libc.src.ctype.isgraph_l
+    libc.src.ctype.islower_l
+    libc.src.ctype.isprint_l
+    libc.src.ctype.ispunct_l
+    libc.src.ctype.isspace_l
+    libc.src.ctype.isupper_l
+    libc.src.ctype.isxdigit_l
+    libc.src.ctype.tolower_l
+    libc.src.ctype.toupper_l
 
     # errno.h entrypoints
     libc.src.errno.errno
 
+    # inttypes.h entrypoints
+    libc.src.inttypes.imaxabs
+    libc.src.inttypes.imaxdiv
+    libc.src.inttypes.strtoimax
+    libc.src.inttypes.strtoumax
+    libc.src.inttypes.wcstoimax
+    libc.src.inttypes.wcstoumax
+
+    # locale.h entrypoints (C/POSIX only until stage L6)
+    libc.src.locale.localeconv
+    libc.src.locale.duplocale
+    libc.src.locale.freelocale
+    libc.src.locale.newlocale
+    libc.src.locale.setlocale
+    libc.src.locale.uselocale
+
+    # setjmp.h entrypoints
+    libc.src.setjmp.setjmp
+    libc.src.setjmp.longjmp
+    libc.src.setjmp.sigsetjmp
+    libc.src.setjmp.siglongjmp
+
+    # signal.h entrypoints (synchronous raise only)
+    libc.src.signal.signal
+    libc.src.signal.raise
+    libc.src.signal.sigaction
+    libc.src.signal.sigemptyset
+    libc.src.signal.sigfillset
+    libc.src.signal.sigaddset
+    libc.src.signal.sigdelset
+    libc.src.signal.sigismember
+
     # stdio.h entrypoints (generic stdio over File/wince)
+    libc.src.stdio.asprintf
     libc.src.stdio.clearerr
+    libc.src.stdio.clearerr_unlocked
     libc.src.stdio.fclose
+    libc.src.stdio.fdopen
     libc.src.stdio.feof
+    libc.src.stdio.feof_unlocked
     libc.src.stdio.ferror
+    libc.src.stdio.ferror_unlocked
     libc.src.stdio.fflush
     libc.src.stdio.fgetc
+    libc.src.stdio.fgetc_unlocked
+    libc.src.stdio.fgetpos
     libc.src.stdio.fgets
     libc.src.stdio.fileno
+    libc.src.stdio.flockfile
     libc.src.stdio.fopen
     libc.src.stdio.fprintf
     libc.src.stdio.fputc
     libc.src.stdio.fputs
     libc.src.stdio.fread
+    libc.src.stdio.fread_unlocked
+    libc.src.stdio.freopen
+    libc.src.stdio.fscanf
     libc.src.stdio.fseek
+    libc.src.stdio.fseeko
+    libc.src.stdio.fsetpos
     libc.src.stdio.ftell
+    libc.src.stdio.ftello
+    libc.src.stdio.funlockfile
     libc.src.stdio.fwrite
+    libc.src.stdio.fwrite_unlocked
     libc.src.stdio.getc
+    libc.src.stdio.getc_unlocked
     libc.src.stdio.getchar
+    libc.src.stdio.getchar_unlocked
     libc.src.stdio.perror
     libc.src.stdio.printf
     libc.src.stdio.putc
     libc.src.stdio.putchar
     libc.src.stdio.puts
+    libc.src.stdio.remove
+    libc.src.stdio.rename
     libc.src.stdio.rewind
+    libc.src.stdio.scanf
+    libc.src.stdio.setbuf
+    libc.src.stdio.setvbuf
     libc.src.stdio.snprintf
     libc.src.stdio.sprintf
+    libc.src.stdio.sscanf
     libc.src.stdio.stderr
     libc.src.stdio.stdin
     libc.src.stdio.stdout
+    libc.src.stdio.tmpfile
+    libc.src.stdio.tmpnam
     libc.src.stdio.ungetc
+    libc.src.stdio.vasprintf
     libc.src.stdio.vfprintf
+    libc.src.stdio.vfscanf
     libc.src.stdio.vprintf
+    libc.src.stdio.vscanf
     libc.src.stdio.vsnprintf
     libc.src.stdio.vsprintf
+    libc.src.stdio.vsscanf
+    libc.src.stdio.fopencookie
 
     # stdlib.h entrypoints
     libc.src.stdlib._Exit
     libc.src.stdlib.abort
     libc.src.stdlib.abs
-    libc.src.stdlib.aligned_alloc
+    libc.src.stdlib.at_quick_exit
     libc.src.stdlib.atexit
+    libc.src.stdlib.atof
     libc.src.stdlib.atoi
     libc.src.stdlib.atol
     libc.src.stdlib.atoll
@@ -87,30 +168,65 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.stdlib.llabs
     libc.src.stdlib.lldiv
     libc.src.stdlib.malloc
+    libc.src.stdlib.mblen
+    libc.src.stdlib.mbstowcs
+    libc.src.stdlib.mbtowc
     libc.src.stdlib.qsort
+    libc.src.stdlib.qsort_r
+    libc.src.stdlib.quick_exit
     libc.src.stdlib.rand
     libc.src.stdlib.realloc
     libc.src.stdlib.setenv
     libc.src.stdlib.srand
+    libc.src.stdlib.strfromd
+    libc.src.stdlib.strfromf
+    libc.src.stdlib.strfroml
+    libc.src.stdlib.strtod
+    libc.src.stdlib.strtod_l
+    libc.src.stdlib.strtof
+    libc.src.stdlib.strtof_l
     libc.src.stdlib.strtol
+    libc.src.stdlib.strtol_l
+    libc.src.stdlib.strtold
+    libc.src.stdlib.strtold_l
     libc.src.stdlib.strtoll
+    libc.src.stdlib.strtoll_l
     libc.src.stdlib.strtoul
+    libc.src.stdlib.strtoul_l
     libc.src.stdlib.strtoull
+    libc.src.stdlib.strtoull_l
     libc.src.stdlib.unsetenv
+    libc.src.stdlib.wctomb
+    libc.src.stdlib.wcstombs
+    libc.src.stdlib.aligned_alloc
 
     # string.h entrypoints
+    libc.src.string.memccpy
     libc.src.string.memchr
     libc.src.string.memcmp
     libc.src.string.memcpy
+    libc.src.string.memmem
     libc.src.string.memmove
+    libc.src.string.mempcpy
+    libc.src.string.memrchr
     libc.src.string.memset
+    libc.src.string.memset_explicit
+    libc.src.string.stpcpy
+    libc.src.string.stpncpy
+    libc.src.string.strcasestr
     libc.src.string.strcat
     libc.src.string.strchr
+    libc.src.string.strchrnul
     libc.src.string.strcmp
+    libc.src.string.strcoll
+    libc.src.string.strcoll_l
     libc.src.string.strcpy
     libc.src.string.strcspn
     libc.src.string.strdup
     libc.src.string.strerror
+    libc.src.string.strerror_r
+    libc.src.string.strlcat
+    libc.src.string.strlcpy
     libc.src.string.strlen
     libc.src.string.strncat
     libc.src.string.strncmp
@@ -119,9 +235,117 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.string.strnlen
     libc.src.string.strpbrk
     libc.src.string.strrchr
+    libc.src.string.strsep
     libc.src.string.strspn
     libc.src.string.strstr
     libc.src.string.strtok
+    libc.src.string.strtok_r
+    libc.src.string.strxfrm
+    libc.src.string.strxfrm_l
+
+    # time.h entrypoints (localtime is UTC until the tz stage L6)
+    libc.src.time.asctime
+    libc.src.time.asctime_r
+    libc.src.time.clock
+    libc.src.time.clock_getres
+    libc.src.time.clock_gettime
+    libc.src.time.ctime
+    libc.src.time.ctime_r
+    libc.src.time.difftime
+    libc.src.time.gettimeofday
+    libc.src.time.gmtime
+    libc.src.time.gmtime_r
+    libc.src.time.localtime
+    libc.src.time.localtime_r
+    libc.src.time.mktime
+    libc.src.time.nanosleep
+    libc.src.time.strftime
+    libc.src.time.strftime_l
+    libc.src.time.time
+    libc.src.time.timespec_get
+
+    # wchar.h entrypoints (2-byte wchar_t, UTF-16)
+    libc.src.wchar.btowc
+    libc.src.wchar.fgetwc
+    libc.src.wchar.fgetws
+    libc.src.wchar.fputwc
+    libc.src.wchar.fputws
+    libc.src.wchar.fwide
+    libc.src.wchar.getwc
+    libc.src.wchar.getwchar
+    libc.src.wchar.mbrlen
+    libc.src.wchar.mbrtowc
+    libc.src.wchar.mbsinit
+    libc.src.wchar.mbsnrtowcs
+    libc.src.wchar.mbsrtowcs
+    libc.src.wchar.putwc
+    libc.src.wchar.putwchar
+    libc.src.wchar.ungetwc
+    libc.src.wchar.wcpcpy
+    libc.src.wchar.wcpncpy
+    libc.src.wchar.wcrtomb
+    libc.src.wchar.wcscat
+    libc.src.wchar.wcschr
+    libc.src.wchar.wcscmp
+    libc.src.wchar.wcscoll
+    libc.src.wchar.wcscpy
+    libc.src.wchar.wcscspn
+    libc.src.wchar.wcsdup
+    libc.src.wchar.wcslcat
+    libc.src.wchar.wcslcpy
+    libc.src.wchar.wcslen
+    libc.src.wchar.wcsncat
+    libc.src.wchar.wcsncmp
+    libc.src.wchar.wcsncpy
+    libc.src.wchar.wcsnlen
+    libc.src.wchar.wcsnrtombs
+    libc.src.wchar.wcspbrk
+    libc.src.wchar.wcsrchr
+    libc.src.wchar.wcsrtombs
+    libc.src.wchar.wcsspn
+    libc.src.wchar.wcsstr
+    libc.src.wchar.wcstod
+    libc.src.wchar.wcstof
+    libc.src.wchar.wcstok
+    libc.src.wchar.wcstol
+    libc.src.wchar.wcstold
+    libc.src.wchar.wcstoll
+    libc.src.wchar.wcstoul
+    libc.src.wchar.wcstoull
+    libc.src.wchar.wcsxfrm
+    libc.src.wchar.wctob
+    libc.src.wchar.wmemchr
+    libc.src.wchar.wmemcmp
+    libc.src.wchar.wmemcpy
+    libc.src.wchar.wmemmove
+    libc.src.wchar.wmempcpy
+    libc.src.wchar.wmemset
+    # wide printf family: WinCE implementations (generic swprintf
+    # is an ENOSYS stub and wprintf does not exist upstream yet)
+    libc.src.wchar.wince.swprintf
+    libc.src.wchar.wince.vswprintf
+    libc.src.wchar.wince.wprintf
+    libc.src.wchar.wince.fwprintf
+    libc.src.wchar.wince.vwprintf
+    libc.src.wchar.wince.vfwprintf
+
+    # wctype.h entrypoints
+    libc.src.wctype.iswalnum
+    libc.src.wctype.iswalpha
+    libc.src.wctype.iswblank
+    libc.src.wctype.iswcntrl
+    libc.src.wctype.iswctype
+    libc.src.wctype.iswdigit
+    libc.src.wctype.iswgraph
+    libc.src.wctype.iswlower
+    libc.src.wctype.iswprint
+    libc.src.wctype.iswpunct
+    libc.src.wctype.iswspace
+    libc.src.wctype.iswupper
+    libc.src.wctype.iswxdigit
+    libc.src.wctype.towlower
+    libc.src.wctype.towupper
+    libc.src.wctype.wctype
 
     # unistd.h entrypoints (environ only: crt0 passes it to main)
     libc.src.unistd.environ
@@ -130,9 +354,149 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.startup.wince.init
 )
 
-# No libm entrypoints yet (stage L2); TARGET_LIBM_ENTRYPOINTS must
-# exist for the archive machinery even when empty.
-set(TARGET_LIBM_ENTRYPOINTS)
+# libm entrypoints (stage L2): the libc-min math surface that
+# exists in src/math/generic, double/float plus the long double
+# variants that exist (long double == double on this target).
+# Missing upstream: erf/erfc/lgamma/tgamma (double), most *l.
+set(TARGET_LIBM_ENTRYPOINTS
+    libc.src.math.acos
+    libc.src.math.acosf
+    libc.src.math.asin
+    libc.src.math.asinf
+    libc.src.math.atan
+    libc.src.math.atanf
+    libc.src.math.atan2
+    libc.src.math.atan2f
+    libc.src.math.ceil
+    libc.src.math.ceilf
+    libc.src.math.cos
+    libc.src.math.cosf
+    libc.src.math.cosh
+    libc.src.math.coshf
+    libc.src.math.exp
+    libc.src.math.expf
+    libc.src.math.fabs
+    libc.src.math.fabsf
+    libc.src.math.floor
+    libc.src.math.floorf
+    libc.src.math.fmod
+    libc.src.math.fmodf
+    libc.src.math.frexp
+    libc.src.math.frexpf
+    libc.src.math.ldexp
+    libc.src.math.ldexpf
+    libc.src.math.log
+    libc.src.math.logf
+    libc.src.math.log10
+    libc.src.math.log10f
+    libc.src.math.modf
+    libc.src.math.modff
+    libc.src.math.pow
+    libc.src.math.powf
+    libc.src.math.sin
+    libc.src.math.sinf
+    libc.src.math.sinh
+    libc.src.math.sinhf
+    libc.src.math.sqrt
+    libc.src.math.sqrtf
+    libc.src.math.tan
+    libc.src.math.tanf
+    libc.src.math.tanh
+    libc.src.math.tanhf
+    libc.src.math.acosh
+    libc.src.math.acoshf
+    libc.src.math.asinh
+    libc.src.math.asinhf
+    libc.src.math.atanh
+    libc.src.math.atanhf
+    libc.src.math.cbrt
+    libc.src.math.cbrtf
+    libc.src.math.copysign
+    libc.src.math.copysignf
+    libc.src.math.exp2
+    libc.src.math.exp2f
+    libc.src.math.expm1
+    libc.src.math.expm1f
+    libc.src.math.fdim
+    libc.src.math.fdimf
+    libc.src.math.fma
+    libc.src.math.fmaf
+    libc.src.math.fmax
+    libc.src.math.fmaxf
+    libc.src.math.fmin
+    libc.src.math.fminf
+    libc.src.math.hypot
+    libc.src.math.hypotf
+    libc.src.math.ilogb
+    libc.src.math.ilogbf
+    libc.src.math.log1p
+    libc.src.math.log1pf
+    libc.src.math.log2
+    libc.src.math.log2f
+    libc.src.math.logb
+    libc.src.math.logbf
+    libc.src.math.lrint
+    libc.src.math.lrintf
+    libc.src.math.lround
+    libc.src.math.lroundf
+    libc.src.math.nan
+    libc.src.math.nanf
+    libc.src.math.nearbyint
+    libc.src.math.nearbyintf
+    libc.src.math.nextafter
+    libc.src.math.nextafterf
+    libc.src.math.nexttoward
+    libc.src.math.nexttowardf
+    libc.src.math.remainder
+    libc.src.math.remainderf
+    libc.src.math.remquo
+    libc.src.math.remquof
+    libc.src.math.rint
+    libc.src.math.rintf
+    libc.src.math.round
+    libc.src.math.roundf
+    libc.src.math.scalbln
+    libc.src.math.scalblnf
+    libc.src.math.scalbn
+    libc.src.math.scalbnf
+    libc.src.math.trunc
+    libc.src.math.truncf
+    libc.src.math.llrint
+    libc.src.math.llrintf
+    libc.src.math.llround
+    libc.src.math.llroundf
+    libc.src.math.erff
+    libc.src.math.atan2l
+    libc.src.math.ceill
+    libc.src.math.fabsl
+    libc.src.math.floorl
+    libc.src.math.fmodl
+    libc.src.math.frexpl
+    libc.src.math.ldexpl
+    libc.src.math.modfl
+    libc.src.math.sqrtl
+    libc.src.math.copysignl
+    libc.src.math.fdiml
+    libc.src.math.fmaxl
+    libc.src.math.fminl
+    libc.src.math.ilogbl
+    libc.src.math.logbl
+    libc.src.math.lrintl
+    libc.src.math.lroundl
+    libc.src.math.nanl
+    libc.src.math.nearbyintl
+    libc.src.math.nextafterl
+    libc.src.math.nexttowardl
+    libc.src.math.remainderl
+    libc.src.math.remquol
+    libc.src.math.rintl
+    libc.src.math.roundl
+    libc.src.math.scalblnl
+    libc.src.math.scalbnl
+    libc.src.math.truncl
+    libc.src.math.llrintl
+    libc.src.math.llroundl
+)
 
 set(TARGET_LLVMLIBC_ENTRYPOINTS
   ${TARGET_LIBC_ENTRYPOINTS}

@@ -569,25 +569,17 @@ FileIOResult File::write_unlocked(const wchar_t *ws, size_t len) {
 
   size_t written = 0;
   for (size_t i = 0; i < len; ++i) {
-    internal::CharacterConverter cr(&mbstate);
-    int push_err = cr.push(static_cast<char32_t>(ws[i]));
-    if (push_err != 0) {
-      err = true;
-      return {written, push_err};
-    }
-    // buffer the whole wchar to save on calls to write.
+    // Convert through wcrtomb so a 2-byte wchar_t (WinCE, UTF-16)
+    // surrogate pair is combined into one UTF-8 sequence: the high
+    // half emits nothing and stays pending in mbstate, the low half
+    // emits the 4-byte form.  A lone low half is EILSEQ.
     char buffer[4];
-    size_t char_size = 0;
-    while (!cr.isEmpty()) {
-      auto pop_res = cr.pop<char8_t>();
-      if (!pop_res.has_value()) {
-        err = true;
-        return {written, pop_res.error()};
-      }
-      char8_t byte = pop_res.value();
-      buffer[char_size] = byte;
-      ++char_size;
+    auto converted = internal::wcrtomb(buffer, ws[i], &mbstate);
+    if (!converted.has_value()) {
+      err = true;
+      return {written, converted.error()};
     }
+    size_t char_size = converted.value();
     auto write_res = write_unlocked_impl(buffer, char_size);
     if (write_res.has_error())
       return {written, write_res.error};
@@ -614,6 +606,18 @@ FileIOResult File::read_unlocked(wchar_t *ws, size_t len) {
 
   size_t read_count = 0;
   for (size_t i = 0; i < len; ++i) {
+#ifdef __WINCE__
+    // Deliver a pending low surrogate from the previous
+    // supplementary code point before reading more bytes.
+    if (mbstate.total_bytes == internal::mbstate::PENDING_LOW_SURROGATE) {
+      ws[i] = static_cast<wchar_t>(mbstate.partial);
+      mbstate.partial = 0;
+      mbstate.bytes_stored = 0;
+      mbstate.total_bytes = 0;
+      ++read_count;
+      continue;
+    }
+#endif
     internal::CharacterConverter cr(&mbstate);
     while (!cr.isFull()) {
       uint8_t byte;
@@ -632,11 +636,37 @@ FileIOResult File::read_unlocked(wchar_t *ws, size_t len) {
         return {read_count, push_err};
       }
     }
+#ifdef __WINCE__
+    uint8_t sequence_bytes = mbstate.total_bytes;
+#endif
     auto pop_res = cr.pop<char32_t>();
     if (!pop_res.has_value()) {
       err = true;
       return {read_count, pop_res.error()};
     }
+#ifdef __WINCE__
+    {
+      char32_t code_point = pop_res.value();
+      static constexpr char32_t MIN_VALUE_PER_UTF8_LEN[] = {0, 0x80, 0x800,
+                                                            0x10000};
+      if (sequence_bytes == 0 ||
+          code_point < MIN_VALUE_PER_UTF8_LEN[sequence_bytes - 1] ||
+          code_point > 0x10FFFF ||
+          (code_point >= 0xD800 && code_point <= 0xDFFF)) {
+        err = true;
+        return {read_count, EILSEQ};
+      }
+      if (code_point > 0xFFFF) {
+        char32_t rest = code_point - 0x10000;
+        ws[i] = static_cast<wchar_t>(0xD800 + (rest >> 10));
+        mbstate.partial = 0xDC00 + (rest & 0x3FF);
+        mbstate.bytes_stored = 0;
+        mbstate.total_bytes = internal::mbstate::PENDING_LOW_SURROGATE;
+        ++read_count;
+        continue;
+      }
+    }
+#endif
     ws[i] = static_cast<wchar_t>(pop_res.value());
     ++read_count;
   }
@@ -662,11 +692,19 @@ ErrorOr<wint_t> File::ungetwc_unlocked(wint_t wc) {
   }
 
   char mb_buf[4];
+  internal::mbstate saved_state = mbstate;
   auto result = internal::wcrtomb(mb_buf, static_cast<wchar_t>(wc), &mbstate);
   if (!result.has_value())
     return Error(result.error());
 
   size_t n = result.value();
+  if (n == 0) {
+    // A lone high surrogate (2-byte wchar_t) converts to nothing
+    // yet; there are no bytes to push back, so fail visibly and
+    // restore the conversion state instead of losing the unit.
+    mbstate = saved_state;
+    return WEOF;
+  }
 
   if (read_limit == 0) {
     if (n > bufsize)

@@ -88,6 +88,7 @@ add_header_library(
     .character_converter
     .mbstate
     .string_converter
+    .mbrtowc
 )
 
 add_header_library(
@@ -107,4 +108,5 @@ add_header_library(
     .string_converter
     .character_converter
     .mbstate
+    .wcrtomb
 )

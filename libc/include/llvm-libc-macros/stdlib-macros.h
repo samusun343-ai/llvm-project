@@ -18,8 +18,15 @@
 #define EXIT_FAILURE 1
 
 #ifndef MB_CUR_MAX
+#if defined(__WINCE__)
+// The internal encoding is UTF-8 even in the "C" locale (the OS
+// boundary is UTF-16), so a multibyte character is up to 4 bytes.
+// This matches the libc-min value this port replaces.
+#define MB_CUR_MAX 4
+#else
 // We only support the "C" locale right now, so this is a constant byte.
 #define MB_CUR_MAX 1
+#endif
 #endif // MB_CUR_MAX
 
 #define RAND_MAX 2147483647

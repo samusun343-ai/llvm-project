@@ -60,6 +60,7 @@ add_entrypoint_object(
   HDRS
     uselocale.h
   DEPENDS
+    libc.hdr.locale_macros
     libc.hdr.types.locale_t
     .locale
 )

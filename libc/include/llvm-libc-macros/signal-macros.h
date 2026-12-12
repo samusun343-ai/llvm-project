@@ -9,7 +9,9 @@
 #ifndef LLVM_LIBC_MACROS_SIGNAL_MACROS_H
 #define LLVM_LIBC_MACROS_SIGNAL_MACROS_H
 
-#if defined(__linux__)
+#if defined(__WINCE__)
+#include "wince/signal-macros.h"
+#elif defined(__linux__)
 #include "linux/signal-macros.h"
 #elif defined(__NVPTX__) || defined(__AMDGPU__) || defined(__SPIRV__)
 #include "gpu/signal-macros.h"

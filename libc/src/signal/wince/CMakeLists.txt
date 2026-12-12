@@ -1,0 +1,77 @@
+add_object_library(
+  signal_state
+  SRCS
+    signal_state.cpp
+  HDRS
+    signal_state.h
+  DEPENDS
+    libc.hdr.signal_macros
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  signal
+  SRCS
+    signal.cpp
+  HDRS
+    ../signal.h
+  DEPENDS
+    .signal_state
+    libc.hdr.errno_macros
+    libc.hdr.signal_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  raise
+  SRCS
+    raise.cpp
+  HDRS
+    ../raise.h
+  DEPENDS
+    .signal_state
+    libc.hdr.errno_macros
+    libc.hdr.signal_macros
+    libc.src.__support.OSUtil.wince.api
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.stdlib.abort_utils
+)
+
+add_entrypoint_object(
+  sigaction
+  SRCS
+    sigaction.cpp
+  HDRS
+    ../sigaction.h
+  DEPENDS
+    .signal_state
+    libc.hdr.errno_macros
+    libc.hdr.signal_macros
+    libc.hdr.types.sigset_t
+    libc.hdr.types.struct_sigaction
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+foreach(sigset_entrypoint sigemptyset sigfillset sigaddset sigdelset
+                          sigismember)
+  add_entrypoint_object(
+    ${sigset_entrypoint}
+    SRCS
+      ${sigset_entrypoint}.cpp
+    HDRS
+      ../${sigset_entrypoint}.h
+    DEPENDS
+      .signal_state
+      libc.hdr.errno_macros
+      libc.hdr.types.sigset_t
+      libc.src.__support.common
+      libc.src.__support.libc_errno
+      libc.src.__support.macros.config
+  )
+endforeach()

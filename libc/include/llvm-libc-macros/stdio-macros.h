@@ -39,6 +39,11 @@ extern FILE *stderr;
 
 #define BUFSIZ 1024
 
+#define FILENAME_MAX 1024
+#define FOPEN_MAX 256
+#define L_tmpnam 64
+#define TMP_MAX 10000
+
 #define _IONBF 2
 #define _IOLBF 1
 #define _IOFBF 0

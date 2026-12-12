@@ -1,0 +1,41 @@
+add_header_library(
+  wide_printf
+  HDRS
+    wide_printf.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.hdr.func.free
+    libc.hdr.func.malloc
+    libc.hdr.types.FILE
+    libc.hdr.types.size_t
+    libc.hdr.types.wchar_t
+    libc.src.__support.File.file
+    libc.src.__support.arg_list
+    libc.src.__support.error_or
+    libc.src.__support.macros.config
+    libc.src.__support.wchar.mbstate
+    libc.src.__support.wchar.mbsnrtowcs
+    libc.src.__support.wchar.wcsnrtombs
+    libc.src.stdio.printf_core.error_mapper
+    libc.src.stdio.printf_core.vasprintf_internal
+)
+
+foreach(wide_printf_entrypoint swprintf vswprintf wprintf fwprintf vwprintf
+                               vfwprintf)
+  add_entrypoint_object(
+    ${wide_printf_entrypoint}
+    SRCS
+      ${wide_printf_entrypoint}.cpp
+    HDRS
+      ../${wide_printf_entrypoint}.h
+    DEPENDS
+      .wide_printf
+      libc.hdr.types.FILE
+      libc.hdr.types.size_t
+      libc.hdr.types.wchar_t
+      libc.src.__support.common
+      libc.src.__support.libc_errno
+      libc.src.__support.macros.config
+      libc.src.stdio.stdout
+  )
+endforeach()

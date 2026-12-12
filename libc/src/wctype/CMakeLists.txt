@@ -1,3 +1,14 @@
+# In UTF8 mode the classification/conversion tables live in object
+# libraries reached only through the wctype_utils header library;
+# archive assembly does not follow that hop, so depend on the
+# table objects directly or they are missing from libc.a.
+set(wctype_table_deps "")
+if("${LIBC_CONF_WCTYPE_MODE}" STREQUAL "LIBC_WCTYPE_MODE_UTF8")
+  set(wctype_table_deps
+      libc.src.__support.wctype.wctype_classification_utils
+      libc.src.__support.wctype.wctype_conversion_utils)
+endif()
+
 add_entrypoint_object(
   iswalpha
   SRCS
@@ -6,6 +17,7 @@ add_entrypoint_object(
     iswalpha.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
 )
 
 add_entrypoint_object(
@@ -16,6 +28,7 @@ add_entrypoint_object(
     iswcntrl.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -27,6 +40,7 @@ add_entrypoint_object(
     iswdigit.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -38,6 +52,7 @@ add_entrypoint_object(
     iswalnum.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -50,6 +65,7 @@ add_entrypoint_object(
   DEPENDS
     libc.src.__support.common
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -61,6 +77,7 @@ add_entrypoint_object(
     iswlower.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -72,6 +89,7 @@ add_entrypoint_object(
     iswspace.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -83,6 +101,7 @@ add_entrypoint_object(
     iswblank.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -94,6 +113,7 @@ add_entrypoint_object(
     iswxdigit.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -106,6 +126,7 @@ add_entrypoint_object(
   DEPENDS
     libc.hdr.types.wint_t
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
 )
 
 add_entrypoint_object(
@@ -117,6 +138,7 @@ add_entrypoint_object(
   DEPENDS
     libc.src.__support.common
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -128,6 +150,7 @@ add_entrypoint_object(
     iswprint.h
   DEPENDS
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
     libc.hdr.types.wint_t
 )
 
@@ -164,6 +187,7 @@ add_entrypoint_object(
     libc.hdr.types.wint_t
     libc.src.__support.common
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
 )
 
 add_entrypoint_object(
@@ -176,4 +200,5 @@ add_entrypoint_object(
     libc.hdr.types.wint_t
     libc.src.__support.common
     libc.src.__support.wctype_utils
+    ${wctype_table_deps}
 )

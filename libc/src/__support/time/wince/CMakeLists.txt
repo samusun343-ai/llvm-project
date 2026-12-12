@@ -1,0 +1,28 @@
+add_object_library(
+  clock_impl
+  HDRS
+    clock_impl.h
+  SRCS
+    clock_impl.cpp
+  DEPENDS
+    libc.src.__support.OSUtil.wince.api
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_object_library(
+  clock_gettime
+  HDRS
+    ../clock_gettime.h
+  SRCS
+    clock_gettime.cpp
+  DEPENDS
+    .clock_impl
+    libc.hdr.errno_macros
+    libc.hdr.time_macros
+    libc.hdr.types.clockid_t
+    libc.hdr.types.struct_timespec
+    libc.src.__support.common
+    libc.src.__support.error_or
+    libc.src.__support.macros.config
+)

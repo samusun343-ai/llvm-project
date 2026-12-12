@@ -12,8 +12,10 @@
 #ifndef LIBC_COPT_PRINTF_DISABLE_WIDE
 #include "hdr/types/char32_t.h"
 #include "hdr/types/char8_t.h"
+#include "hdr/types/wchar_t.h"
 #include "src/__support/wchar/mbstate.h"
 #include "src/__support/wchar/string_converter.h"
+#include "src/__support/wchar/wcrtomb.h"
 #endif // LIBC_COPT_PRINTF_DISABLE_WIDE
 
 #include "src/__support/macros/config.h"
@@ -69,6 +71,63 @@ LIBC_INLINE int char_writer(Writer<write_mode> *writer,
 template <WriteMode write_mode>
 LIBC_INLINE int wchar_writer(Writer<write_mode> *writer,
                              const FormatSection &to_conv) {
+#ifdef __WINCE__
+  // wchar_t is 2 bytes (UTF-16), not char32_t: convert unit by
+  // unit through internal::wcrtomb, which holds a high surrogate
+  // in the state until its low half arrives.  Precision is a byte
+  // limit; a conversion that would exceed it stops the string
+  // (a UTF-8 sequence is never split).
+  const wchar_t *wstr_ptr =
+      reinterpret_cast<const wchar_t *>(to_conv.conv_val_ptr);
+  size_t precision =
+      to_conv.precision < 0 ? SIZE_MAX : static_cast<size_t>(to_conv.precision);
+#ifndef LIBC_COPT_PRINTF_NO_NULLPTR_CHECKS
+  static constexpr wchar_t null_str[] = {'(', 'n', 'u', 'l', 'l', ')', 0};
+  if (wstr_ptr == nullptr)
+    wstr_ptr = null_str;
+#endif
+  // First pass: byte length within precision.
+  size_t string_len = 0;
+  {
+    internal::mbstate state;
+    for (const wchar_t *p = wstr_ptr; *p != 0; ++p) {
+      char tmp[4];
+      auto used = internal::wcrtomb(tmp, *p, &state);
+      if (!used.has_value())
+        return MB_CONVERSION_ERROR;
+      if (used.value() > precision - string_len)
+        break;
+      string_len += used.value();
+    }
+  }
+  size_t padding_spaces = to_conv.min_width > static_cast<int>(string_len)
+                              ? to_conv.min_width - string_len
+                              : 0;
+  if (padding_spaces > 0 &&
+      (to_conv.flags & FormatFlags::LEFT_JUSTIFIED) == 0) {
+    RET_IF_RESULT_NEGATIVE(writer->write(' ', padding_spaces));
+  }
+  {
+    internal::mbstate state;
+    size_t written = 0;
+    for (const wchar_t *p = wstr_ptr; *p != 0; ++p) {
+      char tmp[4];
+      auto used = internal::wcrtomb(tmp, *p, &state);
+      if (!used.has_value())
+        return MB_CONVERSION_ERROR;
+      if (used.value() > precision - written)
+        break;
+      for (size_t i = 0; i < used.value(); ++i)
+        RET_IF_RESULT_NEGATIVE(writer->write(tmp[i]));
+      written += used.value();
+    }
+  }
+  if (padding_spaces > 0 &&
+      (to_conv.flags & FormatFlags::LEFT_JUSTIFIED) != 0) {
+    RET_IF_RESULT_NEGATIVE(writer->write(' ', padding_spaces));
+  }
+  return WRITE_OK;
+#else
   size_t string_len = 0;
   const char32_t *wstr_ptr =
       reinterpret_cast<const char32_t *>(to_conv.conv_val_ptr);
@@ -118,6 +177,7 @@ LIBC_INLINE int wchar_writer(Writer<write_mode> *writer,
   }
 
   return WRITE_OK;
+#endif
 }
 #endif // LIBC_COPT_PRINTF_DISABLE_WIDE
 

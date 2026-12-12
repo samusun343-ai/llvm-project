@@ -28,6 +28,9 @@ int wince_file_close(File *);
 class WinceFile : public File {
   int fd;
   bool close_fd;
+  // Path to remove when the file is closed (tmpfile); owned,
+  // allocated with new char[].  Nullptr for ordinary files.
+  char *delete_on_close_path = nullptr;
 
 public:
   constexpr WinceFile(int file_descriptor, uint8_t *buffer,
@@ -40,7 +43,20 @@ public:
 
   int get_fd() const { return fd; }
   bool should_close_fd() const { return close_fd; }
+  void set_fd(int new_fd, bool close_on_close) {
+    fd = new_fd;
+    close_fd = close_on_close;
+  }
+  char *get_delete_on_close_path() const { return delete_on_close_path; }
+  void set_delete_on_close_path(char *path) { delete_on_close_path = path; }
 };
+
+// Reopen an existing File on a new path/mode (freopen).  On
+// failure the stream is left with no backing fd.
+ErrorOr<File *> reopen_file(File *f, const char *path, const char *mode);
+// Mark a File so its path is removed when it is closed (tmpfile,
+// where the name cannot be unlinked while the file is open).
+int set_delete_on_close(File *f, const char *path);
 
 // Create a File object and associate it with an existing fd
 // (fdopen).  The fd is adopted: closing the File closes the fd.

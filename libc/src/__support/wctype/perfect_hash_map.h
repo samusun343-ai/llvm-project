@@ -21,7 +21,6 @@
 #include "src/__support/macros/config.h"
 #include "src/__support/math/ceil.h"
 #include "src/__support/math/log.h"
-#include "src/__support/uint128.h"
 
 #ifdef DEBUGDEBUG
 #include "src/__support/OSUtil/io.h"
@@ -33,6 +32,27 @@ namespace wctype_internal {
 namespace ptrhash {
 
 LIBC_INLINE_VAR constexpr size_t SHARDS = 1;
+
+// High and low halves of a 64x64 multiplication, computed with
+// 32-bit limbs so the result is a constant expression even where
+// __uint128_t does not exist (32-bit targets).
+LIBC_INLINE constexpr uint64_t mul_hi64(uint64_t a, uint64_t b) {
+  uint64_t a_lo = static_cast<uint32_t>(a);
+  uint64_t a_hi = a >> 32;
+  uint64_t b_lo = static_cast<uint32_t>(b);
+  uint64_t b_hi = b >> 32;
+  uint64_t lo_lo = a_lo * b_lo;
+  uint64_t lo_hi = a_lo * b_hi;
+  uint64_t hi_lo = a_hi * b_lo;
+  uint64_t hi_hi = a_hi * b_hi;
+  uint64_t cross = (lo_lo >> 32) + static_cast<uint32_t>(lo_hi) +
+                   static_cast<uint32_t>(hi_lo);
+  return hi_hi + (lo_hi >> 32) + (hi_lo >> 32) + (cross >> 32);
+}
+
+LIBC_INLINE constexpr uint64_t mul_lo64(uint64_t a, uint64_t b) {
+  return a * b;
+}
 
 class FastRand {
 public:
@@ -52,9 +72,7 @@ public:
 
     const uint64_t s = wrapping_add(seed, WY_CONST_0);
     seed = s;
-    const UInt128 t =
-        static_cast<UInt128>(s) * static_cast<UInt128>(s ^ WY_CONST_1);
-    return static_cast<uint64_t>(t) ^ static_cast<uint64_t>(t >> 64);
+    return mul_lo64(s, s ^ WY_CONST_1) ^ mul_hi64(s, s ^ WY_CONST_1);
   }
 
 private:
@@ -223,7 +241,7 @@ public:
       for (size_t i = 0; i < slots_; i++)
         t[i] = 0;
 
-    PilotsTypeV pilots{};
+    PilotsTypeV pilots_out{};
 
     size_t tries = 0;
     constexpr size_t MAX_TRIES = 10;
@@ -242,20 +260,20 @@ public:
         return {};
 
       this->seed = STDRNG[tries - 1];
-      pilots = PilotsTypeV{0};
+      pilots_out = PilotsTypeV{0};
 
       for (auto &t : taken)
-        for (size_t e = 0; e < pilots.size(); e++)
+        for (size_t e = 0; e < pilots_out.size(); e++)
           t[e] = false;
 
       auto shard_hashes = this->shards(keys);
 
-      contd = !this->try_build_shards(shard_hashes, pilots, taken)
+      contd = !this->try_build_shards(shard_hashes, pilots_out, taken)
                   ? true
                   : !this->remap_free_slots(taken);
     }
 
-    this->pilots = pilots;
+    this->pilots = pilots_out;
     return {{this->seed, this->pilots, this->remap}};
   }
 
@@ -410,13 +428,13 @@ public:
 
   LIBC_INLINE constexpr bool
   try_build_shards(const cpp::array<cpp::array<uint64_t, n_>, 1> &shard_hashes,
-                   PilotsTypeV &pilots,
+                   PilotsTypeV &pilots_out,
                    cpp::array<cpp::array<bool, slots_>, parts_> &taken) const {
     const size_t pilots_chunk_size =
         cpp::max(buckets_ * parts_per_shard_, static_cast<size_t>(1));
     const size_t taken_chunk_size = parts_per_shard_;
     const size_t num_pilots_chunks =
-        (pilots.size() + pilots_chunk_size - 1) / pilots_chunk_size;
+        (pilots_out.size() + pilots_chunk_size - 1) / pilots_chunk_size;
     const size_t num_taken_chunks =
         (taken.size() + taken_chunk_size - 1) / taken_chunk_size;
 
@@ -428,7 +446,7 @@ public:
 
       size_t pilots_begin = shard * pilots_chunk_size;
       size_t pilots_end =
-          cpp::min(pilots_begin + pilots_chunk_size, pilots.size());
+          cpp::min(pilots_begin + pilots_chunk_size, pilots_out.size());
 
       size_t taken_begin = shard * taken_chunk_size;
       size_t taken_end = cpp::min(taken_begin + taken_chunk_size, taken.size());
@@ -442,7 +460,7 @@ public:
 
       auto &[new_hashes, part_starts] = sorted_parts.value();
 
-      if (!this->build_shard(shard, new_hashes, part_starts, pilots,
+      if (!this->build_shard(shard, new_hashes, part_starts, pilots_out,
                              pilots_begin, pilots_end, taken_begin, taken_end,
                              taken))
         return false;
@@ -454,7 +472,7 @@ public:
   LIBC_INLINE constexpr bool
   build_shard(size_t shard, cpp::array<uint64_t, n_> &hashes,
               cpp::array<uint32_t, parts_per_shard_ + 1> &part_starts,
-              PilotsTypeV &pilots, size_t pilots_begin, size_t pilots_end,
+              PilotsTypeV &pilots_out, size_t pilots_begin, size_t pilots_end,
               size_t taken_begin, size_t taken_end,
               cpp::array<cpp::array<bool, slots_>, parts_> &taken) const {
 
@@ -475,7 +493,7 @@ public:
                                                 part_starts[part_in_shard + 1] -
                                                     part_starts[part_in_shard]),
             cpp::span<uint8_t>(
-                const_cast<uint8_t *>(pilots.data() + target_pilots_begin),
+                const_cast<uint8_t *>(pilots_out.data() + target_pilots_begin),
                 target_pilots_end - target_pilots_begin),
             taken[taken_idx]);
         if (!total_evictions) {
@@ -489,7 +507,7 @@ public:
   }
 
   LIBC_INLINE constexpr cpp::optional<size_t>
-  build_part(size_t part, cpp::span<uint64_t> hashes, cpp::span<uint8_t> pilots,
+  build_part(size_t part, cpp::span<uint64_t> hashes, cpp::span<uint8_t> pilots_out,
              cpp::array<bool, slots_> &taken) const {
     cpp::tuple<cpp::array<uint32_t, buckets_ + 1>,
                cpp::array<uint32_t, buckets_>>
@@ -543,7 +561,7 @@ public:
       const auto new_bucket =
           hashes.subspan(starts[new_b], starts[new_b + 1] - starts[new_b]);
       if (new_bucket.empty()) {
-        pilots[new_b] = 0;
+        pilots_out[new_b] = 0;
         continue;
       }
       const size_t new_b_len = new_bucket.size();
@@ -570,11 +588,11 @@ public:
             hashes.subspan(starts[b], starts[b + 1] - starts[b]);
         if (auto fpilot = this->find_pilot(KMAX, bucket, taken)) {
           auto &[p, hp] = fpilot.value();
-          pilots[b] = static_cast<uint8_t>(p);
+          pilots_out[b] = static_cast<uint8_t>(p);
           for (auto &item :
                hashes.subspan(starts[b], starts[b + 1] - starts[b])) {
-            auto p = this->slot_in_part_hp(item, hp);
-            slots[p] = b;
+            auto slot = this->slot_in_part_hp(item, hp);
+            slots[slot] = b;
           }
           continue;
         }
@@ -589,8 +607,8 @@ public:
           size_t collision_score = 0;
           for (auto &item :
                hashes.subspan(starts[b], starts[b + 1] - starts[b])) {
-            auto p = this->slot_in_part_hp(item, hp);
-            const auto s = slots[p];
+            auto slot = this->slot_in_part_hp(item, hp);
+            const auto s = slots[slot];
             size_t new_score = 0;
             if (s == BUCKET_IDX_NONE) {
               continue;
@@ -627,7 +645,7 @@ public:
         }
 
         const auto &p = cpp::get<1>(best);
-        pilots[b] = static_cast<uint8_t>(p);
+        pilots_out[b] = static_cast<uint8_t>(p);
         const auto hp = this->hash_pilot(p);
         for (auto &item :
              hashes.subspan(starts[b], starts[b + 1] - starts[b])) {
@@ -638,10 +656,11 @@ public:
             heap.push({bucket_len(b2), b2});
             evictions++;
 
-            auto hp = this->hash_pilot(static_cast<uint64_t>(pilots[b2]));
-            for (auto &item :
+            auto hp2 =
+                this->hash_pilot(static_cast<uint64_t>(pilots_out[b2]));
+            for (auto &item2 :
                  hashes.subspan(starts[b2], starts[b2 + 1] - starts[b2])) {
-              auto p2 = this->slot_in_part_hp(item, hp);
+              auto p2 = this->slot_in_part_hp(item2, hp2);
               slots[p2] = BUCKET_IDX_NONE;
               taken[p2] = false;
             }
@@ -700,8 +719,8 @@ public:
       size_t hx = bucket[i];
       const auto slot = this->slot_in_part_hp(hx, hp);
       if (taken[slot]) {
-        for (auto hx : bucket.subspan(0, i)) {
-          taken[this->slot_in_part_hp(hx, hp)] = false;
+        for (auto prev_hx : bucket.subspan(0, i)) {
+          taken[this->slot_in_part_hp(prev_hx, hp)] = false;
         }
         return false;
       }
@@ -732,8 +751,7 @@ public:
         cpp::max(PtrhashConfig<n_>::SLOTS_PER_PART, static_cast<size_t>(1));
     uint64_t m = cpp::numeric_limits<uint64_t>::max() / d + 1;
     auto lowbits = m * (hx ^ hp);
-    return static_cast<size_t>(
-        (static_cast<UInt128>(lowbits) * static_cast<UInt128>(d)) >> 64);
+    return static_cast<size_t>(mul_hi64(lowbits, d));
   }
 
   LIBC_INLINE constexpr cpp::tuple<cpp::array<uint32_t, buckets_ + 1>,
@@ -785,16 +803,12 @@ public:
   }
 
   LIBC_INLINE constexpr size_t part(uint64_t hx) const {
-    return static_cast<size_t>((static_cast<UInt128>(PtrhashConfig<n_>::PARTS) *
-                                static_cast<UInt128>(hx)) >>
-                               64);
+    return static_cast<size_t>(mul_hi64(PtrhashConfig<n_>::PARTS, hx));
   }
 
   LIBC_INLINE constexpr size_t bucket(uint64_t hx) const {
     return static_cast<size_t>(
-        (static_cast<UInt128>(PtrhashConfig<n_>::BUCKETS_TOTAL) *
-         static_cast<UInt128>(hx)) >>
-        64);
+        mul_hi64(PtrhashConfig<n_>::BUCKETS_TOTAL, hx));
   }
 
 private:

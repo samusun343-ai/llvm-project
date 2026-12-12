@@ -22,11 +22,24 @@ LLVM_LIBC_FUNCTION(size_t, wcrtomb,
                    (char *__restrict s, wchar_t wc, mbstate_t *__restrict ps)) {
   static internal::mbstate internal_mbstate;
 
-  // when s is nullptr, this is equivalent to wcrtomb(buf, L'\0', ps)
-  char buf[sizeof(wchar_t) / sizeof(char)];
   if (s == nullptr) {
+#ifdef __WINCE__
+    // Reset any pending high surrogate instead of converting NUL
+    // after it (which would be EILSEQ); no shift sequences exist,
+    // so the reset sequence length is 1.  Matches libc-min.
+    internal::mbstate *state =
+        ps == nullptr ? &internal_mbstate
+                      : reinterpret_cast<internal::mbstate *>(ps);
+    state->partial = 0;
+    state->bytes_stored = 0;
+    state->total_bytes = 0;
+    return 1;
+#else
+    // when s is nullptr, this is equivalent to wcrtomb(buf, L'\0', ps)
+    static thread_local char buf[sizeof(wchar_t) / sizeof(char)];
     s = buf;
     wc = L'\0';
+#endif
   }
 
   auto result = internal::wcrtomb(

@@ -20,6 +20,70 @@ macros:
     macro_header: signal-macros.h
   - macro_name: SIG_IGN
     macro_header: signal-macros.h
+  - macro_name: SIGHUP
+    macro_header: signal-macros.h
+  - macro_name: SIGQUIT
+    macro_header: signal-macros.h
+  - macro_name: SIGKILL
+    macro_header: signal-macros.h
+  - macro_name: SIGUSR1
+    macro_header: signal-macros.h
+  - macro_name: SIGUSR2
+    macro_header: signal-macros.h
+  - macro_name: SIGPIPE
+    macro_header: signal-macros.h
+  - macro_name: SIGALRM
+    macro_header: signal-macros.h
+  - macro_name: SIGCHLD
+    macro_header: signal-macros.h
+  - macro_name: SIGCONT
+    macro_header: signal-macros.h
+  - macro_name: SIGSTOP
+    macro_header: signal-macros.h
+  - macro_name: SIGTSTP
+    macro_header: signal-macros.h
+  - macro_name: SIGTTIN
+    macro_header: signal-macros.h
+  - macro_name: SIGTTOU
+    macro_header: signal-macros.h
+  - macro_name: SIGURG
+    macro_header: signal-macros.h
+  - macro_name: SIGXCPU
+    macro_header: signal-macros.h
+  - macro_name: SIGXFSZ
+    macro_header: signal-macros.h
+  - macro_name: SIGVTALRM
+    macro_header: signal-macros.h
+  - macro_name: SIGPROF
+    macro_header: signal-macros.h
+  - macro_name: SIGWINCH
+    macro_header: signal-macros.h
+  - macro_name: SIGIO
+    macro_header: signal-macros.h
+  - macro_name: SIGSYS
+    macro_header: signal-macros.h
+  - macro_name: NSIG
+    macro_header: signal-macros.h
+  - macro_name: SA_NOCLDSTOP
+    macro_header: signal-macros.h
+  - macro_name: SA_NOCLDWAIT
+    macro_header: signal-macros.h
+  - macro_name: SA_SIGINFO
+    macro_header: signal-macros.h
+  - macro_name: SA_RESTART
+    macro_header: signal-macros.h
+  - macro_name: SA_NODEFER
+    macro_header: signal-macros.h
+  - macro_name: SA_RESETHAND
+    macro_header: signal-macros.h
+  - macro_name: SA_ONSTACK
+    macro_header: signal-macros.h
+  - macro_name: SIG_BLOCK
+    macro_header: signal-macros.h
+  - macro_name: SIG_UNBLOCK
+    macro_header: signal-macros.h
+  - macro_name: SIG_SETMASK
+    macro_header: signal-macros.h
 types:
   - type_name: pid_t
   - type_name: sig_atomic_t
@@ -98,6 +162,13 @@ functions:
     arguments:
       - type: int
       - type: void (*)(int)))(int
+  - name: sigismember
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const sigset_t *
+      - type: int
   - name: sigprocmask
     standards:
       - posix

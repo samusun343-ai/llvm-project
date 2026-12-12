@@ -99,6 +99,17 @@ bool fd_is_open(int fd);
 bool fd_readable(int fd);
 bool fd_writable(int fd);
 
+// Remove a file, or an empty directory (remove() semantics).
+// Returns 0 or an errno value.  Removing a file this process holds
+// open is not emulated yet: the trash-directory unlink emulation
+// from libc-min arrives with the POSIX stage (L3), so DeleteFileW
+// sharing violations surface as errno here.
+int remove_path(const char *path);
+// Rename, replacing an existing destination file when the OS
+// refuses to move over it (POSIX rename semantics for files).
+// Returns 0 or an errno value.
+int rename_path(const char *old_path, const char *new_path);
+
 // Redirect a std fd (0..2) to a real file.  mode: 0=read,
 // 1=write/truncate, 2=write/append (same contract as libc-min's
 // __wince_stdio_set_file).  Returns 0 or an errno value; on failure

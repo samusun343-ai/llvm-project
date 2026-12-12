@@ -1,3 +1,7 @@
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
+  add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
+endif()
+
 add_header_library(
   wchar_utils
   HDRS
@@ -580,6 +584,7 @@ add_entrypoint_object(
     libc.hdr.wchar_macros
     libc.src.__support.File.file
     libc.src.__support.common
+    libc.src.__support.libc_assert
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
     libc.src.__support.macros.null_check

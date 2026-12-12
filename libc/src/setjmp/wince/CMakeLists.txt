@@ -1,0 +1,11 @@
+add_object_library(
+  sigsetjmp_epilogue
+  HDRS
+    ../sigsetjmp_epilogue.h
+  SRCS
+    sigsetjmp_epilogue.cpp
+  DEPENDS
+    libc.hdr.types.sigjmp_buf
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)

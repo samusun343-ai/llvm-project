@@ -11,6 +11,19 @@
 
 #include "../llvm-libc-types/locale_t.h"
 
+#if defined(__WINCE__)
+// Preserve the libc-min category numbering (LC_ALL == 0) across the
+// migration: prebuilt objects and libc++ pass these values across
+// the libc boundary, so renumbering would silently break mixed
+// linking.  See design/libc-migration.md stage L2.
+#define LC_ALL 0
+#define LC_COLLATE 1
+#define LC_CTYPE 2
+#define LC_MONETARY 3
+#define LC_NUMERIC 4
+#define LC_TIME 5
+#define LC_MESSAGES 6
+#else
 #define LC_CTYPE 0
 #define LC_NUMERIC 1
 #define LC_TIME 2
@@ -18,6 +31,7 @@
 #define LC_MONETARY 4
 #define LC_MESSAGES 5
 #define LC_ALL 6
+#endif
 
 #define LC_GLOBAL_LOCALE ((locale_t)(-1))
 
@@ -27,6 +41,12 @@
 #define LC_COLLATE_MASK (1 << LC_COLLATE)
 #define LC_MONETARY_MASK (1 << LC_MONETARY)
 #define LC_MESSAGES_MASK (1 << LC_MESSAGES)
+#if defined(__WINCE__)
+#define LC_ALL_MASK                                                            \
+  (LC_COLLATE_MASK | LC_CTYPE_MASK | LC_MONETARY_MASK | LC_NUMERIC_MASK |     \
+   LC_TIME_MASK | LC_MESSAGES_MASK)
+#else
 #define LC_ALL_MASK 0x7fffffff
+#endif
 
 #endif // LLVM_LIBC_MACROS_LOCALE_MACROS_H

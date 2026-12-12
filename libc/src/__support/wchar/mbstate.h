@@ -20,6 +20,17 @@ struct mbstate {
   // store a partial codepoint (in UTF-32)
   char32_t partial = 0;
 
+#if defined(__WINCE__)
+  // WinCE wchar_t is 2 bytes (UTF-16), so a supplementary code
+  // point crosses the conversion boundary as a surrogate pair and
+  // one half can be pending in the state between calls.  The
+  // pending half is stored in `partial` with total_bytes set to one
+  // of these markers (bytes_stored is 0); CharacterConverter::
+  // isValidState rejects both, so mbsinit reports non-initial.
+  static constexpr uint8_t PENDING_HIGH_SURROGATE = 0xFF;
+  static constexpr uint8_t PENDING_LOW_SURROGATE = 0xFE;
+#endif
+
   /*
   Progress towards a conversion
     Increases with each push(...) until it reaches total_bytes

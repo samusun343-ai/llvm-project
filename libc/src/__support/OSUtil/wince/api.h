@@ -65,6 +65,8 @@ inline constexpr DWORD OPEN_EXISTING = 3u;
 inline constexpr DWORD OPEN_ALWAYS = 4u;
 inline constexpr DWORD TRUNCATE_EXISTING = 5u;
 inline constexpr DWORD FILE_ATTRIBUTE_NORMAL = 0x00000080u;
+inline constexpr DWORD FILE_ATTRIBUTE_DIRECTORY = 0x00000010u;
+inline constexpr DWORD INVALID_FILE_ATTRIBUTES = 0xFFFFFFFFu;
 
 // SetFilePointer move methods.
 inline constexpr DWORD FILE_BEGIN = 0u;
@@ -172,6 +174,23 @@ DeleteFileW(const LIBC_NAMESPACE::wince::WCHAR *name); // @165
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 MoveFileW(const LIBC_NAMESPACE::wince::WCHAR *old_name,
           const LIBC_NAMESPACE::wince::WCHAR *new_name); // @163
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+RemoveDirectoryW(const LIBC_NAMESPACE::wince::WCHAR *name); // @161
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD
+GetFileAttributesW(const LIBC_NAMESPACE::wince::WCHAR *name); // @166
+
+// Time.  FILETIME is 100ns ticks since 1601-01-01 UTC, split into
+// low/high 32-bit halves.
+struct WINCE_FILETIME {
+  LIBC_NAMESPACE::wince::DWORD low;
+  LIBC_NAMESPACE::wince::DWORD high;
+};
+LIBC_WINCE_API void GetSystemTimeAsFileTime(WINCE_FILETIME *ft); // @2536
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetTickCount(void);  // @535
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+QueryPerformanceCounter(int64_t *count); // @538
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+QueryPerformanceFrequency(int64_t *freq); // @539
 
 // Synchronisation.
 LIBC_WINCE_API void InitializeCriticalSection(

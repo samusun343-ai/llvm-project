@@ -49,6 +49,12 @@ int wince_file_close(File *f) {
   int rc = 0;
   if (wf->should_close_fd())
     rc = wince::fd_close(wf->get_fd());
+  if (char *path = wf->get_delete_on_close_path()) {
+    // tmpfile: the name stayed while the file was open (no
+    // unlink-while-open emulation yet); remove it now.
+    wince::remove_path(path);
+    delete[] path;
+  }
   delete wf;
   return rc;
 }
@@ -143,6 +149,47 @@ ErrorOr<WinceFile *> create_file_from_fd(int fd, const char *mode) {
       (want_write && !wince::fd_writable(fd)))
     return Error(EINVAL);
   return make_file(fd, modeflags);
+}
+
+ErrorOr<File *> reopen_file(File *f, const char *path, const char *mode) {
+  File::ModeFlags modeflags = File::mode_flags(mode);
+  if (modeflags == 0)
+    return Error(EINVAL);
+  ModeDecode decoded;
+  decode_mode(modeflags, decoded);
+  auto *wf = reinterpret_cast<WinceFile *>(f);
+  f->flush();
+  auto fd = wince::fd_open(path, decoded.access, decoded.disposition,
+                           decoded.append);
+  if (wf->should_close_fd() && wf->get_fd() >= 0)
+    wince::fd_close(wf->get_fd());
+  if (char *old_path = wf->get_delete_on_close_path()) {
+    wince::remove_path(old_path);
+    delete[] old_path;
+    wf->set_delete_on_close_path(nullptr);
+  }
+  if (!fd.has_value()) {
+    wf->set_fd(-1, false);
+    f->reopen_reset(modeflags);
+    return Error(fd.error());
+  }
+  wf->set_fd(fd.value(), true);
+  f->reopen_reset(modeflags);
+  return f;
+}
+
+int set_delete_on_close(File *f, const char *path) {
+  size_t len = 0;
+  while (path[len] != '\0')
+    ++len;
+  AllocChecker ac;
+  char *copy = new (ac) char[len + 1];
+  if (!ac)
+    return ENOMEM;
+  for (size_t i = 0; i <= len; ++i)
+    copy[i] = path[i];
+  reinterpret_cast<WinceFile *>(f)->set_delete_on_close_path(copy);
+  return 0;
 }
 
 int get_fileno(File *f) {

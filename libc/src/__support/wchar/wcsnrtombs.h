@@ -18,6 +18,7 @@
 #include "src/__support/macros/null_check.h"
 #include "src/__support/wchar/mbstate.h"
 #include "src/__support/wchar/string_converter.h"
+#include "src/__support/wchar/wcrtomb.h"
 
 namespace LIBC_NAMESPACE_DECL {
 namespace internal {
@@ -28,6 +29,35 @@ wcsnrtombs(char *__restrict dest, const wchar_t **__restrict ptr_to_src,
   LIBC_CRASH_ON_NULLPTR(ptr_to_src);
   LIBC_CRASH_ON_NULLPTR(ps);
 
+#ifdef __WINCE__
+  if (dest == nullptr)
+    dest_len = SIZE_MAX;
+  const wchar_t *p = *ptr_to_src;
+  size_t written = 0;
+  while (num_src_widechars > 0) {
+    char tmp[4];
+    auto used = wcrtomb(tmp, *p, ps);
+    if (!used.has_value())
+      return Error(used.error());
+    if (written + used.value() > dest_len)
+      break;
+    if (dest != nullptr) {
+      for (size_t i = 0; i < used.value(); ++i)
+        dest[written + i] = tmp[i];
+    }
+    written += used.value();
+    if (*p == L'\0') {
+      if (dest != nullptr)
+        *ptr_to_src = nullptr;
+      return written - 1;
+    }
+    ++p;
+    --num_src_widechars;
+  }
+  if (dest != nullptr)
+    *ptr_to_src = p;
+  return written;
+#else
   CharacterConverter cr(ps);
   if (!cr.isValidState())
     return Error(EINVAL);
@@ -61,6 +91,7 @@ wcsnrtombs(char *__restrict dest, const wchar_t **__restrict ptr_to_src,
     return dst_idx;
 
   return Error(converted.error());
+#endif
 }
 
 } // namespace internal

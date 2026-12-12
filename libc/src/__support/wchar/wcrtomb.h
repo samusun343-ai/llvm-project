@@ -28,11 +28,31 @@ LIBC_INLINE ErrorOr<size_t> wcrtomb(char *__restrict dest_ptr, wchar_t wc,
                                     mbstate *__restrict ps) {
   LIBC_CRASH_ON_NULLPTR(dest_ptr);
   LIBC_CRASH_ON_NULLPTR(ps);
+  char32_t code_point = static_cast<char32_t>(wc);
 #ifdef __WINCE__
-  // WinCE wchar_t is 2 bytes (UTF-16).  BMP values convert through
-  // the same path; surrogate pairs split across calls are not yet
-  // handled (migration stage L2, design/libc-migration.md).
+  // WinCE wchar_t is 2 bytes (UTF-16).  A high surrogate is held in
+  // the conversion state and emits nothing; the following low
+  // surrogate completes the pair and emits the 4-byte UTF-8 form.
+  // A lone low surrogate, or a non-low value after a high
+  // surrogate, is EILSEQ.  This matches the libc-min semantics this
+  // port replaces (design/libc-migration.md stage L2).
   static_assert(sizeof(wchar_t) == 2);
+  if (ps->total_bytes == mbstate::PENDING_HIGH_SURROGATE) {
+    char32_t high = ps->partial;
+    ps->partial = 0;
+    ps->bytes_stored = 0;
+    ps->total_bytes = 0;
+    if (code_point < 0xDC00 || code_point > 0xDFFF)
+      return Error(EILSEQ);
+    code_point = 0x10000 + ((high - 0xD800) << 10) + (code_point - 0xDC00);
+  } else if (code_point >= 0xD800 && code_point <= 0xDBFF) {
+    ps->partial = code_point;
+    ps->bytes_stored = 0;
+    ps->total_bytes = mbstate::PENDING_HIGH_SURROGATE;
+    return size_t(0);
+  } else if (code_point >= 0xDC00 && code_point <= 0xDFFF) {
+    return Error(EILSEQ);
+  }
 #else
   static_assert(sizeof(wchar_t) == 4);
 #endif
@@ -42,7 +62,7 @@ LIBC_INLINE ErrorOr<size_t> wcrtomb(char *__restrict dest_ptr, wchar_t wc,
   if (!cr.isValidState())
     return Error(EINVAL);
 
-  int status = cr.push(static_cast<char32_t>(wc));
+  int status = cr.push(code_point);
   if (status != 0)
     return Error(status);
 

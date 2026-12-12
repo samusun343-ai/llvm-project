@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "src/locale/uselocale.h"
+#include "hdr/locale_macros.h"
 #include "src/locale/locale.h"
 
 #include "src/__support/common.h"
@@ -15,9 +16,11 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(locale_t, uselocale, (locale_t newloc)) {
-  if (!newloc)
-    return locale;
-  return locale = newloc;
+  locale_t previous = locale == nullptr ? LC_GLOBAL_LOCALE : locale;
+  if (newloc == nullptr)
+    return previous; // Query only.
+  locale = newloc == LC_GLOBAL_LOCALE ? nullptr : newloc;
+  return previous;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

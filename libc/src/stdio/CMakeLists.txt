@@ -257,6 +257,41 @@ add_entrypoint_object(
     .${LIBC_TARGET_OS}.fdopen
 )
 
+add_entrypoint_object(
+  fgetpos
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.fgetpos
+)
+
+add_entrypoint_object(
+  fsetpos
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.fsetpos
+)
+
+add_entrypoint_object(
+  freopen
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.freopen
+)
+
+add_entrypoint_object(
+  tmpfile
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.tmpfile
+)
+
+add_entrypoint_object(
+  tmpnam
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.tmpnam
+)
+
 # These entrypoints have multiple potential implementations.
 add_stdio_entrypoint_object(feof)
 add_stdio_entrypoint_object(feof_unlocked)
