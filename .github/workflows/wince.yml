@@ -119,8 +119,8 @@ jobs:
           ../build/bin/llvm-readobj --file-headers --coff-imports smoke.exe | tee readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
           grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" readobj.txt
-          grep -q "Symbol: (496)" readobj.txt
-          grep -q "Symbol: (1)" readobj.txt
+          grep -Eq "Symbol: +\(496\)" readobj.txt
+          grep -Eq "Symbol: +\(1\)" readobj.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
