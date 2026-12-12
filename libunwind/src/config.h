@@ -31,13 +31,17 @@
   #if defined(__aarch64__) || defined(__arm64__) || defined(__arm64e__)
     #define _LIBUNWIND_TRACE_RET_INJECT 1
   #endif
-#elif defined(_WIN32)
+#elif defined(_WIN32) && !defined(__WINCE__)
   #ifdef __SEH__
     #define _LIBUNWIND_SUPPORT_SEH_UNWIND 1
   #else
     #define _LIBUNWIND_SUPPORT_DWARF_UNWIND 1
   #endif
 #elif defined(_LIBUNWIND_IS_BAREMETAL)
+  // WinCE defines _WIN32 but uses ARM EHABI with the baremetal
+  // __exidx_start/__exidx_end table lookup, not SEH or DWARF; it must
+  // fall through to this branch (LIBUNWIND_IS_BAREMETAL=ON) instead of
+  // the desktop-Windows branch above.
   #if !defined(_LIBUNWIND_ARM_EHABI)
     #define _LIBUNWIND_SUPPORT_DWARF_UNWIND 1
     #define _LIBUNWIND_SUPPORT_DWARF_INDEX 1
@@ -70,8 +74,10 @@
 #define _LIBUNWIND_TRACE_NO_INLINE
 #endif
 
-#if defined(_LIBUNWIND_HIDE_SYMBOLS)
+#if defined(_LIBUNWIND_HIDE_SYMBOLS) || defined(__WINCE__)
   // The CMake file passes -fvisibility=hidden to control ELF/Mach-O visibility.
+  // WinCE is static-only (baremetal EHABI); dllexport in a static archive
+  // would turn into exports of every executable that links it.
   #define _LIBUNWIND_EXPORT
   #define _LIBUNWIND_HIDDEN
 #else
@@ -135,7 +141,7 @@
 #ifndef _LIBUNWIND_REMEMBER_HEAP_ALLOC
 #if defined(_LIBUNWIND_REMEMBER_STACK_ALLOC) || defined(__APPLE__) ||          \
     defined(__linux__) || defined(__ANDROID__) || defined(__MINGW32__) ||      \
-    defined(_LIBUNWIND_IS_BAREMETAL)
+    defined(_LIBUNWIND_IS_BAREMETAL) || defined(__WINCE__)
 #define _LIBUNWIND_REMEMBER_ALLOC(_size) __builtin_alloca(_size)
 #define _LIBUNWIND_REMEMBER_FREE(_ptr)                                         \
   do {                                                                         \

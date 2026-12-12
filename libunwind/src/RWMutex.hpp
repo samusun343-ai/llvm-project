@@ -13,9 +13,9 @@
 #ifndef __RWMUTEX_HPP__
 #define __RWMUTEX_HPP__
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(__WINCE__)
 #include <windows.h>
-#elif !defined(_LIBUNWIND_HAS_NO_THREADS)
+#elif !defined(_LIBUNWIND_HAS_NO_THREADS) && !defined(__WINCE__)
 #include <pthread.h>
 #if defined(__ELF__) && defined(_LIBUNWIND_LINK_PTHREAD_LIB)
 #pragma comment(lib, "pthread")
@@ -24,7 +24,10 @@
 
 namespace libunwind {
 
-#if defined(_LIBUNWIND_HAS_NO_THREADS)
+// WinCE has no SRWLOCK/windows.h in this toolchain and no pthread;
+// it is built with LIBUNWIND_ENABLE_THREADS=OFF (the EHABI baremetal
+// path keeps no shared state), so it uses the no-op mutex below.
+#if defined(_LIBUNWIND_HAS_NO_THREADS) || defined(__WINCE__)
 
 class _LIBUNWIND_HIDDEN RWMutex {
 public:

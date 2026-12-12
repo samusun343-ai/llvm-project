@@ -803,6 +803,15 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm20restoreCoreAndJumpToEv)
   .fpu vfpv3-d16
 #endif
 DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMDEPv)
+#if defined(__WINCE__)
+  @ WinCE is soft-float on ARMv5TE (no VFP) and the COFF assembler
+  @ rejects .fpu, so the VFP instructions below cannot even be
+  @ assembled for this target.  Code generated for WinCE never saves
+  @ VFP registers (.vsave is not emitted), so a VRS request for them
+  @ is a programming error: abort instead of executing an undefined
+  @ instruction.  Revisit if a hard-float/VFP WinCE target appears.
+  b SYMBOL_NAME(abort)
+#else
   @ VFP and iwMMX instructions are only available when compiling with the flags
   @ that enable them. We do not want to do that in the library (because we do not
   @ want the compiler to generate instructions that access those) but this is
@@ -812,6 +821,7 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMDEPv)
   @ So, generate the instruction using the corresponding coprocessor mnemonic.
   vldmia r0, {d0-d15}
   JMP(lr)
+#endif
 
 @
 @ static void libunwind::Registers_arm::restoreVFPWithFLDMX(unw_fpreg_t* values)
@@ -824,8 +834,18 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMDEPv)
   .fpu vfpv3-d16
 #endif
 DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMXEPv)
+#if defined(__WINCE__)
+  @ WinCE is soft-float on ARMv5TE (no VFP) and the COFF assembler
+  @ rejects .fpu, so the VFP instructions below cannot even be
+  @ assembled for this target.  Code generated for WinCE never saves
+  @ VFP registers (.vsave is not emitted), so a VRS request for them
+  @ is a programming error: abort instead of executing an undefined
+  @ instruction.  Revisit if a hard-float/VFP WinCE target appears.
+  b SYMBOL_NAME(abort)
+#else
   vldmia r0, {d0-d15} @ fldmiax is deprecated in ARMv7+ and now behaves like vldmia
   JMP(lr)
+#endif
 
 @
 @ static void libunwind::Registers_arm::restoreVFPv3(unw_fpreg_t* values)
@@ -838,8 +858,18 @@ DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm19restoreVFPWithFLDMXEPv)
   .fpu vfpv3
 #endif
 DEFINE_LIBUNWIND_FUNCTION(_ZN9libunwind13Registers_arm12restoreVFPv3EPv)
+#if defined(__WINCE__)
+  @ WinCE is soft-float on ARMv5TE (no VFP) and the COFF assembler
+  @ rejects .fpu, so the VFP instructions below cannot even be
+  @ assembled for this target.  Code generated for WinCE never saves
+  @ VFP registers (.vsave is not emitted), so a VRS request for them
+  @ is a programming error: abort instead of executing an undefined
+  @ instruction.  Revisit if a hard-float/VFP WinCE target appears.
+  b SYMBOL_NAME(abort)
+#else
   vldmia r0, {d16-d31}
   JMP(lr)
+#endif
 
 #if defined(__ARM_WMMX)
 

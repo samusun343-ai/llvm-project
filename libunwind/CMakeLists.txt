@@ -11,6 +11,15 @@ if("${CMAKE_VERSION}" VERSION_LESS "3.31.0")
     "at least 3.31.0 now to avoid issues in the future.")
 endif()
 
+if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  # Standalone build (e.g. cross-compiling just libunwind for a
+  # baremetal/WinCE target with an already-built clang).  Without an
+  # explicit project() call CMake only enables C and C++, and the
+  # .S sources (UnwindRegistersSave/Restore.S, i.e. __unw_getcontext
+  # and restoreCoreAndJumpTo) are silently dropped from the archive.
+  project(libunwind C CXX ASM)
+endif()
+
 set(LLVM_SUBPROJECT_TITLE "libunwind")
 
 set(LLVM_COMMON_CMAKE_UTILS "${CMAKE_CURRENT_SOURCE_DIR}/../cmake")
@@ -103,6 +112,30 @@ set(LIBUNWIND_TEST_PARAMS "" CACHE STRING
 
 if (NOT LIBUNWIND_ENABLE_SHARED AND NOT LIBUNWIND_ENABLE_STATIC)
   message(FATAL_ERROR "libunwind must be built as either a shared or static library.")
+endif()
+
+# WinCE (armv5te-unknown-wince) uses ARM EHABI with the baremetal
+# __exidx_start/__exidx_end table lookup, statically linked into the
+# executable.  It defines _WIN32, so without LIBUNWIND_IS_BAREMETAL it
+# would silently take the desktop-Windows DWARF/SEH paths in
+# src/config.h; a shared library and pthread/SRWLOCK threading are
+# likewise unsupported there.  Fail at configure time instead.
+if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince")
+  if (NOT LIBUNWIND_IS_BAREMETAL)
+    message(FATAL_ERROR
+      "libunwind for WinCE requires LIBUNWIND_IS_BAREMETAL=ON "
+      "(ARM EHABI, __exidx_start/__exidx_end).")
+  endif()
+  if (LIBUNWIND_ENABLE_SHARED)
+    message(FATAL_ERROR
+      "libunwind for WinCE is static-only; set LIBUNWIND_ENABLE_SHARED=OFF.")
+  endif()
+  if (LIBUNWIND_ENABLE_THREADS)
+    message(WARNING
+      "libunwind for WinCE has no threading support; RWMutex is a "
+      "no-op.  Set LIBUNWIND_ENABLE_THREADS=OFF to silence this.")
+  endif()
 endif()
 
 if (LIBUNWIND_ENABLE_CET AND MSVC)
