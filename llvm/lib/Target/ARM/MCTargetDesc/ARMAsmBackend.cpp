@@ -586,7 +586,7 @@ unsigned ARMAsmBackend::adjustFixupValue(const MCAssembler &Asm,
   case ARM::fixup_arm_uncondbranch:
   case ARM::fixup_arm_uncondbl:
   case ARM::fixup_arm_condbl:
-  case ARM::fixup_arm_blx:
+  case ARM::fixup_arm_blx: {
     // Check that the relocation value is legal.
     Value -= 8;
     if (!isInt<26>(Value)) {
@@ -612,6 +612,7 @@ unsigned ARMAsmBackend::adjustFixupValue(const MCAssembler &Asm,
       if (SRE->getSpecifier() == ARM::S_TLSCALL)
         return 0;
     return 0xffffff & (Value >> 2);
+  }
   case ARM::fixup_t2_uncondbranch: {
     if (STI->getTargetTriple().isOSBinFormatCOFF() && !IsResolved &&
         Value != 4) {
