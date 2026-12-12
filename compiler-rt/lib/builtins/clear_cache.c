@@ -19,6 +19,10 @@
 #if defined(_WIN32)
 // Forward declare Win32 APIs since the GCC mode driver does not handle the
 // newer SDKs as well as needed.
+// WinCE note: whether coredll provides FlushInstructionCache /
+// GetCurrentProcess with these signatures is unverified. Keeping the
+// reference means using __clear_cache fails loudly at link time if they
+// are absent, instead of silently skipping the cache flush.
 uint32_t FlushInstructionCache(uintptr_t hProcess, void *lpBaseAddress,
                                uintptr_t dwSize);
 uintptr_t GetCurrentProcess(void);

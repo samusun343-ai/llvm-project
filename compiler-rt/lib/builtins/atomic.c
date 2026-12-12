@@ -101,6 +101,45 @@ __inline static void unlock(Lock *l) { OSSpinLockUnlock(l); }
 __inline static void lock(Lock *l) { OSSpinLockLock(l); }
 static Lock locks[SPINLOCK_COUNT]; // initialized to OS_SPINLOCK_INIT which is 0
 
+#elif defined(__WINCE__)
+// ARMv5TE has no LDREX/STREX, so there is no lock-free compare-exchange
+// to build the fallback spinlock on (and __atomic_always_lock_free is
+// false for every size). Use WinCE critical sections instead, lazily
+// initialized per lock; the initialization race is resolved with
+// InterlockedCompareExchange. The critical section itself is opaque
+// storage: there is no windows.h in the WinCE sysroot yet, and the
+// exact layout is the OS's business. 64 bytes is comfortably larger
+// than any known CRITICAL_SECTION; verify against the generated SDK
+// headers once the sysroot exists.
+void InitializeCriticalSection(void *section);
+void EnterCriticalSection(void *section);
+void LeaveCriticalSection(void *section);
+long InterlockedCompareExchange(volatile long *dest, long exchange,
+                                long comparand);
+long InterlockedExchange(volatile long *dest, long value);
+void Sleep(unsigned long milliseconds);
+
+typedef struct {
+  volatile long state; // 0 = uninit, 1 = initializing, 2 = ready
+  _Alignas(8) unsigned char section[64];
+} Lock;
+
+__inline static void lock(Lock *l) {
+  if (l->state != 2) {
+    if (InterlockedCompareExchange(&l->state, 1, 0) == 0) {
+      InitializeCriticalSection(l->section);
+      InterlockedExchange(&l->state, 2);
+    } else {
+      while (l->state != 2)
+        Sleep(1);
+    }
+  }
+  EnterCriticalSection(l->section);
+}
+__inline static void unlock(Lock *l) { LeaveCriticalSection(l->section); }
+/// locks for atomic operations
+static Lock locks[SPINLOCK_COUNT];
+
 #else
 _Static_assert(__atomic_always_lock_free(sizeof(uintptr_t), 0),
                "Implementation assumes lock-free pointer-size cmpxchg");

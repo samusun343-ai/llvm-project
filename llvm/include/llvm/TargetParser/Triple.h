@@ -1041,9 +1041,14 @@ public:
   // FIXME: The Darwin exception is temporary, while we move users to
   // "*-*-*-macho" triples as quickly as possible.
   bool isTargetAEABI() const {
-    return (getEnvironment() == Triple::EABI ||
-            getEnvironment() == Triple::EABIHF) &&
-           !isOSDarwin() && !isOSWindows();
+    // WinCE uses COFF/PE like desktop Windows, but its runtime interface
+    // is the ARM AEABI one (__aeabi_* libcalls provided by our own
+    // compiler-rt builtins), not the MSVC/MinGW __rt_* one. Report it as
+    // AEABI so RuntimeLibcalls and the ARM backend select __aeabi_* names.
+    return isOSWinCE() ||
+           ((getEnvironment() == Triple::EABI ||
+             getEnvironment() == Triple::EABIHF) &&
+            !isOSDarwin() && !isOSWindows());
   }
 
   bool isTargetGNUAEABI() const {

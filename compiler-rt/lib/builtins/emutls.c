@@ -45,7 +45,100 @@ typedef struct emutls_address_array {
 
 static void emutls_shutdown(emutls_address_array *array);
 
-#ifndef _WIN32
+#if defined(__WINCE__)
+
+// WinCE defines _WIN32 (for declspec/wchar), but the desktop Windows
+// branch below needs INIT_ONCE, FormatMessageA and _aligned_malloc,
+// which WinCE does not provide. This branch uses only the small set of
+// WinCE primitives we rely on elsewhere (critical sections, TLS slots,
+// interlocked compare-exchange), declared here directly because there
+// is no windows.h in the WinCE sysroot yet. Failure handling is abort
+// only: there is no stderr to report to at this layer.
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[64];
+} wince_critical_section;
+
+void InitializeCriticalSection(void *section);
+void EnterCriticalSection(void *section);
+void LeaveCriticalSection(void *section);
+void DeleteCriticalSection(void *section);
+unsigned long TlsAlloc(void);
+void *TlsGetValue(unsigned long index);
+int TlsSetValue(unsigned long index, void *value);
+int TlsFree(unsigned long index);
+long InterlockedCompareExchange(volatile long *dest, long exchange,
+                                long comparand);
+long InterlockedExchange(volatile long *dest, long value);
+void Sleep(unsigned long milliseconds);
+
+#define WINCE_TLS_OUT_OF_INDEXES 0xFFFFFFFFul
+
+static wince_critical_section emutls_mutex;
+static unsigned long emutls_tls_index = WINCE_TLS_OUT_OF_INDEXES;
+static volatile long emutls_init_state; // 0 = uninit, 1 = busy, 2 = done
+
+typedef uintptr_t gcc_word;
+typedef void *gcc_pointer;
+
+static __inline void *emutls_memalign_alloc(size_t align, size_t size) {
+#define EXTRA_ALIGN_PTR_BYTES (align - 1 + sizeof(void *))
+  char *object;
+  void *base;
+  if ((object = (char *)malloc(EXTRA_ALIGN_PTR_BYTES + size)) == NULL)
+    abort();
+  base = (void *)(((uintptr_t)(object + EXTRA_ALIGN_PTR_BYTES)) &
+                  ~(uintptr_t)(align - 1));
+  ((void **)base)[-1] = object;
+  return base;
+#undef EXTRA_ALIGN_PTR_BYTES
+}
+
+static __inline void emutls_memalign_free(void *base) {
+  free(((void **)base)[-1]);
+}
+
+static void emutls_exit(void) {
+  if (emutls_tls_index != WINCE_TLS_OUT_OF_INDEXES) {
+    emutls_shutdown((emutls_address_array *)TlsGetValue(emutls_tls_index));
+    TlsFree(emutls_tls_index);
+    emutls_tls_index = WINCE_TLS_OUT_OF_INDEXES;
+  }
+  DeleteCriticalSection(&emutls_mutex);
+}
+
+static __inline void emutls_init_once(void) {
+  if (emutls_init_state == 2)
+    return;
+  if (InterlockedCompareExchange(&emutls_init_state, 1, 0) == 0) {
+    InitializeCriticalSection(&emutls_mutex);
+    emutls_tls_index = TlsAlloc();
+    if (emutls_tls_index == WINCE_TLS_OUT_OF_INDEXES)
+      abort();
+    atexit(&emutls_exit);
+    InterlockedExchange(&emutls_init_state, 2);
+  } else {
+    while (emutls_init_state != 2)
+      Sleep(1);
+  }
+}
+
+static __inline void emutls_lock(void) { EnterCriticalSection(&emutls_mutex); }
+
+static __inline void emutls_unlock(void) {
+  LeaveCriticalSection(&emutls_mutex);
+}
+
+static __inline void emutls_setspecific(emutls_address_array *value) {
+  if (!TlsSetValue(emutls_tls_index, (void *)value))
+    abort();
+}
+
+static __inline emutls_address_array *emutls_getspecific(void) {
+  return (emutls_address_array *)TlsGetValue(emutls_tls_index);
+}
+
+#elif !defined(_WIN32)
 
 #include <pthread.h>
 

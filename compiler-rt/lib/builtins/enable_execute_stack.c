@@ -17,9 +17,14 @@
 // Remove #define HAVE_SYSCONF 1 line.
 #define HAVE_SYSCONF 1
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(__WINCE__)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#elif defined(__WINCE__)
+// No windows.h in the WinCE sysroot yet, and whether WinCE offers a
+// VirtualProtect equivalent with desktop semantics is unverified.
+// __enable_execute_stack is a no-op for now (nested-function trampolines
+// are unsupported); revisit once the device API surface is confirmed.
 #else
 #ifndef __APPLE__
 #include <unistd.h>
@@ -40,7 +45,9 @@
 
 COMPILER_RT_ABI void __enable_execute_stack(void *addr) {
 
-#if _WIN32
+#if defined(__WINCE__)
+  (void)addr;
+#elif _WIN32
   MEMORY_BASIC_INFORMATION mbi;
   if (!VirtualQuery(addr, &mbi, sizeof(mbi)))
     return; // We should probably assert here because there is no return value

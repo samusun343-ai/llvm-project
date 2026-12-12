@@ -67,9 +67,10 @@ COMPILER_RT_ALIAS(__unorddf2, __aeabi_dcmpun)
 #endif
 #endif
 
-#if defined(_WIN32) && !defined(__MINGW32__)
+#if defined(_WIN32) && !defined(__MINGW32__) && !defined(__WINCE__)
 // The alias mechanism doesn't work on Windows except for MinGW, so emit
-// wrapper functions.
+// wrapper functions. WinCE is excluded: the alias attribute works for
+// its COFF objects and the aliases above already provide these symbols.
 int __eqdf2(fp_t a, fp_t b) { return __ledf2(a, b); }
 int __ltdf2(fp_t a, fp_t b) { return __ledf2(a, b); }
 int __nedf2(fp_t a, fp_t b) { return __ledf2(a, b); }

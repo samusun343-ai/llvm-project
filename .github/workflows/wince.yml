@@ -1,4 +1,4 @@
-name: WinCE Phase 0
+name: WinCE Phase 0+1a
 on:
   push:
     branches: [wince-test, wince]
@@ -6,9 +6,11 @@ on:
       - "llvm/**"
       - "clang/**"
       - "lld/**"
+      - "compiler-rt/**"
       - "cmake/**"
       - "third-party/**"
       - "wince-smoke/**"
+      - "wince-sysroot/**"
       - ".github/workflows/wince.yml"
   workflow_dispatch:
 concurrency:
@@ -37,11 +39,13 @@ jobs:
             llvm
             clang
             lld
+            compiler-rt
             cmake
             libc
             libunwind
             third-party
             wince-smoke
+            wince-sysroot
       - name: Install deps
         run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold
       # Split restore/save (instead of actions/cache) so the cache is
@@ -97,7 +101,7 @@ jobs:
       - name: Build clang + lld
         run: |
           echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
-          cmake --build build --target clang lld llvm-dlltool llvm-readobj -j "$(nproc)"
+          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump -j "$(nproc)"
       # Save right after the build (before the smoke test) so entries
       # survive any later failure, including a smoke failure.
       - name: ccache stats (after)
@@ -109,12 +113,80 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: wince-ccache-${{ github.sha }}
-      - name: Smoke test (armv5te-unknown-wince, ordinal import, subsystem 9)
+      # Phase 1a: compiler-rt builtins for armv5te-unknown-wince, built
+      # standalone with the just-built clang. CMAKE_SYSTEM_NAME=Windows
+      # (COFF/PE); the builtins CMake derives WINCE from the triple and
+      # selects the AEABI source set. BAREMETAL_BUILD must stay OFF or
+      # emutls.c is dropped; EXCLUDE_ATOMIC_BUILTIN must stay OFF or the
+      # lock-based __atomic_* (atomic.c) is dropped. There is no libc
+      # yet, so headers come from the bootstrap declarations in
+      # wince-sysroot/include plus clang's resource headers.
+      - name: Build compiler-rt builtins (armv5te-unknown-wince)
+        run: |
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -nostdlibinc -isystem $SYSROOT_INC"
+          cmake -S compiler-rt/lib/builtins -B build-builtins -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_CMAKE_DIR="$GITHUB_WORKSPACE/build/lib/cmake/llvm" \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+            -DCOMPILER_RT_BAREMETAL_BUILD=OFF \
+            -DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF \
+            -DCOMPILER_RT_ARM_OPTIMIZED_FP=OFF \
+            -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-builtins -j "$(nproc)"
+          find build-builtins -name "*clang_rt.builtins*" \( -name "*.a" -o -name "*.lib" \) | tee builtins-archive.txt
+          test -s builtins-archive.txt
+      - name: Verify builtins archive (__aeabi_* present, no LDREX/STREX/VFP)
+        run: |
+          BUILTINS="$(head -1 builtins-archive.txt)"
+          echo "builtins archive: $BUILTINS"
+          build/bin/llvm-nm "$BUILTINS" > builtins-nm.txt
+          for sym in __aeabi_idiv __aeabi_uidiv __aeabi_ldivmod __aeabi_uldivmod \
+                     __aeabi_dadd __aeabi_ddiv __aeabi_fadd __aeabi_fdiv \
+                     __aeabi_memcpy __aeabi_memset __aeabi_idivmod \
+                     __emutls_get_address __atomic_fetch_add_8 __atomic_load; do
+            grep -Eq " T ${sym}\$" builtins-nm.txt || { echo "missing $sym"; exit 1; }
+          done
+          # sync_* helpers are LDREX/STREX based and must not be built for ARMv5TE.
+          ! grep -q "__sync_fetch_and" builtins-nm.txt
+          ! grep -Eq " T __[a-z0-9]+vfp\$" builtins-nm.txt
+          build/bin/llvm-objdump -d "$BUILTINS" > builtins-dis.txt
+          ! grep -qiE "\b(ldrex|strex)" builtins-dis.txt
+          grep -c " T __aeabi_" builtins-nm.txt | xargs echo "__aeabi_* symbols:"
+      - name: Smoke test (ordinal import, subsystem 9, AEABI libcalls)
         run: |
           cd wince-smoke
           ../build/bin/llvm-dlltool -m arm -d coredll.def -l coredll.lib
+          # libcalls.c must lower to __aeabi_* names, not generic or __rt_*.
+          ../build/bin/clang -target armv5te-unknown-wince -mfloat-abi=soft \
+            -nostdlibinc -isystem ../wince-sysroot/include \
+            -c libcalls.c -o libcalls.o
+          ../build/bin/llvm-nm -u libcalls.o | tee libcalls-undef.txt
+          for sym in __aeabi_idiv __aeabi_ldivmod __aeabi_ddiv __aeabi_fadd \
+                     __aeabi_memcpy __emutls_get_address __atomic_fetch_add_8; do
+            grep -qw "$sym" libcalls-undef.txt || { echo "libcalls.o does not reference $sym"; exit 1; }
+          done
+          ! grep -q "__rt_" libcalls-undef.txt
+          ../build/bin/clang -target armv5te-unknown-wince -mfloat-abi=soft \
+            -nostdlibinc -isystem ../wince-sysroot/include -fno-builtin \
+            -c stubs.c -o stubs.o
+          BUILTINS="../$(head -1 ../builtins-archive.txt)"
           ../build/bin/clang -target armv5te-unknown-wince -nostdlib -nostartfiles \
-            -fuse-ld=lld -o smoke.exe smoke.c coredll.lib \
+            -fuse-ld=lld -o smoke.exe smoke.c libcalls.o stubs.o "$BUILTINS" coredll.lib \
             -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
           ../build/bin/llvm-readobj --file-headers --coff-imports smoke.exe | tee readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
@@ -127,3 +199,5 @@ jobs:
           path: |
             wince-smoke/smoke.exe
             wince-smoke/readobj.txt
+            wince-smoke/libcalls-undef.txt
+            builtins-nm.txt

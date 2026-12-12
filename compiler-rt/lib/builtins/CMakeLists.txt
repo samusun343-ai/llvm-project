@@ -47,6 +47,17 @@ if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
    endif()
 endif()
 
+# WinCE is a COFF/PE target, so CMake reports it as WIN32 when configured
+# with CMAKE_SYSTEM_NAME=Windows (or WindowsCE, which also sets WINCE).
+# But its runtime interface is ARM AEABI (__aeabi_*), not the desktop
+# Windows/MinGW one (__rt_*), so source selection below must treat it
+# like the EABI targets. Derive WINCE from the target triple as well so
+# both system-name spellings work.
+if(NOT DEFINED WINCE AND DEFINED COMPILER_RT_DEFAULT_TARGET_TRIPLE AND
+   COMPILER_RT_DEFAULT_TARGET_TRIPLE MATCHES "-wince")
+  set(WINCE 1)
+endif()
+
 if (COMPILER_RT_STANDALONE_BUILD)
   # When compiler-rt is being built standalone, possibly as a cross-compilation
   # target, the target may or may not want position independent code. This
@@ -722,6 +733,22 @@ if(MINGW)
 
   set(thumb1_SOURCES
     ${thumb1_base_SOURCES}
+  )
+elseif(WINCE)
+  # WinCE (ARMv5TE, soft-float): EABI sources, but no sync_* (LDREX/STREX
+  # do not exist before ARMv6; __atomic_* comes from the lock-based
+  # atomic.c), no Thumb1 VFP/SjLj helpers (no VFP), and no optimized-FP
+  # assembly (it assumes Thumb-2 IT blocks; the generic C soft-float
+  # implementations provide the __aeabi_* names via aliases). This is
+  # the same set as arm_min_SOURCES used for armv5te.
+  set(arm_SOURCES
+    ${arm_or_thumb2_base_SOURCES}
+    ${arm_EABI_SOURCES}
+  )
+
+  set(thumb1_SOURCES
+    ${thumb1_base_SOURCES}
+    ${arm_EABI_SOURCES}
   )
 elseif(NOT WIN32)
   # TODO the EABI sources should only be added to EABI targets

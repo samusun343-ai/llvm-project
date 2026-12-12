@@ -1,0 +1,39 @@
+//===-- stdio.h - WinCE bootstrap declarations -----------------*- C -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// Bootstrap header for the WinCE target; see stdlib.h in this directory
+// for why this exists. Only what compiler-rt's eprintf.c needs.
+// Declarations only, implementations come from the future libc.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef _WINCE_BOOTSTRAP_STDIO_H
+#define _WINCE_BOOTSTRAP_STDIO_H
+
+#include <stdarg.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct _WINCE_FILE FILE;
+
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
+
+int fprintf(FILE *restrict stream, const char *restrict format, ...);
+int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap);
+int fflush(FILE *stream);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // _WINCE_BOOTSTRAP_STDIO_H

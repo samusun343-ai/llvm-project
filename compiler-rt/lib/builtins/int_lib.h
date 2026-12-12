@@ -48,8 +48,13 @@
 #define XSTR(a) STR(a)
 #define SYMBOL_NAME(name) XSTR(__USER_LABEL_PREFIX__) #name
 
+// WinCE is COFF like desktop Windows, but unlike desktop Windows it uses
+// the __aeabi_* names, which are provided as aliases of the generic
+// implementations. The alias attribute works for COFF objects, so enable
+// it there instead of falling into the empty _WIN32 definition below
+// (which would silently drop every __aeabi_* soft-float symbol).
 #if defined(__ELF__) || defined(__MINGW32__) || defined(__wasm__) ||           \
-    defined(_AIX) || defined(__CYGWIN__)
+    defined(_AIX) || defined(__CYGWIN__) || defined(__WINCE__)
 #define COMPILER_RT_ALIAS(name, aliasname) \
   COMPILER_RT_ABI __typeof(name) aliasname __attribute__((__alias__(#name)));
 #elif defined(__APPLE__)
