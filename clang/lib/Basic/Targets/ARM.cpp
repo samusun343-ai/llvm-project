@@ -1506,6 +1506,11 @@ WinCEARMTargetInfo::WinCEARMTargetInfo(const llvm::Triple &Triple,
                                        const TargetOptions &Opts)
     : WindowsTargetInfo<ARMleTargetInfo>(Triple, Opts), Triple(Triple) {
   TheCXXABI.set(TargetCXXABI::GenericARM);
+  // wchar_t is 2 bytes on WinCE (UTF-16).  Set it explicitly here:
+  // the ARM base constructor picks 4-byte unsigned wchar_t for
+  // every non-Windows OS, and WinCE is not isOSWindows().
+  this->WCharType = TargetInfo::UnsignedShort;
+  this->WIntType = TargetInfo::UnsignedShort;
   // WinCE has no PE TLS directory support we can rely on yet; TLS is
   // supported via emutls (the driver defaults -femulated-tls for
   // WinCE) until device measurement proves otherwise.

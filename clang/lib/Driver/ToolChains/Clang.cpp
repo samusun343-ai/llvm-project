@@ -4342,6 +4342,13 @@ static void RenderCharacterOptions(const ArgList &Args, const llvm::Triple &T,
     }
   } else if (T.isOSzOS())
     CmdArgs.push_back("-fno-signed-wchar");
+  else if (T.isOSWinCE()) {
+    // Windows CE wchar_t is 2 bytes (UTF-16), like desktop Windows.
+    // Without this the ARM default (4-byte unsigned wchar_t) leaks
+    // in because isOSWindows() is false for WinCE.
+    CmdArgs.push_back("-fwchar-type=short");
+    CmdArgs.push_back("-fno-signed-wchar");
+  }
 }
 
 static void RenderObjCOptions(const ToolChain &TC, const Driver &D,
