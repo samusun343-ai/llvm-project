@@ -174,12 +174,16 @@ MINMOD_SOURCES="
 OBJS=""
 for rel in $CORE_SOURCES $MINMOD_SOURCES; do
   obj="$OBJ_DIR/$(echo "$rel" | tr '/' '-' | sed 's/\.c$/.o/')"
-  extra=""
   if [ "$rel" = "Modules/getpath.c" ]; then
-    extra='-DPREFIX="/Storage Card/python" -DEXEC_PREFIX="/Storage Card/python" -DVERSION="3.13" -DVPATH="" -DPLATLIBDIR="lib"'
+    # PREFIX contains a space; pass as separate quoted arguments,
+    # not through an unquoted variable expansion.
+    compile "$PYTHON_DIR/$rel" "$obj" \
+      '-DPREFIX="/Storage Card/python"' \
+      '-DEXEC_PREFIX="/Storage Card/python"' \
+      '-DVERSION="3.13"' '-DVPATH=""' '-DPLATLIBDIR="lib"'
+  else
+    compile "$PYTHON_DIR/$rel" "$obj"
   fi
-  # shellcheck disable=SC2086
-  compile "$PYTHON_DIR/$rel" "$obj" $extra
   OBJS="$OBJS $obj"
 done
 compile "$SCRIPT_DIR/python/config.c" "$OBJ_DIR/config.o"
