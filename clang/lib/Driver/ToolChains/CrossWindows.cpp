@@ -196,13 +196,17 @@ void tools::CrossWindows::Linker::ConstructJob(
     // later on the command line overrides this (LLD takes the last).
     CmdArgs.push_back("--subsystem");
     CmdArgs.push_back("windowsce:6.0");
-    // ARM mode is the WinCE default; only a Thumb entry point needs
-    // the LSB set in AddressOfEntryPoint.
-    bool ThumbEntry = Args.hasFlag(options::OPT_mthumb,
-                                   options::OPT_mno_thumb,
-                                   TC.getArch() == llvm::Triple::thumb);
-    if (ThumbEntry)
-      CmdArgs.push_back("--thumb-entry");
+    // No --thumb-entry here, even for -mthumb: the entry mode is
+    // a property of the entry symbol, not of this link's codegen
+    // flag.  A Thumb mainCRTStartup carries the LSB in its symbol
+    // value (WinCOFFObjectWriter, WinCE only) and LLD propagates
+    // it to AddressOfEntryPoint; an ARM mainCRTStartup linked
+    // with -mthumb user code (mixed build against the ARM sysroot
+    // archives) must keep an even entry, which forcing
+    // --thumb-entry would break by sending the loader into ARM
+    // code in Thumb mode.  --thumb-entry remains available as
+    // -Wl,--thumb-entry for entry objects that record no mode
+    // (hand assembly without .thumb_func).
   }
 
   // NOTE: deal with multiple definitions on Windows (e.g. COMDAT)

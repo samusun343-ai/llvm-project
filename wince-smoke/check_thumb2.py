@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Object-level Thumb-2 contamination check for -mthumb WinCE builds.
+
+Usage: check_thumb2.py [--objdump PATH] [--allow-member REGEX]...
+                       <object-or-archive>...
+
+Why object level, not final PE: a Thumb program still contains ARM
+code the linker generated (import/delay thunks) and may contain ARM
+assembly islands (libunwind register save/restore), so disassembling
+the whole PE under either triple misdecodes the other mode
+(design/compiler-gaps.md 3.1).  Before the link, each object is
+single-mode, so the check belongs there.
+
+Method: disassemble with a Thumb-2-capable triple
+(thumbv7a-none-eabi -- the triple only selects the decoder; the
+input stays COFF) so Thumb-2 encodings print as their mnemonics
+(movw/movt/*.w).  Under a thumbv5te triple they would print as
+<unknown> and a mnemonic grep could never fire.  Flagged:
+
+  * movw / movt / any *.w mnemonic (Thumb-2 wide forms; Thumb-1
+    BL/BLX print as bl/blx and are fine on ARMv5TE);
+  * <unknown> (not a Thumb-1 instruction either).
+
+Known false positives, handled or documented:
+  * Literal-pool words in .text decode as instructions.  A pool
+    word holding an address carries a relocation at its offset, so
+    a flagged instruction whose address has a relocation is
+    skipped (-dr output).  A pool word holding a plain constant
+    has no relocation and can still false-positive; inspect the
+    flagged site before believing it.
+  * ARM assembly islands inside an otherwise Thumb archive decode
+    as garbage.  Exempt those members by name with
+    --allow-member (build-thumb-run.sh exempts libunwind's
+    UnwindRegistersSave/Restore, which stay ARM code by design:
+    their symbols are even and Thumb callers interwork into them).
+
+Exit status 1 with the flagged lines on stdout if anything is
+found, so CI logs show the site, not just a count.
+"""
+import re
+import subprocess
+import sys
+
+INSN = re.compile(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{4}\s+){1,2}\t(\S+)")
+RELOC = re.compile(r"^\s+([0-9a-f]+):\s+IMAGE_REL_")
+MEMBER = re.compile(r"^(?:.*\(([^()]+)\)|(.+)):\tfile format")
+BAD = re.compile(r"^(movw|movt|<unknown>)$|\.w$")
+
+
+def check(objdump, path, allow):
+    out = subprocess.run(
+        [objdump, "-dr", "--triple=thumbv7a-none-eabi", path],
+        capture_output=True, text=True, check=True).stdout
+    member = path
+    reloc_addrs = set()
+    flagged = []  # (member, addr, line); reloc filter applied after
+    for line in out.splitlines():
+        m = MEMBER.match(line)
+        if m:
+            member = m.group(1) or m.group(2)
+            continue
+        m = RELOC.match(line)
+        if m:
+            reloc_addrs.add((member, int(m.group(1), 16)))
+            continue
+        m = INSN.match(line)
+        if m and BAD.search(m.group(2)):
+            flagged.append((member, int(m.group(1), 16), line.strip()))
+    bad = [f for f in flagged
+           if (f[0], f[1]) not in reloc_addrs
+           and not any(a.search(f[0]) for a in allow)]
+    for member, _addr, line in bad:
+        print(f"{path}({member}): {line}")
+    return len(bad)
+
+
+def main(argv):
+    objdump = "llvm-objdump"
+    allow = []
+    files = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--objdump":
+            i += 1
+            objdump = argv[i]
+        elif argv[i] == "--allow-member":
+            i += 1
+            allow.append(re.compile(argv[i]))
+        else:
+            files.append(argv[i])
+        i += 1
+    assert files, __doc__
+    total = sum(check(objdump, f, allow) for f in files)
+    if total:
+        print(f"check_thumb2: {total} Thumb-2/unknown instruction(s) "
+              "in Thumb-1 objects (inspect: literal-pool constants "
+              "can false-positive, see header)")
+        return 1
+    print(f"check_thumb2: OK ({len(files)} file(s), no Thumb-2)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

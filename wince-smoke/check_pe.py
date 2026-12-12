@@ -4,6 +4,14 @@
 Verifies the properties that made the first CI smoke.exe unrunnable
 despite passing header/import greps:
   * AddressOfEntryPoint is even (ARM-mode entry, no Thumb LSB).
+    With --thumb (whole-program -mthumb build, design/thumb.md)
+    the entry RVA must instead be odd: the Thumb LSB comes from
+    the entry symbol value, and an even entry there means the
+    loader would start Thumb code in ARM mode.  Everything else
+    is identical in both modes -- in particular the import thunk
+    stays the ARM form below in a Thumb program too (Thumb
+    callers interwork into it via the linker's BL->BLX rewrite),
+    so --thumb does not relax the thunk checks.
   * Every import thunk is the ARMv5-executable double-dereference
     form (`ldr ip, [pc, #0]` / `ldr pc, [ip]`) and its literal word
     points at an IAT slot.  The single-dereference form
@@ -22,7 +30,7 @@ import struct
 import sys
 
 
-def main(path):
+def main(path, thumb=False):
     data = open(path, "rb").read()
     assert data[:2] == b"MZ", "not a PE file"
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
@@ -35,8 +43,13 @@ def main(path):
         struct.unpack_from("<I", data, opt + 28)[0]
     subsystem = struct.unpack_from("<H", data, opt + 68)[0]
     assert subsystem == 9, f"subsystem {subsystem} != WINDOWS_CE_GUI"
-    assert entry_rva % 2 == 0, \
-        f"entry RVA {entry_rva:#x} is odd (Thumb LSB on ARM-mode code)"
+    if thumb:
+        assert entry_rva % 2 == 1, \
+            f"entry RVA {entry_rva:#x} is even (Thumb entry without LSB; " \
+            "loader would enter Thumb code in ARM mode)"
+    else:
+        assert entry_rva % 2 == 0, \
+            f"entry RVA {entry_rva:#x} is odd (Thumb LSB on ARM-mode code)"
     # Data directories: import table is index 1.
     ndirs = struct.unpack_from("<I", data, opt + 92)[0]
     assert ndirs > 1
@@ -98,6 +111,8 @@ def main(path):
     iat_slots |= delay_iat_slots
 
     text = next(s for s in sections if s[0] == ".text")
+    assert text[1] <= (entry_rva & ~1) < text[1] + text[2], \
+        f"entry RVA {entry_rva:#x} outside .text"
     _name, vaddr, size, raw_ptr = text
     blob = data[raw_ptr:raw_ptr + size]
 
@@ -120,9 +135,14 @@ def main(path):
     assert found >= 1, "no ARM import thunk found in .text"
 
     print(f"{path}: OK entry={entry_rva:#x} thunks={found} "
-          f"imports={len(iat_slots)}")
+          f"imports={len(iat_slots)}"
+          + (" thumb" if thumb else ""))
 
 
 if __name__ == "__main__":
-    for p in sys.argv[1:]:
-        main(p)
+    args = sys.argv[1:]
+    thumb = "--thumb" in args
+    args = [a for a in args if a != "--thumb"]
+    assert args, "usage: check_pe.py [--thumb] <exe>..."
+    for p in args:
+        main(p, thumb=thumb)

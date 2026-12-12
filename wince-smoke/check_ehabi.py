@@ -33,7 +33,7 @@ def prel31(word, rva):
     return rva + off
 
 
-def main(path, require_symbols=False):
+def main(path, require_symbols=False, thumb=False):
     data = open(path, "rb").read()
     assert data[:2] == b"MZ", "not a PE file"
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
@@ -73,6 +73,8 @@ def main(path, require_symbols=False):
     assert extab_vs >= 4, ".extab is empty"
 
     kinds = {"cantunwind": 0, "inline": 0, "extab": 0}
+    odd_fn = 0  # Thumb functions: exidx prel31 must carry the LSB
+                # so landing pads resume in Thumb mode (mixed.md)
     prev_fn = -1
     count = exidx_vs // 8
     extab_targets = []
@@ -83,6 +85,7 @@ def main(path, require_symbols=False):
         fn = prel31(w0, entry_rva)
         assert text_va <= fn < text_va + text_vs, \
             f"entry {i}: fn RVA {fn:#x} outside .text"
+        odd_fn += fn & 1
         assert fn >= prev_fn, \
             f"entry {i}: fn RVA {fn:#x} < previous {prev_fn:#x} (unsorted)"
         prev_fn = fn
@@ -113,6 +116,16 @@ def main(path, require_symbols=False):
     assert personalities >= 1, \
         "no generic-model personality prel31 into .text found in .extab"
 
+    if thumb:
+        # Whole-program -mthumb: compiled functions are Thumb, so
+        # their exidx entries must point at odd addresses.  A few
+        # even entries are legitimate (ARM assembly islands such
+        # as libunwind register save/restore, linker thunks), so
+        # require a majority, not all.
+        assert odd_fn * 2 > count, \
+            f"only {odd_fn}/{count} exidx entries point at odd " \
+            "(Thumb) function addresses"
+
     # __exidx_start/__exidx_end from the COFF symbol table. The
     # symbol table is only written with /debug:symtab (which also
     # disables GC), so CI links twice: once normally for the table
@@ -120,6 +133,7 @@ def main(path, require_symbols=False):
     if not (symtab_ptr and nsyms):
         assert not require_symbols, "no COFF symbol table"
         print(f"{path}: OK exidx_entries={count} kinds={kinds} "
+              f"odd_fn={odd_fn} "
               f"extab_bytes={extab_vs} personalities={personalities} "
               f"exidx=[{exidx_va:#x},{exidx_va + exidx_vs:#x}) "
               f"(symbols not checked)")
@@ -171,7 +185,17 @@ def main(path, require_symbols=False):
             f"last exidx fn {prev_fn:#x} outside text bounds " \
             f"[{tstart:#x}, {tend:#x})"
 
+    if thumb:
+        # Whole-program -mthumb: compiled functions are Thumb, so
+        # their exidx entries must point at odd addresses.  A few
+        # even entries are legitimate (ARM assembly islands such
+        # as libunwind register save/restore, linker thunks), so
+        # require a majority, not all.
+        assert odd_fn * 2 > count, \
+            f"only {odd_fn}/{count} exidx entries point at odd " \
+            "(Thumb) function addresses"
     print(f"{path}: OK exidx_entries={count} kinds={kinds} "
+          f"odd_fn={odd_fn} "
           f"extab_bytes={extab_vs} personalities={personalities} "
           f"exidx=[{exidx_va:#x},{exidx_va + exidx_vs:#x})")
 
@@ -179,6 +203,7 @@ def main(path, require_symbols=False):
 if __name__ == "__main__":
     args = sys.argv[1:]
     require = "--symbols" in args
+    thumb = "--thumb" in args
     for p in args:
-        if p != "--symbols":
-            main(p, require)
+        if p not in ("--symbols", "--thumb"):
+            main(p, require, thumb)
