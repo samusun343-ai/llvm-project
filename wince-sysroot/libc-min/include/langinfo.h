@@ -17,7 +17,12 @@ extern "C" {
 #endif
 
 typedef int nl_item;
+#if defined(__has_include) && __has_include("llvm-libc-types/locale_t.h")
+// LLVM libc sysroot: locale_t comes from the generated headers.
+#include "llvm-libc-types/locale_t.h"
+#else
 typedef struct __wince_locale *locale_t;
+#endif
 
 enum {
   CODESET = 1,
