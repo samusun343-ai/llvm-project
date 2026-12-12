@@ -20,6 +20,7 @@
 #   AR              llvm-ar          (default: build/bin/llvm-ar)
 #   NM              llvm-nm          (default: build/bin/llvm-nm)
 #   OBJDUMP         llvm-objdump     (default: build/bin/llvm-objdump)
+#   OBJCOPY         llvm-objcopy     (default: build/bin/llvm-objcopy)
 #   BUILTINS_THUMB  compiler-rt builtins archive rebuilt with
 #                   -mthumb (required; CI: builtins step with
 #                   -mthumb added to TARGET_FLAGS, separate
@@ -44,6 +45,7 @@ DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 AR=${AR:-build/bin/llvm-ar}
 NM=${NM:-build/bin/llvm-nm}
 OBJDUMP=${OBJDUMP:-build/bin/llvm-objdump}
+OBJCOPY=${OBJCOPY:-build/bin/llvm-objcopy}
 OUT_DIR=${OUT_DIR:-build-sysroot-thumb}
 : "${BUILTINS_THUMB:?set BUILTINS_THUMB to the -mthumb builtins archive path}"
 : "${LIBUNWIND_THUMB:?set LIBUNWIND_THUMB to the -mthumb libunwind.a path}"
@@ -110,9 +112,9 @@ check_odd "$LIBCXXABI_THUMB" __gxx_personality_v0
 
 # Thumb-2 contamination, object level (check_thumb2.py header).
 # libunwind's ARM asm members are exempt by name.
-python3 "$SCRIPT_DIR/check_thumb2.py" --objdump "$OBJDUMP" \
+python3 "$SCRIPT_DIR/check_thumb2.py" --objdump "$OBJDUMP" --objcopy "$OBJCOPY" \
   "$CRT_LIB" "$LIBC_LIB" "$BUILTINS_THUMB" "$LIBCXXABI_THUMB"
-python3 "$SCRIPT_DIR/check_thumb2.py" --objdump "$OBJDUMP" \
+python3 "$SCRIPT_DIR/check_thumb2.py" --objdump "$OBJDUMP" --objcopy "$OBJCOPY" \
   --allow-member 'UnwindRegisters(Save|Restore)' "$LIBUNWIND_THUMB"
 
 "$DLLTOOL" -m arm -d "$SYSROOT_DIR/coredll.def" \

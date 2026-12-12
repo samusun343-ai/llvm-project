@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Object-level Thumb-2 contamination check for -mthumb WinCE builds.
 
-Usage: check_thumb2.py [--objdump PATH] [--allow-member REGEX]...
+Usage: check_thumb2.py [--objdump PATH] [--objcopy PATH]
+                       [--allow-member REGEX]...
                        <object-or-archive>...
 
 Why object level, not final PE: a Thumb program still contains ARM
@@ -34,34 +35,69 @@ Known false positives, handled or documented:
     UnwindRegistersSave/Restore, which stay ARM code by design:
     their symbols are even and Thumb callers interwork into them).
 
+WinCE COFF Thumb symbols carry the mode in the value LSB
+(ELF-style, see design/mixed.md); llvm-objdump starts each
+function's disassembly at the symbol value, so an odd value
+misaligns the whole sweep by one byte and everything decodes as
+garbage.  The check therefore disassembles a symbol-stripped copy
+(section sweeps start at 0, even) and takes the relocation
+addresses from the original.  Only .text* sections are judged;
+.exidx/.extab are data even if the COFF flags say otherwise.
+
 Exit status 1 with the flagged lines on stdout if anything is
 found, so CI logs show the site, not just a count.
 """
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 INSN = re.compile(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{4}\s+){1,2}\t(\S+)")
 RELOC = re.compile(r"^\s+([0-9a-f]+):\s+IMAGE_REL_")
 MEMBER = re.compile(r"^(?:.*\(([^()]+)\)|(.+)):\tfile format")
+SECTION = re.compile(r"^Disassembly of section (\S+):")
 BAD = re.compile(r"^(movw|movt|<unknown>)$|\.w$")
 
 
-def check(objdump, path, allow):
+def check(objdump, objcopy, path, allow):
+    # Relocation addresses from the original (literal-pool exemption).
     out = subprocess.run(
         [objdump, "-dr", "--triple=thumbv7a-none-eabi", path],
         capture_output=True, text=True, check=True).stdout
     member = path
     reloc_addrs = set()
-    flagged = []  # (member, addr, line); reloc filter applied after
     for line in out.splitlines():
         m = MEMBER.match(line)
         if m:
-            member = m.group(1) or m.group(2)
+            member = m.group(1) or os.path.basename(m.group(2))
             continue
         m = RELOC.match(line)
         if m:
             reloc_addrs.add((member, int(m.group(1), 16)))
+    # Disassemble a stripped copy so odd Thumb symbol values do not
+    # misalign the sweep (see header).
+    with tempfile.TemporaryDirectory() as td:
+        stripped = os.path.join(td, os.path.basename(path))
+        shutil.copyfile(path, stripped)
+        subprocess.run([objcopy, "--strip-all", stripped], check=True)
+        out = subprocess.run(
+            [objdump, "-dr", "--triple=thumbv7a-none-eabi", stripped],
+            capture_output=True, text=True, check=True).stdout
+    member = path
+    section = ""
+    flagged = []
+    for line in out.splitlines():
+        m = MEMBER.match(line)
+        if m:
+            member = m.group(1) or os.path.basename(m.group(2))
+            continue
+        m = SECTION.match(line)
+        if m:
+            section = m.group(1)
+            continue
+        if not section.startswith(".text"):
             continue
         m = INSN.match(line)
         if m and BAD.search(m.group(2)):
@@ -76,6 +112,7 @@ def check(objdump, path, allow):
 
 def main(argv):
     objdump = "llvm-objdump"
+    objcopy = "llvm-objcopy"
     allow = []
     files = []
     i = 0
@@ -83,6 +120,9 @@ def main(argv):
         if argv[i] == "--objdump":
             i += 1
             objdump = argv[i]
+        elif argv[i] == "--objcopy":
+            i += 1
+            objcopy = argv[i]
         elif argv[i] == "--allow-member":
             i += 1
             allow.append(re.compile(argv[i]))
@@ -90,7 +130,7 @@ def main(argv):
             files.append(argv[i])
         i += 1
     assert files, __doc__
-    total = sum(check(objdump, f, allow) for f in files)
+    total = sum(check(objdump, objcopy, f, allow) for f in files)
     if total:
         print(f"check_thumb2: {total} Thumb-2/unknown instruction(s) "
               "in Thumb-1 objects (inspect: literal-pool constants "
