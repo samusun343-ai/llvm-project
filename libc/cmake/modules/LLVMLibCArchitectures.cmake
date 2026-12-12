@@ -68,6 +68,13 @@ function(get_arch_and_system_from_triple triple arch_var sys_var)
   if(target_os MATCHES "^freebsd")
     set(target_sys ${target_os})
   endif()
+  # WinCE triples are arch-vendor-wince (e.g. armv5te-unknown-wince):
+  # the OS is the third component, not the vendor in the second.
+  # Without this, "unknown" would be read as the system and the
+  # target would silently fall into the baremetal config.
+  if(target_os STREQUAL "wince")
+    set(target_sys "wince")
+  endif()
   # Strip version from `darwin###`
   if(target_sys MATCHES "^darwin")
     set(target_sys "darwin")
@@ -213,6 +220,8 @@ elseif(LIBC_TARGET_OS STREQUAL "darwin")
   set(LIBC_TARGET_OS_IS_DARWIN TRUE)
 elseif(LIBC_TARGET_OS STREQUAL "windows")
   set(LIBC_TARGET_OS_IS_WINDOWS TRUE)
+elseif(LIBC_TARGET_OS STREQUAL "wince")
+  set(LIBC_TARGET_OS_IS_WINCE TRUE)
 elseif(LIBC_TARGET_OS MATCHES "^freebsd.*")
   set(LIBC_TARGET_OS_IS_FREEBSD TRUE)
   set(LIBC_TARGET_OS "freebsd")

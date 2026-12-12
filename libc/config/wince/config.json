@@ -1,0 +1,26 @@
+{
+  "errno": {
+    "LIBC_CONF_ERRNO_MODE": {
+      "doc": "errno is a thread_local cell (emutls on WinCE, there is no TlsAlloc). Matches the libc-min errno semantics this port replaces.",
+      "value": "LIBC_ERRNO_MODE_THREAD_LOCAL"
+    }
+  },
+  "printf": {
+    "LIBC_CONF_PRINTF_DISABLE_WIDE": {
+      "doc": "Wide printf is not in the initial entrypoint set, wchar_t is 2 bytes on WinCE and the wide surface is audited in a later stage.",
+      "value": true
+    }
+  },
+  "threads": {
+    "LIBC_CONF_THREAD_MODE": {
+      "doc": "Start single-threaded for internal mutexes (File/stdio/atexit locks are no-ops). Switch to PLATFORM together with the pthread layer (design/libc-migration.md stage L4), that switch changes lock semantics and is measured on its own.",
+      "value": "LIBC_THREAD_MODE_SINGLE"
+    }
+  },
+  "codegen": {
+    "LIBC_CONF_ENABLE_STRONG_STACK_PROTECTOR": {
+      "value": false,
+      "doc": "No stack guard TLS setup in crt0 yet, same choice as baremetal."
+    }
+  }
+}

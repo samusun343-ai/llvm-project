@@ -24,6 +24,9 @@
 #include "linux/io.h"
 #elif defined(__Fuchsia__)
 #include "fuchsia/io.h"
+#elif defined(__WINCE__)
+// Before _WIN32: WinCE has no GetStdHandle for windows/io.h.
+#include "wince/io.h"
 #elif defined(_WIN32)
 #include "windows/io.h"
 #elif defined(__FreeBSD__)

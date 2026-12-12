@@ -25,6 +25,10 @@
 
 #include <sys/errno.h>
 
+#elif defined(__WINCE__)
+
+#include "llvm-libc-macros/wince/error-number-macros.h"
+
 #else // __APPLE__
 
 #include "llvm-libc-macros/generic-error-number-macros.h"

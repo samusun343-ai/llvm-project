@@ -21,7 +21,12 @@
 #define LIBC_TARGET_OS_IS_LINUX
 #endif
 
-#if (defined(_WIN64) || defined(_WIN32))
+#if defined(__WINCE__)
+// WinCE defines _WIN32 (declspec, 2-byte wchar) but is not desktop
+// Windows: no _aligned_malloc, GetStdHandle, TlsAlloc, etc.  Keep
+// LIBC_TARGET_OS_IS_WINDOWS off so Windows-only paths stay out.
+#define LIBC_TARGET_OS_IS_WINCE
+#elif (defined(_WIN64) || defined(_WIN32))
 #define LIBC_TARGET_OS_IS_WINDOWS
 #endif
 

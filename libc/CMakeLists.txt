@@ -284,6 +284,10 @@ if(LIBC_TARGET_OS_IS_GPU)
   set(LIBC_ENABLE_UNITTESTS OFF)
 elseif(LIBC_TARGET_OS_IS_BAREMETAL)
   set(LIBC_ENABLE_UNITTESTS OFF)
+elseif(LIBC_TARGET_OS_IS_WINCE)
+  # Cross build with no test runner on the target; verification is
+  # done by running sample programs on the device/QEMU instead.
+  set(LIBC_ENABLE_UNITTESTS OFF)
 endif()
 
 include(LLVMLibCCheckMPFR)

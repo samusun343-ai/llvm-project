@@ -1,0 +1,19 @@
+add_object_library(
+  file
+  SRCS
+    file.cpp
+  HDRS
+    file.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.hdr.stdio_macros
+    libc.hdr.types.FILE
+    libc.hdr.types.off_t
+    libc.src.__support.CPP.new
+    libc.src.__support.File.file
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.alloc_checker
+    libc.src.__support.error_or
+    libc.src.__support.macros.config
+)
