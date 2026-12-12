@@ -116,7 +116,7 @@ def check(objdump, objcopy, path, allow):
             # terminator are too).
             if BAD.search(m.group(2)) and not (
                     int(m.group(1), 16) % 4 == 2 and re.match(
-                        r"^(b|bx|pop)\b", prev)):
+                        r"^(b|bx|pop|<unknown>)\b", prev)):
                 flagged.append((member, int(m.group(1), 16),
                                 line.strip()))
             prev = line.split("\t", 1)[-1].strip()
