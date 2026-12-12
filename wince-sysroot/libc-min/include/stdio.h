@@ -32,12 +32,12 @@ extern FILE *stderr;
 #define SEEK_END 2
 #define FILENAME_MAX 1024
 
-FILE *fopen(const char *restrict path, const char *restrict mode);
+FILE *fopen(const char *__restrict__ path, const char *__restrict__ mode);
 int fclose(FILE *stream);
-size_t fread(void *restrict ptr, size_t size, size_t nmemb,
-             FILE *restrict stream);
-size_t fwrite(const void *restrict ptr, size_t size, size_t nmemb,
-              FILE *restrict stream);
+size_t fread(void *__restrict__ ptr, size_t size, size_t nmemb,
+             FILE *__restrict__ stream);
+size_t fwrite(const void *__restrict__ ptr, size_t size, size_t nmemb,
+              FILE *__restrict__ stream);
 int fseek(FILE *stream, long offset, int whence);
 long ftell(FILE *stream);
 int fflush(FILE *stream);
@@ -52,19 +52,19 @@ int getchar(void);
 int fputc(int c, FILE *stream);
 int putc(int c, FILE *stream);
 int putchar(int c);
-int fputs(const char *restrict s, FILE *restrict stream);
+int fputs(const char *__restrict__ s, FILE *__restrict__ stream);
 int puts(const char *s);
-char *fgets(char *restrict s, int size, FILE *restrict stream);
+char *fgets(char *__restrict__ s, int size, FILE *__restrict__ stream);
 
-int printf(const char *restrict format, ...);
-int fprintf(FILE *restrict stream, const char *restrict format, ...);
-int sprintf(char *restrict str, const char *restrict format, ...);
-int snprintf(char *restrict str, size_t size, const char *restrict format,
+int printf(const char *__restrict__ format, ...);
+int fprintf(FILE *__restrict__ stream, const char *__restrict__ format, ...);
+int sprintf(char *__restrict__ str, const char *__restrict__ format, ...);
+int snprintf(char *__restrict__ str, size_t size, const char *__restrict__ format,
              ...);
-int vprintf(const char *restrict format, va_list ap);
-int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap);
-int vsprintf(char *restrict str, const char *restrict format, va_list ap);
-int vsnprintf(char *restrict str, size_t size, const char *restrict format,
+int vprintf(const char *__restrict__ format, va_list ap);
+int vfprintf(FILE *__restrict__ stream, const char *__restrict__ format, va_list ap);
+int vsprintf(char *__restrict__ str, const char *__restrict__ format, va_list ap);
+int vsnprintf(char *__restrict__ str, size_t size, const char *__restrict__ format,
               va_list ap);
 
 int remove(const char *path);

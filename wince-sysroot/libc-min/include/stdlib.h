@@ -45,11 +45,11 @@ extern char **environ;
 
 int atoi(const char *str);
 long atol(const char *str);
-long strtol(const char *restrict str, char **restrict endptr, int base);
-unsigned long strtoul(const char *restrict str, char **restrict endptr,
+long strtol(const char *__restrict__ str, char **__restrict__ endptr, int base);
+unsigned long strtoul(const char *__restrict__ str, char **__restrict__ endptr,
                       int base);
-long long strtoll(const char *restrict str, char **restrict endptr, int base);
-unsigned long long strtoull(const char *restrict str, char **restrict endptr,
+long long strtoll(const char *__restrict__ str, char **__restrict__ endptr, int base);
+unsigned long long strtoull(const char *__restrict__ str, char **__restrict__ endptr,
                             int base);
 int abs(int j);
 long labs(long j);

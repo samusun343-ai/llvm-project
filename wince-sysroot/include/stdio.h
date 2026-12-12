@@ -28,8 +28,8 @@ extern FILE *stdin;
 extern FILE *stdout;
 extern FILE *stderr;
 
-int fprintf(FILE *restrict stream, const char *restrict format, ...);
-int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap);
+int fprintf(FILE *__restrict__ stream, const char *__restrict__ format, ...);
+int vfprintf(FILE *__restrict__ stream, const char *__restrict__ format, va_list ap);
 int fflush(FILE *stream);
 
 #ifdef __cplusplus
