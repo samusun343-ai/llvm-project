@@ -100,6 +100,15 @@ if(FUCHSIA)
   set(LIBCXXABI_HAS_PTHREAD_LIB NO)
   check_library_exists(c __cxa_thread_atexit_impl ""
     LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL)
+elseif(CMAKE_CXX_COMPILER_TARGET MATCHES "wince" OR
+       CMAKE_C_COMPILER_TARGET MATCHES "wince")
+  # WinCE sysroot libc has no __cxa_thread_atexit_impl (and no dl).
+  # check_library_exists would false-positive here because the
+  # runtimes build uses TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY,
+  # which never links.
+  set(LIBCXXABI_HAS_DL_LIB NO)
+  set(LIBCXXABI_HAS_PTHREAD_LIB NO)
+  set(LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL NO)
 elseif(ANDROID)
   set(LIBCXXABI_HAS_DL_LIB YES)
   set(LIBCXXABI_HAS_PTHREAD_LIB NO)

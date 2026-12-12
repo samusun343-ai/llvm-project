@@ -121,7 +121,7 @@ namespace {
 extern "C" {
 
   _LIBCXXABI_FUNC_VIS int __cxa_thread_atexit(Dtor dtor, void* obj, void* dso_symbol) throw() {
-#ifdef HAVE___CXA_THREAD_ATEXIT_IMPL
+#if defined(HAVE___CXA_THREAD_ATEXIT_IMPL) && !defined(__WINCE__)
     return __cxa_thread_atexit_impl(dtor, obj, dso_symbol);
 #else
 #if !defined(__WINCE__)
