@@ -50,6 +50,11 @@ public:
 template <> LIBC_INLINE wchar_t ArgList::next_var<wchar_t>() {
   return static_cast<wchar_t>(va_arg(vlist, int));
 }
+// hdr/types/wchar_t.h spells wchar_t as unsigned short, which is a
+// distinct type from the builtin; %lc fetches it through this form.
+template <> LIBC_INLINE unsigned short ArgList::next_var<unsigned short>() {
+  return static_cast<unsigned short>(va_arg(vlist, int));
+}
 #endif
 
 // Used for testing things that use an ArgList when it's impossible to know what
