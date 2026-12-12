@@ -8,6 +8,8 @@ on:
       - "lld/**"
       - "compiler-rt/**"
       - "libunwind/**"
+      - "libcxx/**"
+      - "libcxxabi/**"
       - "runtimes/**"
       - "cmake/**"
       - "third-party/**"
@@ -45,6 +47,8 @@ jobs:
             cmake
             libc
             libunwind
+            libcxx
+            libcxxabi
             runtimes
             third-party
             wince-smoke
@@ -311,35 +315,14 @@ jobs:
             build-sysroot/errno.o build-sysroot/exit.o \
             build-sysroot/file.o build-sysroot/init.o \
             build-sysroot/malloc.o build-sysroot/stdio.o \
-            build-sysroot/stdlib.o build-sysroot/string.o
+            build-sysroot/stdlib.o build-sysroot/string.o \
+            build-sysroot/wchar.o
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
             build-sysroot/crt0.o | tee crt0-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w)\b" crt0-dis.txt
-      # Phase 1b: link hello against crt0 + libc-min + builtins +
-      # coredll import library (from wince-sysroot/coredll.def).
-      # Static checks only; QEMU execution reads RESULT-HELLO.TXT.
-      - name: Build hello (crt0 + libc-min link)
-        run: |
-          set -x
-          BUILTINS="$(head -1 builtins-archive.txt)" \
-            sh wince-sysroot/build-hello.sh
-          build/bin/llvm-readobj --file-headers --coff-imports \
-            build-sysroot/hello.exe | tee hello-readobj.txt
-          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-readobj.txt
-          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-readobj.txt
-          for ord in 2 4 5 6 12 163 165 166 168 170 171 173 496 516 \
-                     524 525 537 541 543 544 553 1177 1231 1492; do
-            grep -Eq "Symbol: +\(${ord}\)" hello-readobj.txt \
-              || { echo "hello missing ordinal $ord"; exit 1; }
-          done
-          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
-            build-sysroot/hello.exe | tee hello-dis.txt
-          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
-          python3 wince-smoke/check_pe.py build-sysroot/hello.exe
       # Phase 1d-4: libunwind (ARM EHABI, baremetal) standalone with
       # the just-built clang. __exidx_start/__exidx_end table lookup,
       # static only, no threads, assertions off (plain abort()).
@@ -389,6 +372,117 @@ jobs:
           ! grep -Eq " U (pthread_|dladdr|dl_iterate_phdr|EnumProcessModules|_malloca)" libunwind-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBUNWIND" > libunwind-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libunwind-dis.txt
+      # Phase 1b: link hello against crt0 + libc-min + builtins +
+      # coredll import library (from wince-sysroot/coredll.def).
+      # Static checks only; QEMU execution reads RESULT-HELLO.TXT.
+      - name: Build hello (crt0 + libc-min link)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-sysroot/build-hello.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/hello.exe | tee hello-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-readobj.txt
+          for ord in 2 4 5 6 12 163 165 166 168 170 171 173 496 516 \
+                     524 525 537 541 543 544 553 1177 1231 1492; do
+            grep -Eq "Symbol: +\(${ord}\)" hello-readobj.txt \
+              || { echo "hello missing ordinal $ord"; exit 1; }
+          done
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/hello.exe | tee hello-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/hello.exe
+      # Phase 1d-5: minimal libc++abi (ARM EHABI, baremetal) via the
+      # runtimes build; only cxxabi_static is built (no libc++.a yet).
+      - name: Build libc++abi (armv5te-unknown-wince, EHABI baremetal)
+        run: |
+          set -x
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          LIBC_INC="$GITHUB_WORKSPACE/wince-sysroot/libc-min/include"
+          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -funwind-tables -nostdlibinc -I$LIBC_INC -I$SYSROOT_INC"
+          cmake -S runtimes -B build-runtimes -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" \
+            -DLIBUNWIND_IS_BAREMETAL=ON \
+            -DLIBUNWIND_ENABLE_SHARED=OFF \
+            -DLIBUNWIND_ENABLE_THREADS=OFF \
+            -DLIBUNWIND_USE_COMPILER_RT=ON \
+            -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
+            -DLIBCXXABI_BAREMETAL=ON \
+            -DLIBCXXABI_ENABLE_SHARED=OFF \
+            -DLIBCXXABI_ENABLE_STATIC=ON \
+            -DLIBCXXABI_ENABLE_EXCEPTIONS=ON \
+            -DLIBCXXABI_ENABLE_THREADS=OFF \
+            -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+            -DLIBCXXABI_ENABLE_STATIC_UNWINDER=OFF \
+            -DLIBCXXABI_USE_COMPILER_RT=ON \
+            -DLIBCXXABI_ENABLE_ASSERTIONS=OFF \
+            -DLIBCXXABI_INCLUDE_TESTS=OFF \
+            -DLIBCXX_ENABLE_SHARED=OFF \
+            -DLIBCXX_ENABLE_STATIC=ON \
+            -DLIBCXX_ENABLE_EXCEPTIONS=ON \
+            -DLIBCXX_ENABLE_RTTI=ON \
+            -DLIBCXX_ENABLE_THREADS=OFF \
+            -DLIBCXX_ENABLE_MONOTONIC_CLOCK=OFF \
+            -DLIBCXX_ENABLE_FILESYSTEM=OFF \
+            -DLIBCXX_ENABLE_RANDOM_DEVICE=OFF \
+            -DLIBCXX_ENABLE_LOCALIZATION=OFF \
+            -DLIBCXX_ENABLE_UNICODE=OFF \
+            -DLIBCXX_ENABLE_WIDE_CHARACTERS=ON \
+            -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+            -DLIBCXX_INCLUDE_TESTS=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-runtimes --target cxxabi_static -j "$(nproc)"
+          find build-runtimes -name "libc++abi.a" | tee libcxxabi-archive.txt
+          test -s libcxxabi-archive.txt
+      - name: Verify libc++abi archive (personality, no desktop deps)
+        run: |
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)"
+          build/bin/llvm-nm "$LIBCXXABI" > libcxxabi-nm.txt
+          for sym in __gxx_personality_v0 __cxa_throw __cxa_begin_catch \
+                     __cxa_end_catch __cxa_end_cleanup __cxa_rethrow \
+                     __cxa_allocate_exception __cxa_free_exception \
+                     __cxa_guard_acquire _ZSt9terminatev _ZTIi _ZTId; do
+            grep -Eq " [TW] ${sym}$" libcxxabi-nm.txt || { echo "missing $sym"; exit 1; }
+          done
+          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_)" libcxxabi-nm.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXXABI" > libcxxabi-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxxabi-dis.txt
+      # Phase 1d-4/1d-5: throw/catch self-check linked against the
+      # real libunwind personalities + libc++abi (no stubs).
+      - name: Build ehabi-run (throw/catch, real personalities)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+            sh wince-smoke/build-ehabi-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/ehabi-run.exe | tee ehabi-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" ehabi-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" ehabi-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" ehabi-run-readobj.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/ehabi-run.exe > ehabi-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" ehabi-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/ehabi-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/ehabi-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -409,3 +503,5 @@ jobs:
             build-sysroot/hello.exe
             hello-readobj.txt
             libunwind-nm.txt
+            libcxxabi-nm.txt
+            build-sysroot/ehabi-run.exe

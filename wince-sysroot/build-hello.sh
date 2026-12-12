@@ -25,10 +25,8 @@
 # library, but llvm-dlltool is already built and used by the smoke
 # tests, so it is the one used here.)
 #
-# crt/ehabi_personality_stub.c is linked explicitly and temporarily:
-# EHABI .exidx entries can reference __aeabi_unwind_cpp_pr0/1/2,
-# whose real provider (libunwind, Phase 1d-4) does not exist yet.
-# Drop it from this link line when libunwind lands.
+# EHABI .exidx entries reference __aeabi_unwind_cpp_pr0/1/2 from
+# libunwind (Phase 1d-4), linked via $LIBUNWIND.
 #
 # Archive order: crt and libc-min reference each other (crt's argv
 # uses malloc; libc-min's file layer uses crt's UTF conversion), so
@@ -44,6 +42,7 @@ CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 OUT_DIR=${OUT_DIR:-build-sysroot}
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
+: "${LIBUNWIND:?set LIBUNWIND to the libunwind archive path}"
 
 mkdir -p "$OUT_DIR"
 
@@ -53,19 +52,14 @@ INCLUDES="-nostdlibinc -I$SCRIPT_DIR/libc-min/include -I$SCRIPT_DIR/include"
 # shellcheck disable=SC2086
 "$CLANG" $TARGET $INCLUDES -fno-builtin -Wall -Wextra \
   -c "$SCRIPT_DIR/hello.c" -o "$OUT_DIR/hello.o"
-# shellcheck disable=SC2086
-"$CLANG" $TARGET $INCLUDES -fno-builtin -Wall -Wextra \
-  -c "$SCRIPT_DIR/crt/ehabi_personality_stub.c" \
-  -o "$OUT_DIR/ehabi_personality_stub.o"
-
 "$DLLTOOL" -m arm -d "$SCRIPT_DIR/coredll.def" -l "$OUT_DIR/coredll.lib"
 
 # shellcheck disable=SC2086
 "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
   -o "$OUT_DIR/hello.exe" \
-  "$OUT_DIR/hello.o" "$OUT_DIR/ehabi_personality_stub.o" \
+  "$OUT_DIR/hello.o" \
   "$CRT_LIB" "$LIBC_LIB" "$CRT_LIB" "$LIBC_LIB" \
-  "$BUILTINS" "$OUT_DIR/coredll.lib" \
+  "$LIBUNWIND" "$BUILTINS" "$OUT_DIR/coredll.lib" \
   -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0
 
 echo "built $OUT_DIR/hello.exe"
