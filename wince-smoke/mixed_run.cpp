@@ -408,17 +408,40 @@ int main() {
           mixed_dtor_log);
   fflush(f);
 
+  // The Guard in arm_thrower/thumb_internal_catch is destroyed on
+  // the normal-return path too, so the positive call appends the
+  // same dtor log entry as the throwing call.  Reset between the
+  // two calls and check the log after each, instead of expecting
+  // a single entry after both.
   mixed_dtor_reset();
-  if (thumb_catcher(-7) != -7 || thumb_catcher(3) != 3)
+  int catcher_neg = thumb_catcher(-7);
+  int catcher_neg_dtor_ok = strcmp(mixed_dtor_log, "a") == 0;
+  mixed_dtor_reset();
+  int catcher_pos = thumb_catcher(3);
+  int catcher_pos_dtor_ok = strcmp(mixed_dtor_log, "a") == 0;
+  if (catcher_neg != -7 || catcher_pos != 3 || !catcher_neg_dtor_ok ||
+      !catcher_pos_dtor_ok)
     fail_mask |= CHK_EXC_ARM_TO_THUMB;
-  if (strcmp(mixed_dtor_log, "a") != 0)
-    fail_mask |= CHK_EXC_ARM_TO_THUMB;
+  fprintf(f, "step exc arm->thumb catcher_neg=%d catcher_pos=%d "
+             "dtor_neg_ok=%d dtor_pos_ok=%d dtor=%s fail=0x%x\n",
+          catcher_neg, catcher_pos, catcher_neg_dtor_ok,
+          catcher_pos_dtor_ok, mixed_dtor_log, fail_mask);
+  fflush(f);
 
   mixed_dtor_reset();
-  if (thumb_internal_catch(-9) != -9 || thumb_internal_catch(4) != 4)
+  int internal_neg = thumb_internal_catch(-9);
+  int internal_neg_dtor_ok = strcmp(mixed_dtor_log, "i") == 0;
+  mixed_dtor_reset();
+  int internal_pos = thumb_internal_catch(4);
+  int internal_pos_dtor_ok = strcmp(mixed_dtor_log, "i") == 0;
+  if (internal_neg != -9 || internal_pos != 4 || !internal_neg_dtor_ok ||
+      !internal_pos_dtor_ok)
     fail_mask |= CHK_EXC_THUMB_INTERNAL;
-  if (strcmp(mixed_dtor_log, "i") != 0)
-    fail_mask |= CHK_EXC_THUMB_INTERNAL;
+  fprintf(f, "step exc thumb-internal internal_neg=%d internal_pos=%d "
+             "dtor_neg_ok=%d dtor_pos_ok=%d dtor=%s fail=0x%x\n",
+          internal_neg, internal_pos, internal_neg_dtor_ok,
+          internal_pos_dtor_ok, mixed_dtor_log, fail_mask);
+  fflush(f);
   fprintf(f, "step exc done fail=0x%x\n", fail_mask);
   fflush(f);
 
