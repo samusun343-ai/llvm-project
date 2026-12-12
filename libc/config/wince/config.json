@@ -13,8 +13,8 @@
   },
   "threads": {
     "LIBC_CONF_THREAD_MODE": {
-      "doc": "Start single-threaded for internal mutexes (File/stdio/atexit locks are no-ops). Switch to PLATFORM together with the pthread layer (design/libc-migration.md stage L4), that switch changes lock semantics and is measured on its own.",
-      "value": "LIBC_THREAD_MODE_SINGLE"
+      "doc": "Platform mutexes since stage L4 (CRITICAL_SECTION, threads/wince). File/stdio/atexit locks are real and recursive for the owning thread, where SINGLE made them no-ops. The switch was measured on its own before the pthread entrypoints were added.",
+      "value": "LIBC_THREAD_MODE_PLATFORM"
     }
   },
   "codegen": {

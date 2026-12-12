@@ -9,7 +9,9 @@
 #ifndef LLVM_LIBC_MACROS_SCHED_MACROS_H
 #define LLVM_LIBC_MACROS_SCHED_MACROS_H
 
-#ifdef __linux__
+#if defined(__WINCE__)
+#include "wince/sched-macros.h"
+#elif defined(__linux__)
 #include "linux/sched-macros.h"
 #endif
 

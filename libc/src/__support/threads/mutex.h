@@ -40,7 +40,9 @@
 // few global locks. So, to avoid static initialization order fiasco, we
 // want the constructors of the Mutex classes to be constexprs.
 
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__WINCE__)
+#include "src/__support/threads/wince/mutex.h"
+#elif defined(__linux__) || defined(__APPLE__)
 #include "src/__support/threads/unix_mutex.h"
 #endif
 

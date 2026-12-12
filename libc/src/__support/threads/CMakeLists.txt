@@ -96,6 +96,18 @@ if(TARGET libc.src.__support.threads.${LIBC_TARGET_OS}.futex_utils)
       .mutex
       libc.src.__support.CPP.mutex
   )
+elseif(LIBC_TARGET_OS STREQUAL "wince")
+  # Stage L4: platform Mutex over CRITICAL_SECTION (threads/wince).
+  # File/stdio/atexit locking becomes real with
+  # LIBC_THREAD_MODE_PLATFORM; see design/libc-migration.md.
+  add_header_library(
+    mutex
+    HDRS
+      mutex.h
+    DEPENDS
+      .mutex_common
+      .wince.mutex
+  )
 elseif(NOT (LIBC_CONF_THREAD_MODE STREQUAL LIBC_THREAD_MODE_PLATFORM))
   add_header_library(
     mutex

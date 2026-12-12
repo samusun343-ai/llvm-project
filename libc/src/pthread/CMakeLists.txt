@@ -1,3 +1,112 @@
+# WinCE (stage L4): the pthread layer is the ported libc-min
+# implementation in src/__support/threads/wince/, not the
+# futex/Thread-based one below.
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_subdirectory(wince)
+  foreach(pthread_entrypoint
+            pthread_create
+            pthread_join
+            pthread_detach
+            pthread_exit
+            pthread_self
+            pthread_equal
+            pthread_getcpuclockid
+            pthread_atfork
+            pthread_getattr_np
+            pthread_getname_np
+            pthread_setname_np
+            pthread_getthreadid_np
+            pthread_getunique_np
+            pthread_attr_init
+            pthread_attr_destroy
+            pthread_attr_setdetachstate
+            pthread_attr_getdetachstate
+            pthread_attr_setstacksize
+            pthread_attr_getstacksize
+            pthread_attr_setguardsize
+            pthread_attr_getguardsize
+            pthread_attr_setinheritsched
+            pthread_attr_getinheritsched
+            pthread_attr_setschedpolicy
+            pthread_attr_getschedpolicy
+            pthread_attr_setschedparam
+            pthread_attr_getschedparam
+            pthread_attr_setscope
+            pthread_attr_getscope
+            pthread_attr_setstack
+            pthread_attr_getstack
+            pthread_mutex_init
+            pthread_mutex_destroy
+            pthread_mutex_lock
+            pthread_mutex_trylock
+            pthread_mutex_timedlock
+            pthread_mutex_clocklock
+            pthread_mutex_unlock
+            pthread_mutexattr_init
+            pthread_mutexattr_destroy
+            pthread_mutexattr_settype
+            pthread_mutexattr_gettype
+            pthread_mutexattr_setpshared
+            pthread_mutexattr_getpshared
+            pthread_mutexattr_setrobust
+            pthread_mutexattr_getrobust
+            pthread_cond_init
+            pthread_cond_destroy
+            pthread_cond_wait
+            pthread_cond_timedwait
+            pthread_cond_clockwait
+            pthread_cond_signal
+            pthread_cond_broadcast
+            pthread_condattr_init
+            pthread_condattr_destroy
+            pthread_condattr_setpshared
+            pthread_condattr_getpshared
+            pthread_condattr_setclock
+            pthread_condattr_getclock
+            pthread_rwlock_init
+            pthread_rwlock_destroy
+            pthread_rwlock_rdlock
+            pthread_rwlock_tryrdlock
+            pthread_rwlock_timedrdlock
+            pthread_rwlock_clockrdlock
+            pthread_rwlock_wrlock
+            pthread_rwlock_trywrlock
+            pthread_rwlock_timedwrlock
+            pthread_rwlock_clockwrlock
+            pthread_rwlock_unlock
+            pthread_rwlockattr_init
+            pthread_rwlockattr_destroy
+            pthread_rwlockattr_setpshared
+            pthread_rwlockattr_getpshared
+            pthread_rwlockattr_setkind_np
+            pthread_rwlockattr_getkind_np
+            pthread_once
+            pthread_key_create
+            pthread_key_delete
+            pthread_getspecific
+            pthread_setspecific
+            __pthread_cleanup_push
+            __pthread_cleanup_pop
+            pthread_spin_init
+            pthread_spin_destroy
+            pthread_spin_lock
+            pthread_spin_trylock
+            pthread_spin_unlock
+            pthread_barrier_init
+            pthread_barrier_wait
+            pthread_barrier_destroy
+            pthread_barrierattr_init
+            pthread_barrierattr_destroy
+            pthread_barrierattr_getpshared
+            pthread_barrierattr_setpshared)
+    add_entrypoint_object(
+      ${pthread_entrypoint}
+      ALIAS
+      DEPENDS
+        .wince.${pthread_entrypoint}
+    )
+  endforeach()
+else()
 add_entrypoint_object(
   pthread_attr_init
   SRCS
@@ -940,3 +1049,5 @@ add_entrypoint_object(
     libc.src.__support.threads.fork_callbacks
     libc.src.errno.errno
 )
+
+endif()

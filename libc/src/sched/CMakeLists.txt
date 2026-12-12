@@ -1,3 +1,17 @@
+# WinCE (stage L4) provides only sched_yield and the priority
+# queries; the affinity/cpu-set surface below is linux-only.
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_subdirectory(wince)
+  foreach(sched_entrypoint sched_yield sched_get_priority_max
+                           sched_get_priority_min)
+    add_entrypoint_object(
+      ${sched_entrypoint}
+      ALIAS
+      DEPENDS
+        .wince.${sched_entrypoint}
+    )
+  endforeach()
+else()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
   add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/${LIBC_TARGET_OS})
 endif()
@@ -162,3 +176,5 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.__sched_xorcpuset
 )
+
+endif()

@@ -1,4 +1,4 @@
-//===-- Definition of pthread_spinlock_t type -----------------------------===//
+//===-- Definition of pthread_spinlock_t type ---------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -8,10 +8,19 @@
 
 #ifndef LLVM_LIBC_TYPES_PTHREAD_SPINLOCK_T_H
 #define LLVM_LIBC_TYPES_PTHREAD_SPINLOCK_T_H
+
+#ifdef __WINCE__
+typedef struct {
+  volatile unsigned int __lock; // 0=free, 1=held (CAS)
+  void *__owner;                // pthread_t, for trylock diagnostics
+  int __pshared;
+} pthread_spinlock_t;
+#else
 #include "pid_t.h"
 typedef struct {
   unsigned char __lockword;
   pid_t __owner;
 } pthread_spinlock_t;
+#endif
 
 #endif // LLVM_LIBC_TYPES_PTHREAD_SPINLOCK_T_H

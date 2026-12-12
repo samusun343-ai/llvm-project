@@ -942,10 +942,10 @@ struct DlHandle {
   bool is_main;
 };
 
-// dlerror state is process-wide here (libc-min used thread_local;
-// the pthread stage L4 revisits TLS in the OS layer).
-char dl_error_buf[256];
-bool dl_error_set = false;
+// Per-thread since stage L4 (emutls): dlerror state must not leak
+// between threads, matching libc-min.
+thread_local char dl_error_buf[256];
+thread_local bool dl_error_set = false;
 
 void dl_set_error(const char *what, const char *name) {
   char *w = dl_error_buf;

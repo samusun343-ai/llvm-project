@@ -1,4 +1,4 @@
-//===-- Definition of pthread_mutexattr_t type ----------------------------===//
+//===-- Definition of pthread_mutexattr_t type --------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -9,8 +9,17 @@
 #ifndef LLVM_LIBC_TYPES_PTHREAD_MUTEXATTR_T_H
 #define LLVM_LIBC_TYPES_PTHREAD_MUTEXATTR_T_H
 
+#ifdef __WINCE__
+// libc-min field order; __robust appended (stored, stalled only).
+typedef struct {
+  int __type;
+  int __pshared;
+  int __robust;
+} pthread_mutexattr_t;
+#else
 // pthread_mutexattr_t is a collection bit mapped flags. The mapping is internal
 // detail of the libc implementation.
 typedef unsigned int pthread_mutexattr_t;
+#endif
 
 #endif // LLVM_LIBC_TYPES_PTHREAD_MUTEXATTR_T_H

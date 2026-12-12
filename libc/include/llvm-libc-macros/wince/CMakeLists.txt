@@ -63,3 +63,9 @@ add_header(
   HDR
     sys-wait-macros.h
 )
+
+add_header(
+  sched_macros
+  HDR
+    sched-macros.h
+)

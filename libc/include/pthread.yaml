@@ -34,6 +34,26 @@ macros:
     macro_header: pthread-macros.h
   - macro_name: "PTHREAD_RWLOCK_INITIALIZER"
     macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_INHERIT_SCHED"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_EXPLICIT_SCHED"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_SCOPE_SYSTEM"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_SCOPE_PROCESS"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_KEYS_MAX"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_DESTRUCTOR_ITERATIONS"
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP"
+    standards:
+      - gnu
+    macro_header: pthread-macros.h
+  - macro_name: "PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP"
+    standards:
+      - gnu
+    macro_header: pthread-macros.h
   - macro_name: "PTHREAD_STACK_MIN"
     standards:
       - gnu
@@ -51,6 +71,11 @@ macros:
       - gnu
     macro_header: pthread-macros.h
 types:
+  - type_name: clockid_t
+  - type_name: size_t
+  - type_name: struct_sched_param
+  - type_name: struct_timespec
+  - type_name: struct___pthread_cleanup_buffer
   - type_name: pthread_t
   - type_name: pthread_once_t
   - type_name: pthread_mutex_t
@@ -312,9 +337,9 @@ functions:
   - name: pthread_barrier_init
     return_type: int
     arguments:
-      - type: pthread_barrier_t *__restrict
+      - type: pthread_barrier_t *
       - type: const pthread_barrierattr_t *__restrict
-      - type: int
+      - type: unsigned int
   - name: pthread_barrier_wait
     return_type: int
     arguments:
@@ -388,8 +413,8 @@ functions:
       - gnu
     return_type: int
     arguments:
-      - type: pthread_rwlockattr_t *
-      - type: int *
+      - type: const pthread_rwlockattr_t *__restrict
+      - type: int *__restrict
   - name: pthread_rwlockattr_getpshared
     return_type: int
     arguments:
@@ -461,3 +486,85 @@ functions:
     arguments:
       - type: const pthread_t *__restrict
       - type: pthread_id_np_t *__restrict
+
+  - name: pthread_attr_getinheritsched
+    return_type: int
+    arguments:
+      - type: const pthread_attr_t *
+      - type: int *
+  - name: pthread_attr_setinheritsched
+    return_type: int
+    arguments:
+      - type: pthread_attr_t *
+      - type: int
+  - name: pthread_attr_getschedpolicy
+    return_type: int
+    arguments:
+      - type: const pthread_attr_t *
+      - type: int *
+  - name: pthread_attr_setschedpolicy
+    return_type: int
+    arguments:
+      - type: pthread_attr_t *
+      - type: int
+  - name: pthread_attr_getscope
+    return_type: int
+    arguments:
+      - type: const pthread_attr_t *
+      - type: int *
+  - name: pthread_attr_setscope
+    return_type: int
+    arguments:
+      - type: pthread_attr_t *
+      - type: int
+  - name: pthread_mutex_timedlock
+    return_type: int
+    arguments:
+      - type: pthread_mutex_t *__restrict
+      - type: const struct timespec *__restrict
+  - name: pthread_mutex_clocklock
+    standards:
+      - gnu
+    return_type: int
+    arguments:
+      - type: pthread_mutex_t *__restrict
+      - type: clockid_t
+      - type: const struct timespec *__restrict
+  - name: pthread_getcpuclockid
+    return_type: int
+    arguments:
+      - type: pthread_t
+      - type: clockid_t *
+  - name: pthread_barrierattr_init
+    return_type: int
+    arguments:
+      - type: pthread_barrierattr_t *
+  - name: pthread_barrierattr_destroy
+    return_type: int
+    arguments:
+      - type: pthread_barrierattr_t *
+  - name: pthread_barrierattr_getpshared
+    return_type: int
+    arguments:
+      - type: const pthread_barrierattr_t *
+      - type: int *
+  - name: pthread_barrierattr_setpshared
+    return_type: int
+    arguments:
+      - type: pthread_barrierattr_t *
+      - type: int
+  - name: __pthread_cleanup_push
+    standards:
+      - llvm_libc_ext
+    return_type: void
+    arguments:
+      - type: struct __pthread_cleanup_buffer *
+      - type: __pthread_tss_dtor_t
+      - type: void *
+  - name: __pthread_cleanup_pop
+    standards:
+      - llvm_libc_ext
+    return_type: void
+    arguments:
+      - type: struct __pthread_cleanup_buffer *
+      - type: int

@@ -110,6 +110,29 @@ struct CRITICAL_SECTION {
   void *opaque[16];
 };
 
+// EventModify actions and the infinite wait timeout.
+inline constexpr DWORD EVENT_RESET = 1u;
+inline constexpr DWORD EVENT_PULSE = 2u;
+inline constexpr DWORD EVENT_SET = 3u;
+inline constexpr DWORD WAIT_INFINITE = 0xFFFFFFFFu;
+inline constexpr DWORD WAIT_OBJECT_0 = 0u;
+inline constexpr DWORD WAIT_TIMEOUT = 258u;
+
+// MEMORY_BASIC_INFORMATION in the Win32 contract layout.  The
+// pthread layer walks the allocation containing the current stack
+// pointer to learn the thread's stack extent for emutls
+// registration; whether WinCE fills every field identically is
+// unmeasured, so callers validate and fall back to an estimate.
+struct MEMORY_BASIC_INFORMATION {
+  void *base_address;
+  void *allocation_base;
+  DWORD allocation_protect;
+  size_t region_size;
+  DWORD state;
+  DWORD protect;
+  DWORD type;
+};
+
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
 
@@ -290,6 +313,40 @@ InterlockedExchange(volatile int32_t *target, int32_t value); // @12
 LIBC_WINCE_API int32_t InterlockedCompareExchange(volatile int32_t *target,
                                                   int32_t exchange,
                                                   int32_t comparand); // @1492
+LIBC_WINCE_API int32_t
+TryEnterCriticalSection(LIBC_NAMESPACE::wince::CRITICAL_SECTION *cs); // @1233
+LIBC_WINCE_API int32_t
+InterlockedDecrement(volatile int32_t *target); // @11
+LIBC_WINCE_API int32_t
+InterlockedIncrement(volatile int32_t *target); // @10
+
+// Threads and events.  There is no SetEvent: EventModify with
+// action 3 is the set operation (1=reset, 2=pulse).
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+CreateThread(void *security, size_t stack_size,
+             LIBC_NAMESPACE::wince::DWORD (*start)(void *), void *param,
+             LIBC_NAMESPACE::wince::DWORD flags,
+             LIBC_NAMESPACE::wince::DWORD *thread_id); // @492
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD
+WaitForSingleObject(LIBC_NAMESPACE::wince::HANDLE handle,
+                    LIBC_NAMESPACE::wince::DWORD timeout_ms); // @497
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+CreateEventW(void *security, LIBC_NAMESPACE::wince::BOOL manual_reset,
+             LIBC_NAMESPACE::wince::BOOL initial_state,
+             const LIBC_NAMESPACE::wince::WCHAR *name); // @495
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+EventModify(LIBC_NAMESPACE::wince::HANDLE event,
+            LIBC_NAMESPACE::wince::DWORD action); // @494
+LIBC_WINCE_API size_t
+VirtualQuery(const void *addr,
+             LIBC_NAMESPACE::wince::MEMORY_BASIC_INFORMATION *info,
+             size_t info_size); // @527
+
+// compiler-rt emutls thread registration (stack-range keyed; there
+// is no TlsAlloc).  Returns an opaque handle, or NULL when the range
+// overlaps an existing registration.
+void *__wince_emutls_register_thread(void *stack_low, void *stack_high);
+void __wince_emutls_unregister_thread(void *handle);
 
 // UTF-16 <-> UTF-8 boundary conversion, provided by the crt archive
 // (wince-sysroot/crt/utfconv.c) for now; the implementation moves

@@ -1,4 +1,4 @@
-//===-- Definition of a common mutex type ---------------------------------===//
+//===-- Definition of a common mutex type -------------------------------------===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -9,14 +9,29 @@
 #ifndef LLVM_LIBC_TYPES___MUTEX_TYPE_H
 #define LLVM_LIBC_TYPES___MUTEX_TYPE_H
 
+#ifdef __WINCE__
+// WinCE mutex: an opaque CRITICAL_SECTION (64 bytes of storage, the
+// layout is OS-private) plus owner/recursion tracking, with a lazy
+// materialisation state word so PTHREAD_MUTEX_INITIALIZER (all zero
+// apart from the type) works without INIT_ONCE.  Field order and
+// sizes are the libc-min ABI; mtx_t shares this type.
+typedef struct {
+  volatile unsigned int __state; // 0=static, 1=materialising, 2=ready, 3=dead
+  union __attribute__((aligned(8))) {
+    unsigned char __cs[64];
+    void *__cs_align[8];
+  };
+  int __type;
+  void *__owner; // pthread_t of the owner, NULL when unlocked
+  unsigned int __count;
+} __mutex_type;
+#else
 #include "__futex_word.h"
 #include "pid_t.h"
 #include "size_t.h"
 
 typedef struct {
-#if defined(__linux__) || defined(__WINCE__)
-  // WinCE: storage only until the pthread stage (L4) defines the
-  // real mutex representation; sys/types.h needs the type complete.
+#if defined(__linux__)
   __futex_word __ftxw;
 #else
 #error "Mutex type not defined for the target platform."
@@ -31,5 +46,6 @@ typedef struct {
   pid_t __owner;
   size_t __lock_count;
 } __mutex_type;
+#endif
 
 #endif // LLVM_LIBC_TYPES___MUTEX_TYPE_H
