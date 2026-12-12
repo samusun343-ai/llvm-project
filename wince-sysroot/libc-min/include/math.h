@@ -237,6 +237,27 @@ long double scalbnl(long double x, int n);
 long double tgammal(long double x);
 long double truncl(long double x);
 
+/* MSVC CRT names (design/msvc.md). */
+#define _FPCLASS_SNAN 0x0001
+#define _FPCLASS_QNAN 0x0002
+#define _FPCLASS_NINF 0x0004
+#define _FPCLASS_NN 0x0008
+#define _FPCLASS_ND 0x0010
+#define _FPCLASS_NZ 0x0020
+#define _FPCLASS_PZ 0x0040
+#define _FPCLASS_PD 0x0080
+#define _FPCLASS_PN 0x0100
+#define _FPCLASS_PINF 0x0200
+int _finite(double x);
+int _isnan(double x);
+int _fpclass(double x);
+double _hypot(double x, double y);
+double _copysign(double x, double y);
+double _chgsign(double x);
+double _scalb(double x, long n);
+double _logb(double x);
+double _nextafter(double x, double y);
+
 #ifdef __cplusplus
 }
 #endif

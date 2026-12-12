@@ -1444,3 +1444,31 @@ pid_t waitpid(pid_t pid, int *status, int options) {
   return -1;
 }
 pid_t wait(int *status) { return waitpid(-1, status, 0); }
+
+/* --- direct.h / process.h MSVC CRT names (design/msvc.md) --- */
+
+int _mkdir(const char *path) { return mkdir(path, 0777); }
+int _rmdir(const char *path) { return rmdir(path); }
+char *_getcwd(char *buf, int maxlen) {
+  return getcwd(buf, maxlen > 0 ? (size_t)maxlen : 0);
+}
+int _chdir(const char *path) { return chdir(path); }
+
+/* WinCE has no drive letters.  _getdrive reports 0 ("no current
+ * drive" is not an MSVC value, but inventing C: would be worse);
+ * _chdrive always fails.  Documented in direct.h. */
+int _getdrive(void) { return 0; }
+int _chdrive(int drive) {
+  (void)drive;
+  errno = EINVAL;
+  return -1;
+}
+
+int _getpid(void) { return (int)getpid(); }
+
+/* _stat/_fstat with our struct stat layout (sys/stat.h).  This is
+ * NOT the MSVC struct _stat layout; code that includes <sys/stat.h>
+ * and uses _stat gets a consistent pair, code expecting the MSVC
+ * layout must not use these.  See design/msvc.md. */
+int _stat(const char *path, struct stat *buf) { return stat(path, buf); }
+int _fstat(int fd, struct stat *buf) { return fstat(fd, buf); }

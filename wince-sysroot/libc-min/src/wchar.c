@@ -570,3 +570,50 @@ size_t wcsftime(wchar_t *restrict s, size_t maxsize,
     s[units] = 0;
   return units;
 }
+
+/* --- MSVC CRT names (design/msvc.md).  ASCII case folding only,
+ * like _stricmp; non-ASCII units compare as themselves. --- */
+
+static wchar_t ascii_wlower(wchar_t c) {
+  return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + (L'a' - L'A')) : c;
+}
+
+int _wcsicmp(const wchar_t *s1, const wchar_t *s2) {
+  for (;;) {
+    wchar_t ca = ascii_wlower(*s1);
+    wchar_t cb = ascii_wlower(*s2);
+    if (ca != cb)
+      return ca < cb ? -1 : 1;
+    if (*s1 == 0)
+      return 0;
+    s1++;
+    s2++;
+  }
+}
+
+int _wcsnicmp(const wchar_t *s1, const wchar_t *s2, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    wchar_t ca = ascii_wlower(s1[i]);
+    wchar_t cb = ascii_wlower(s2[i]);
+    if (ca != cb)
+      return ca < cb ? -1 : 1;
+    if (s1[i] == 0)
+      return 0;
+  }
+  return 0;
+}
+
+wchar_t *_wcsdup(const wchar_t *s) { return wcsdup(s); }
+
+wchar_t *_wcslwr(wchar_t *s) {
+  for (wchar_t *p = s; *p; p++)
+    *p = ascii_wlower(*p);
+  return s;
+}
+
+wchar_t *_wcsupr(wchar_t *s) {
+  for (wchar_t *p = s; *p; p++)
+    if (*p >= L'a' && *p <= L'z')
+      *p = (wchar_t)(*p - (L'a' - L'A'));
+  return s;
+}

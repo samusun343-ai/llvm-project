@@ -45,6 +45,33 @@
 #define _UNICODE
 #endif
 
+/* Calling-convention spellings.  On ARM Windows CE there is one
+ * calling convention; __stdcall/__cdecl are accepted and ignored
+ * by the compiler (WinCEARMTargetInfo::checkCallingConvention),
+ * exactly as MSVC treats them on ARM.  Defining WINAPI as
+ * __stdcall keeps MSVC-style declarations source-compatible. */
+#ifndef WINAPI
+#define WINAPI __stdcall
+#endif
+#ifndef CALLBACK
+#define CALLBACK __stdcall
+#endif
+#ifndef APIENTRY
+#define APIENTRY WINAPI
+#endif
+#ifndef WINAPIV
+#define WINAPIV __cdecl
+#endif
+#ifndef PASCAL
+#define PASCAL __stdcall
+#endif
+#ifndef FAR
+#define FAR
+#endif
+#ifndef NEAR
+#define NEAR
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

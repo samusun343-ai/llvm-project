@@ -130,6 +130,15 @@ int asprintf(char **__restrict__ strp, const char *__restrict__ format, ...);
 int vasprintf(char **__restrict__ strp, const char *__restrict__ format,
               va_list ap);
 
+/* MSVC CRT names (design/msvc.md).  _snprintf/_vsnprintf keep
+ * MSVC truncation semantics: -1 return and no NUL termination
+ * when the output does not fit. */
+int _snprintf(char *__restrict__ str, size_t count,
+              const char *__restrict__ format, ...);
+int _vsnprintf(char *__restrict__ str, size_t count,
+               const char *__restrict__ format, va_list ap);
+int _fileno(FILE *stream);
+
 #ifdef __cplusplus
 }
 #endif

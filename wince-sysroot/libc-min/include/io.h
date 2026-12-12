@@ -48,6 +48,16 @@ int _isatty(int fd);
 int _unlink(const char *path);
 int _setmode(int fd, int mode);
 
+long _filelength(int fd);
+long long _filelengthi64(int fd);
+long _tell(int fd);
+long long _telli64(int fd);
+int _eof(int fd);
+int _chsize(int fd, long size);
+int _dup(int fd);
+int _dup2(int oldfd, int newfd);
+int _pipe(int pipefd[2], unsigned int psize, int mode);
+
 #ifdef __cplusplus
 }
 #endif

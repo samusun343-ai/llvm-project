@@ -80,6 +80,10 @@ extern "C" {
 int stat(const char *path, struct stat *buf);
 int lstat(const char *path, struct stat *buf);
 int fstat(int fd, struct stat *buf);
+/* MSVC CRT names, but with this header's struct stat layout --
+ * NOT the MSVC struct _stat layout (design/msvc.md). */
+int _stat(const char *path, struct stat *buf);
+int _fstat(int fd, struct stat *buf);
 int fstatat(int dirfd, const char *path, struct stat *buf, int flags);
 int mkdir(const char *path, mode_t mode);
 int mkdirat(int dirfd, const char *path, mode_t mode);

@@ -278,3 +278,83 @@ void *memccpy(void *restrict dest, const void *restrict src, int c,
   }
   return NULL;
 }
+
+/* --- MSVC CRT names (design/msvc.md) --- */
+/* Case folding is ASCII-only, matching the C-locale behaviour of
+ * the rest of this libc; bytes >= 0x80 compare as themselves. */
+
+static int ascii_lower(int c) {
+  return (c >= 'A' && c <= 'Z') ? c + ('a' - 'A') : c;
+}
+
+int _stricmp(const char *s1, const char *s2) {
+  const unsigned char *a = (const unsigned char *)s1;
+  const unsigned char *b = (const unsigned char *)s2;
+  for (;;) {
+    int ca = ascii_lower(*a);
+    int cb = ascii_lower(*b);
+    if (ca != cb)
+      return ca - cb;
+    if (*a == 0)
+      return 0;
+    a++;
+    b++;
+  }
+}
+
+int _strnicmp(const char *s1, const char *s2, size_t n) {
+  const unsigned char *a = (const unsigned char *)s1;
+  const unsigned char *b = (const unsigned char *)s2;
+  for (size_t i = 0; i < n; i++) {
+    int ca = ascii_lower(a[i]);
+    int cb = ascii_lower(b[i]);
+    if (ca != cb)
+      return ca - cb;
+    if (a[i] == 0)
+      return 0;
+  }
+  return 0;
+}
+
+int strcasecmp(const char *s1, const char *s2) { return _stricmp(s1, s2); }
+int strncasecmp(const char *s1, const char *s2, size_t n) {
+  return _strnicmp(s1, s2, n);
+}
+
+int _memicmp(const void *s1, const void *s2, size_t n) {
+  const unsigned char *a = (const unsigned char *)s1;
+  const unsigned char *b = (const unsigned char *)s2;
+  for (size_t i = 0; i < n; i++) {
+    int ca = ascii_lower(a[i]);
+    int cb = ascii_lower(b[i]);
+    if (ca != cb)
+      return ca - cb;
+  }
+  return 0;
+}
+
+char *_strdup(const char *s) { return strdup(s); }
+
+char *_strlwr(char *s) {
+  for (char *p = s; *p; p++)
+    if (*p >= 'A' && *p <= 'Z')
+      *p = (char)(*p + ('a' - 'A'));
+  return s;
+}
+
+char *_strupr(char *s) {
+  for (char *p = s; *p; p++)
+    if (*p >= 'a' && *p <= 'z')
+      *p = (char)(*p - ('a' - 'A'));
+  return s;
+}
+
+char *_strrev(char *s) {
+  size_t len = strlen(s);
+  for (size_t i = 0; i < len / 2; i++) {
+    char tmp = s[i];
+    s[i] = s[len - 1 - i];
+    s[len - 1 - i] = tmp;
+  }
+  return s;
+}

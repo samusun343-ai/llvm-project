@@ -146,6 +146,13 @@ int vwprintf(const wchar_t *__restrict__ format, va_list ap);
 int vswprintf(wchar_t *__restrict__ s, size_t n,
               const wchar_t *__restrict__ format, va_list ap);
 
+/* MSVC CRT names (design/msvc.md).  ASCII case folding only. */
+int _wcsicmp(const wchar_t *s1, const wchar_t *s2);
+int _wcsnicmp(const wchar_t *s1, const wchar_t *s2, size_t n);
+wchar_t *_wcsdup(const wchar_t *s);
+wchar_t *_wcslwr(wchar_t *s);
+wchar_t *_wcsupr(wchar_t *s);
+
 #ifdef __cplusplus
 }
 #endif

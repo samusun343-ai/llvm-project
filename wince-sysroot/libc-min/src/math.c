@@ -475,3 +475,35 @@ long double remquol(long double x, long double y, int *quo) {
 }
 long double scalbnl(long double x, int n) { return scalbn(x, n); }
 long double scalblnl(long double x, long n) { return scalbln(x, n); }
+
+/* --- MSVC CRT names (design/msvc.md) --- */
+
+int _finite(double x) { return isfinite(x) ? 1 : 0; }
+int _isnan(double x) { return isnan(x) ? 1 : 0; }
+
+/* _fpclass return values are the _FPCLASS_* constants in math.h
+ * (same numbering MSVC uses). */
+int _fpclass(double x) {
+  uint64_t u = dbits(x);
+  int sign = (u >> 63) != 0;
+  uint64_t exp = (u >> 52) & 0x7ff;
+  uint64_t frac = u & ((1ULL << 52) - 1);
+  if (exp == 0x7ff) {
+    if (frac == 0)
+      return sign ? _FPCLASS_NINF : _FPCLASS_PINF;
+    return (frac >> 51) ? _FPCLASS_QNAN : _FPCLASS_SNAN;
+  }
+  if (exp == 0) {
+    if (frac == 0)
+      return sign ? _FPCLASS_NZ : _FPCLASS_PZ;
+    return sign ? _FPCLASS_ND : _FPCLASS_PD;
+  }
+  return sign ? _FPCLASS_NN : _FPCLASS_PN;
+}
+
+double _hypot(double x, double y) { return hypot(x, y); }
+double _copysign(double x, double y) { return copysign(x, y); }
+double _chgsign(double x) { return -x; }
+double _scalb(double x, long n) { return scalbn(x, (int)n); }
+double _logb(double x) { return logb(x); }
+double _nextafter(double x, double y) { return nextafter(x, y); }

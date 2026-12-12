@@ -1654,3 +1654,48 @@ int flock(int fd, int operation) {
   errno = ENOLCK;
   return -1;
 }
+
+/* --- io.h MSVC CRT additions (design/msvc.md) --- */
+
+#include <sys/stat.h>
+
+long long _filelengthi64(int fd) {
+  struct stat st;
+  if (fstat(fd, &st) != 0)
+    return -1;
+  return st.st_size;
+}
+
+long _filelength(int fd) {
+  long long n = _filelengthi64(fd);
+  return n < 0 ? -1L : (long)n;
+}
+
+long long _telli64(int fd) {
+  off_t r = lseek(fd, 0, SEEK_CUR);
+  return r < 0 ? -1LL : (long long)r;
+}
+
+long _tell(int fd) {
+  long long r = _telli64(fd);
+  return r < 0 ? -1L : (long)r;
+}
+
+int _eof(int fd) {
+  long long pos = _telli64(fd);
+  long long len = _filelengthi64(fd);
+  if (pos < 0 || len < 0)
+    return -1;
+  return pos >= len ? 1 : 0;
+}
+
+int _chsize(int fd, long size) { return ftruncate(fd, size); }
+
+int _dup(int fd) { return dup(fd); }
+int _dup2(int oldfd, int newfd) { return dup2(oldfd, newfd); }
+
+int _pipe(int pipefd[2], unsigned int psize, int mode) {
+  (void)psize; /* loopback socketpair buffer size is not tunable */
+  (void)mode;  /* everything is binary */
+  return pipe(pipefd);
+}

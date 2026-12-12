@@ -1569,3 +1569,48 @@ int ftrylockfile(FILE *stream) {
   return 0;
 }
 void funlockfile(FILE *stream) { (void)stream; }
+
+/* --- MSVC CRT names (design/msvc.md) --- */
+
+/* _snprintf/_vsnprintf keep MSVC semantics, which differ from
+ * C99 snprintf: if the output does not fit (including the NUL),
+ * the buffer holds the first count bytes with NO terminating
+ * NUL and the return value is -1.  Code written against MSVC
+ * relies on exactly this. */
+int _vsnprintf(char *restrict str, size_t count,
+               const char *restrict format, va_list ap) {
+  if (count == 0)
+    return -1;
+  va_list aq;
+  va_copy(aq, ap);
+  int rc = vsnprintf(str, count, format, ap);
+  if (rc < 0 || (size_t)rc >= count) {
+    /* vsnprintf NUL-terminated at count-1; MSVC would have
+     * stored count characters.  Re-run into a scratch buffer
+     * only when needed to recover that last byte. */
+    if (rc >= 0) {
+      size_t need = (size_t)rc + 1;
+      char *tmp = (char *)malloc(need);
+      if (tmp != NULL) {
+        vsnprintf(tmp, need, format, aq);
+        memcpy(str, tmp, count);
+        free(tmp);
+      }
+    }
+    va_end(aq);
+    return -1;
+  }
+  va_end(aq);
+  return rc;
+}
+
+int _snprintf(char *restrict str, size_t count,
+              const char *restrict format, ...) {
+  va_list ap;
+  va_start(ap, format);
+  int rc = _vsnprintf(str, count, format, ap);
+  va_end(ap);
+  return rc;
+}
+
+int _fileno(FILE *stream) { return fileno(stream); }

@@ -456,3 +456,31 @@ int gettimeofday(struct timeval *tv, struct timezone *tz) {
   }
   return 0;
 }
+
+/* --- MSVC CRT names (design/msvc.md).  The underscore variables
+ * are separate storage mirroring the POSIX ones at startup;
+ * localtime is UTC here, so they stay 0/0/{"UTC","UTC"}. --- */
+
+long _timezone = 0;
+int _daylight = 0;
+static char utc_name2[] = "UTC";
+char *_tzname[2] = {utc_name2, utc_name2};
+
+void _tzset(void) { tzset(); }
+
+/* _strdate: "MM/DD/YY", _strtime: "HH:MM:SS" (localtime = UTC). */
+char *_strdate(char *buf) {
+  time_t t = time(NULL);
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  strftime(buf, 9, "%m/%d/%y", &tmv);
+  return buf;
+}
+
+char *_strtime(char *buf) {
+  time_t t = time(NULL);
+  struct tm tmv;
+  localtime_r(&t, &tmv);
+  strftime(buf, 9, "%H:%M:%S", &tmv);
+  return buf;
+}

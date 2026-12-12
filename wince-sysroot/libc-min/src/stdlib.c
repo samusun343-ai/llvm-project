@@ -348,3 +348,239 @@ int mkstemp(char *templ) {
   errno = EEXIST;
   return -1;
 }
+
+/* --- MSVC CRT names (design/msvc.md) --- */
+
+static char *u64_to_str(unsigned long long value, char *buf, int radix,
+                        int negative) {
+  static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+  char rev[66];
+  int n = 0;
+  if (radix < 2 || radix > 36) {
+    buf[0] = 0;
+    return buf;
+  }
+  if (value == 0)
+    rev[n++] = '0';
+  while (value != 0) {
+    rev[n++] = digits[value % (unsigned)radix];
+    value /= (unsigned)radix;
+  }
+  char *out = buf;
+  if (negative)
+    *out++ = '-';
+  while (n > 0)
+    *out++ = rev[--n];
+  *out = 0;
+  return buf;
+}
+
+char *_itoa(int value, char *buf, int radix) {
+  /* MSVC: the sign is only honoured for radix 10. */
+  if (radix == 10 && value < 0)
+    return u64_to_str((unsigned long long)(-(long long)value), buf, radix, 1);
+  return u64_to_str((unsigned int)value, buf, radix, 0);
+}
+
+char *_ltoa(long value, char *buf, int radix) {
+  if (radix == 10 && value < 0)
+    return u64_to_str((unsigned long long)(-(long long)value), buf, radix, 1);
+  return u64_to_str((unsigned long)value, buf, radix, 0);
+}
+
+char *_ultoa(unsigned long value, char *buf, int radix) {
+  return u64_to_str(value, buf, radix, 0);
+}
+
+char *_i64toa(long long value, char *buf, int radix) {
+  if (radix == 10 && value < 0)
+    return u64_to_str(0ULL - (unsigned long long)value, buf, radix, 1);
+  return u64_to_str((unsigned long long)value, buf, radix, 0);
+}
+
+char *_ui64toa(unsigned long long value, char *buf, int radix) {
+  return u64_to_str(value, buf, radix, 0);
+}
+
+long long _atoi64(const char *str) { return strtoll(str, NULL, 10); }
+
+long long _strtoi64(const char *str, char **endptr, int base) {
+  return strtoll(str, endptr, base);
+}
+
+unsigned long long _strtoui64(const char *str, char **endptr, int base) {
+  return strtoull(str, endptr, base);
+}
+
+unsigned short _byteswap_ushort(unsigned short value) {
+  return (unsigned short)((value >> 8) | (value << 8));
+}
+
+unsigned long _byteswap_ulong(unsigned long value) {
+  unsigned int v = (unsigned int)value;
+  return ((v >> 24) & 0xffu) | ((v >> 8) & 0xff00u) |
+         ((v << 8) & 0xff0000u) | ((v << 24) & 0xff000000u);
+}
+
+unsigned long long _byteswap_uint64(unsigned long long value) {
+  unsigned long lo = _byteswap_ulong((unsigned long)value);
+  unsigned long hi = _byteswap_ulong((unsigned long)(value >> 32));
+  return ((unsigned long long)lo << 32) | hi;
+}
+
+/* _splitpath/_makepath: pure string surgery.  WinCE has no drive
+ * letters; a leading "X:" is still recognised and reported as the
+ * drive so desktop-style paths round-trip.  Separators are '/' and
+ * '\\'.  Any output pointer may be NULL.  Buffer sizes are the
+ * caller's problem, exactly as in MSVC (_MAX_DRIVE etc. in
+ * stdlib.h). */
+void _splitpath(const char *path, char *drive, char *dir, char *fname,
+                char *ext) {
+  const char *p = path;
+  if (drive)
+    drive[0] = 0;
+  if (p[0] && p[1] == ':') {
+    if (drive) {
+      drive[0] = p[0];
+      drive[1] = ':';
+      drive[2] = 0;
+    }
+    p += 2;
+  }
+  const char *slash = NULL;
+  const char *dot = NULL;
+  for (const char *q = p; *q; q++) {
+    if (*q == '/' || *q == '\\') {
+      slash = q;
+      dot = NULL;
+    } else if (*q == '.') {
+      dot = q;
+    }
+  }
+  const char *base = slash ? slash + 1 : p;
+  if (dir) {
+    size_t n = slash ? (size_t)(slash + 1 - p) : 0;
+    memcpy(dir, p, n);
+    dir[n] = 0;
+  }
+  if (fname) {
+    size_t n = dot ? (size_t)(dot - base) : strlen(base);
+    memcpy(fname, base, n);
+    fname[n] = 0;
+  }
+  if (ext) {
+    if (dot)
+      strcpy(ext, dot);
+    else
+      ext[0] = 0;
+  }
+}
+
+void _makepath(char *path, const char *drive, const char *dir,
+               const char *fname, const char *ext) {
+  char *out = path;
+  if (drive && drive[0]) {
+    *out++ = drive[0];
+    *out++ = ':';
+  }
+  if (dir && dir[0]) {
+    size_t n = strlen(dir);
+    memcpy(out, dir, n);
+    out += n;
+    if (out[-1] != '/' && out[-1] != '\\')
+      *out++ = '\\';
+  }
+  if (fname && fname[0]) {
+    size_t n = strlen(fname);
+    memcpy(out, fname, n);
+    out += n;
+  }
+  if (ext && ext[0]) {
+    if (ext[0] != '.')
+      *out++ = '.';
+    strcpy(out, ext);
+  } else {
+    *out = 0;
+  }
+}
+
+/* _fullpath: resolve against the emulated cwd (src/file.c).
+ * Backslashes are normalised to '/'.  ".." and "." components are
+ * collapsed textually; the path need not exist (MSVC semantics).
+ * Returns NULL on overflow of maxlen. */
+char *_fullpath(char *abs_path, const char *rel_path, size_t maxlen) {
+  if (rel_path == NULL || rel_path[0] == 0)
+    rel_path = ".";
+  char joined[1024];
+  size_t jlen = 0;
+  int absolute = rel_path[0] == '/' || rel_path[0] == '\\' ||
+                 (rel_path[0] && rel_path[1] == ':');
+  if (!absolute) {
+    char cwd[512];
+    if (getcwd(cwd, sizeof cwd) == NULL)
+      return NULL;
+    size_t n = strlen(cwd);
+    if (n + 1 >= sizeof joined)
+      return NULL;
+    memcpy(joined, cwd, n);
+    jlen = n;
+    if (jlen == 0 || joined[jlen - 1] != '/')
+      joined[jlen++] = '/';
+  }
+  size_t rlen = strlen(rel_path);
+  if (jlen + rlen + 1 > sizeof joined)
+    return NULL;
+  memcpy(joined + jlen, rel_path, rlen + 1);
+  for (char *p = joined; *p; p++)
+    if (*p == '\\')
+      *p = '/';
+
+  /* Collapse components in place into a second buffer. */
+  char out[1024];
+  size_t olen = 0;
+  out[0] = 0;
+  const char *p = joined;
+  if (p[0] && p[1] == ':')
+    p += 2; /* drop drive; CE paths have none */
+  while (*p) {
+    while (*p == '/')
+      p++;
+    if (!*p)
+      break;
+    const char *start = p;
+    while (*p && *p != '/')
+      p++;
+    size_t n = (size_t)(p - start);
+    if (n == 1 && start[0] == '.')
+      continue;
+    if (n == 2 && start[0] == '.' && start[1] == '.') {
+      /* Pop the last component, if any. */
+      while (olen > 1 && out[olen - 1] != '/')
+        olen--;
+      if (olen > 1)
+        olen--; /* the slash itself */
+      out[olen] = 0;
+      continue;
+    }
+    if (olen + 1 + n + 1 > sizeof out)
+      return NULL;
+    out[olen++] = '/';
+    memcpy(out + olen, start, n);
+    olen += n;
+    out[olen] = 0;
+  }
+  if (olen == 0) {
+    out[0] = '/';
+    out[1] = 0;
+    olen = 1;
+  }
+  if (abs_path == NULL) {
+    abs_path = (char *)malloc(olen + 1);
+    if (abs_path == NULL)
+      return NULL;
+  } else if (olen + 1 > maxlen) {
+    return NULL;
+  }
+  memcpy(abs_path, out, olen + 1);
+  return abs_path;
+}

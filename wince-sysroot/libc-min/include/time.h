@@ -89,6 +89,15 @@ size_t strftime_l(char *__restrict__ s, size_t maxsize,
                   const char *__restrict__ format,
                   const struct tm *__restrict__ tm, locale_t locale);
 
+/* MSVC CRT names (design/msvc.md).  localtime is UTC here, so
+ * _timezone/_daylight stay 0 and _tzname is {"UTC","UTC"}. */
+extern long _timezone;
+extern int _daylight;
+extern char *_tzname[2];
+void _tzset(void);
+char *_strdate(char *buf); /* "MM/DD/YY", buf >= 9 bytes */
+char *_strtime(char *buf); /* "HH:MM:SS", buf >= 9 bytes */
+
 #ifdef __cplusplus
 }
 #endif

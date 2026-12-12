@@ -117,6 +117,29 @@ div_t div(int numer, int denom);
 ldiv_t ldiv(long numer, long denom);
 lldiv_t lldiv(long long numer, long long denom);
 
+/* MSVC CRT names (design/msvc.md). */
+#define _MAX_PATH 260
+#define _MAX_DRIVE 3
+#define _MAX_DIR 256
+#define _MAX_FNAME 256
+#define _MAX_EXT 256
+char *_itoa(int value, char *buf, int radix);
+char *_ltoa(long value, char *buf, int radix);
+char *_ultoa(unsigned long value, char *buf, int radix);
+char *_i64toa(long long value, char *buf, int radix);
+char *_ui64toa(unsigned long long value, char *buf, int radix);
+long long _atoi64(const char *str);
+long long _strtoi64(const char *str, char **endptr, int base);
+unsigned long long _strtoui64(const char *str, char **endptr, int base);
+unsigned short _byteswap_ushort(unsigned short value);
+unsigned long _byteswap_ulong(unsigned long value);
+unsigned long long _byteswap_uint64(unsigned long long value);
+void _splitpath(const char *path, char *drive, char *dir, char *fname,
+                char *ext);
+void _makepath(char *path, const char *drive, const char *dir,
+               const char *fname, const char *ext);
+char *_fullpath(char *abs_path, const char *rel_path, size_t maxlen);
+
 #ifdef __cplusplus
 }
 #endif
