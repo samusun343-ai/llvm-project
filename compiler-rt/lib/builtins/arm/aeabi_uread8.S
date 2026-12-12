@@ -58,7 +58,11 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_uread8)
         adds    r0, r0, r3
         adds    r1, r0, r1
 #endif
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        movs r0, r2
+#else
         mov     r0, r2
+#endif
         bx lr
 #else
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -84,7 +88,11 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_uread8)
         orr     r2, r2, r12, lsl #8
         orr     r1, r1, r3, lsl #8
         orr     r2, r1, r2, lsl #16
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        movs r1, r0
+#else
         mov     r1, r0
+#endif
         ldrb    r0, [r0, #5]
         ldrb    r3, [r1, #4]!
         orr     r0, r0, r3, lsl #8
@@ -93,7 +101,11 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_uread8)
         orr     r1, r1, r3, lsl #8
         orr     r1, r1, r0, lsl #16
 #endif
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        movs r0, r2
+#else
         mov     r0, r2
+#endif
         bx      lr
 #endif
 

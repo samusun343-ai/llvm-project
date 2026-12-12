@@ -102,7 +102,13 @@ LOCAL_LABEL(num_ge_denom):
 #      define BLOCK_SIZE 12
 #    endif
 
+#    if defined(USE_THUMB_1) && __ARM_ARCH < 6
+	// Thumb-1 before ARMv6 has no flag-preserving low-register mov;
+	// flags are dead here (cmp follows).
+	movs	r2, r0
+#    else
 	mov	r2, r0
+#    endif
 #    if defined(USE_THUMB_1)
 	mov ip, r0
 	adr r0, LOCAL_LABEL(div0block)
@@ -252,7 +258,11 @@ LOCAL_LABEL(divby0):
 LOCAL_LABEL(div0block):
 	block(0)
 
+#  if defined(USE_THUMB_1) && __ARM_ARCH < 6
+	movs	r0, r3
+#  else
 	mov	r0, r3
+#  endif
 	JMP(lr)
 #endif // __ARM_ARCH_EXT_IDIV__
 

@@ -148,7 +148,12 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_cfrcmple)
 #endif
         // Swap r0 and r1
         mov ip, r0
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        // No flag-preserving low-register mov in Thumb-1 before ARMv6; flags dead here.
+        movs r0, r1
+#else
         mov r0, r1
+#endif
         mov r1, ip
 
 #if defined(USE_THUMB_1)
