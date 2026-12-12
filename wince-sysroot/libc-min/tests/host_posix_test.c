@@ -215,6 +215,15 @@ int main(void) {
   CHECK(rename("a.txt", "b.txt") == 0 &&
         file_equals("b.txt", "new-a-content") &&
         access("a.txt", F_OK) != 0);
+  /* rename onto itself is a no-op success, not a delete. */
+  CHECK(rename("b.txt", "./B.TXT") == 0 &&
+        file_equals("b.txt", "new-a-content"));
+  /* A missing source must not destroy the destination. */
+  CHECK(rename("nope.txt", "b.txt") != 0 &&
+        file_equals("b.txt", "new-a-content"));
+  /* A read-only destination is still replaced. */
+  CHECK(write_file("c.txt", "see") && chmod("b.txt", 0444) == 0 &&
+        rename("c.txt", "b.txt") == 0 && file_equals("b.txt", "see"));
   CHECK(remove("b.txt") == 0);
   CHECK(unlink("sub") != 0 && errno == EISDIR);
   CHECK(remove("sub/inner.txt") == 0 && remove("sub") == 0);

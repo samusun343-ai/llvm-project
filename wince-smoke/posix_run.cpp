@@ -42,6 +42,11 @@
 
 namespace fs = std::filesystem;
 
+/* Diagnostic only: the raw Win32 code behind a libc errno, so a
+ * failure line shows both (errno=EIO alone hid the device code in
+ * posix-run9).  GetLastError is coredll @516 in coredll.def. */
+extern "C" __declspec(dllimport) unsigned GetLastError();
+
 static const char result_path[] = "\\Storage Card\\RESULT-POSIX.TXT";
 static const char work_dir[] = "/Storage Card/POSIXTEST";
 
@@ -133,10 +138,15 @@ int main() {
 
   /* --- directory enumeration + dir fd --- */
   ok = write_file((sub_dir + "/inner.txt").c_str(), "inner");
+  errno = 0;
   DIR *dir = opendir(work_dir);
+  std::fprintf(out, "POSIX dir-detail opendir=%p errno=%d win32=%u\n",
+               (void *)dir, errno, GetLastError());
   int seen_a = 0, seen_sub = 0, seen_dot = 0;
   if (dir != nullptr) {
     while (struct dirent *e = readdir(dir)) {
+      std::fprintf(out, "POSIX dir-entry name=%s type=%d\n", e->d_name,
+                   (int)e->d_type);
       if (std::strcmp(e->d_name, "a.txt") == 0 && e->d_type == DT_REG)
         seen_a++;
       if (std::strcmp(e->d_name, "sub") == 0 && e->d_type == DT_DIR)
@@ -155,17 +165,35 @@ int main() {
     ok = false;
   }
   ok = ok && seen_a == 1 && seen_sub == 1 && seen_dot == 0;
+  errno = 0;
   int dfd = open(work_dir, O_RDONLY | O_DIRECTORY);
+  std::fprintf(out,
+               "POSIX dir-detail seen_a=%d seen_sub=%d seen_dot=%d "
+               "dfd=%d errno=%d win32=%u\n",
+               seen_a, seen_sub, seen_dot, dfd, errno, GetLastError());
   ok = ok && dfd >= 0;
   if (dfd >= 0) {
+    errno = 0;
     int inner = openat(dfd, "sub/inner.txt", O_RDONLY);
+    std::fprintf(out, "POSIX dir-detail openat=%d errno=%d win32=%u\n",
+                 inner, errno, GetLastError());
     ok = ok && inner >= 0;
     if (inner >= 0)
       close(inner);
     struct stat dst {};
-    ok = ok && fstat(dfd, &dst) == 0 && S_ISDIR(dst.st_mode);
+    errno = 0;
+    int fst_rc = fstat(dfd, &dst);
     char buf[4];
-    ok = ok && read(dfd, buf, sizeof(buf)) < 0 && errno == EISDIR;
+    errno = 0;
+    ssize_t read_rc = read(dfd, buf, sizeof(buf));
+    int read_errno = errno;
+    std::fprintf(out,
+                 "POSIX dir-detail fstat=%d isdir=%d read=%d "
+                 "read_errno=%d\n",
+                 fst_rc, S_ISDIR(dst.st_mode) ? 1 : 0, (int)read_rc,
+                 read_errno);
+    ok = ok && fst_rc == 0 && S_ISDIR(dst.st_mode);
+    ok = ok && read_rc < 0 && read_errno == EISDIR;
     close(dfd);
   }
   check(CHK_DIR, "dir", ok);
@@ -181,16 +209,36 @@ int main() {
     close(fd);
   check(CHK_TRUNCATE, "truncate", ok);
 
-  /* --- rename replaces, remove file and directory --- */
-  ok = write_file(file_b.c_str(), "old-b") &&
-       write_file(file_a.c_str(), "new-a-content") &&
-       rename(file_a.c_str(), file_b.c_str()) == 0 &&
-       read_file(file_b.c_str()) == "new-a-content" &&
-       access(file_a.c_str(), F_OK) != 0;
-  ok = ok && remove(file_b.c_str()) == 0 &&
-       remove((sub_dir + "/inner.txt").c_str()) == 0 &&
-       remove(sub_dir.c_str()) == 0 && /* directory via remove() */
-       access(sub_dir.c_str(), F_OK) != 0;
+  /* --- rename replaces, remove file and directory ---
+   * Every step runs and reports rc/errno/raw Win32 code: the
+   * posix-run9 failure (errno=5) could not be attributed to a step
+   * because the old short-circuit chain hid which call failed. */
+  {
+    auto step = [](const char *name, int rc) {
+      std::fprintf(out, "POSIX rename-detail %s rc=%d errno=%d win32=%u\n",
+                   name, rc, errno, GetLastError());
+      return rc == 0;
+    };
+    ok = write_file(file_b.c_str(), "old-b") &&
+         write_file(file_a.c_str(), "new-a-content");
+    errno = 0;
+    ok = step("rename-replace", rename(file_a.c_str(), file_b.c_str())) &&
+         ok;
+    std::string after = read_file(file_b.c_str());
+    std::fprintf(out, "POSIX rename-detail b-content=%s\n",
+                 after.c_str());
+    ok = ok && after == "new-a-content" &&
+         access(file_a.c_str(), F_OK) != 0;
+    errno = 0;
+    ok = step("remove-b", remove(file_b.c_str())) && ok;
+    errno = 0;
+    ok = step("remove-inner",
+              remove((sub_dir + "/inner.txt").c_str())) &&
+         ok;
+    errno = 0;
+    ok = step("remove-subdir", remove(sub_dir.c_str())) && ok;
+    ok = ok && access(sub_dir.c_str(), F_OK) != 0;
+  }
   check(CHK_RENAME_REMOVE, "rename-remove", ok);
 
   /* --- mmap anonymous --- */
@@ -263,21 +311,37 @@ int main() {
   try {
     fs::path root(work_dir);
     fs::path made = root / "fsdir";
-    ok = ok && fs::create_directory(made) && fs::is_directory(made);
+    bool created = fs::create_directory(made);
+    bool made_is_dir = fs::is_directory(made);
+    std::fprintf(out, "POSIX fs-detail created=%d is_dir=%d\n",
+                 created ? 1 : 0, made_is_dir ? 1 : 0);
+    ok = ok && created && made_is_dir;
     fs::path f1 = made / "one.txt";
     ok = ok && write_file(f1.string().c_str(), "filesystem!");
+    std::fprintf(out,
+                 "POSIX fs-detail file_size=%llu exists=%d is_reg=%d\n",
+                 (unsigned long long)fs::file_size(f1),
+                 fs::exists(f1) ? 1 : 0,
+                 fs::is_regular_file(f1) ? 1 : 0);
     ok = ok && fs::file_size(f1) == 11 && fs::exists(f1) &&
          fs::is_regular_file(f1);
     int entries = 0;
     for (const auto &entry : fs::directory_iterator(made)) {
       entries++;
+      std::fprintf(out, "POSIX fs-entry name=%s\n",
+                   entry.path().filename().string().c_str());
       ok = ok && entry.path().filename() == "one.txt";
     }
     ok = ok && entries == 1;
     fs::path f2 = made / "two.txt";
     fs::rename(f1, f2);
     ok = ok && fs::exists(f2) && !fs::exists(f1);
-    ok = ok && fs::remove(f2) && fs::remove(made);
+    bool removed_f2 = fs::remove(f2);
+    bool removed_made = fs::remove(made);
+    std::fprintf(out, "POSIX fs-detail entries=%d remove_f2=%d "
+                      "remove_made=%d\n",
+                 entries, removed_f2 ? 1 : 0, removed_made ? 1 : 0);
+    ok = ok && removed_f2 && removed_made;
     fs::path canon = fs::canonical(root);
     ok = ok && canon.is_absolute() && fs::exists(canon);
     fs::space_info space = fs::space(root);

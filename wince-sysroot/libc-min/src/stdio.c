@@ -317,45 +317,104 @@ int remove(const char *path) {
 }
 
 /* POSIX rename(): MoveFileW refuses to replace an existing
- * destination, so when both sides are regular files and the move
- * fails, delete the destination and retry.  That is not atomic --
- * a crash between the two steps loses the destination -- but it is
- * the semantics std::filesystem::rename and ordinary OSS expect,
- * and there is no MoveFileExW-with-replace entry point we have
- * confirmed on this device.  Renaming onto an existing directory,
- * or a directory onto anything existing, still fails. */
+ * destination (and there is no MoveFileExW-with-replace entry point
+ * we have confirmed on this device), so when both sides are regular
+ * files the destination is deleted first and the move retried.
+ * That is not atomic -- a crash between the two steps loses the
+ * destination -- but it is the semantics std::filesystem::rename
+ * and ordinary OSS expect.  Renaming onto an existing directory,
+ * or a directory onto anything existing, still fails.
+ *
+ * The destination is deleted BEFORE any MoveFileW attempt, not
+ * after a failed one: QEMU posix-run9 showed rename-replace
+ * failing (errno=EIO, i.e. an unmapped Win32 code from the first
+ * MoveFileW) while plain MoveFileW/DeleteFileW/RemoveDirectoryW
+ * all worked in the std::filesystem block of the same run, so the
+ * failed first MoveFileW either poisons the retry (FSD state) or
+ * its error is all we ever reported.  Pre-deleting also lets each
+ * step report its own error.  A missing source never triggers the
+ * pre-delete, so the destination survives a doomed rename. */
+static int rename_same_path(const char *a, const char *b) {
+  /* The FAT volume is case-insensitive; compare ASCII-folded. */
+  for (;; ++a, ++b) {
+    unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z')
+      ca = (unsigned char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z')
+      cb = (unsigned char)(cb - 'A' + 'a');
+    if (ca != cb)
+      return 0;
+    if (ca == '\0')
+      return 1;
+  }
+}
+
 int rename(const char *oldpath, const char *newpath) {
-  uint16_t *wide_old = __wince_path_to_utf16(oldpath);
-  if (wide_old == NULL)
+  char *resolved_old = __wince_resolve_path(oldpath);
+  if (resolved_old == NULL)
     return -1;
-  uint16_t *wide_new = __wince_path_to_utf16(newpath);
-  if (wide_new == NULL) {
-    free(wide_old);
+  char *resolved_new = __wince_resolve_path(newpath);
+  if (resolved_new == NULL) {
+    int saved = errno;
+    free(resolved_old);
+    errno = saved;
     return -1;
   }
-  if (MoveFileW(wide_old, wide_new)) {
+  uint16_t *wide_old = __wince_resolved_to_utf16(resolved_old);
+  uint16_t *wide_new = wide_old != NULL
+                           ? __wince_resolved_to_utf16(resolved_new)
+                           : NULL;
+  if (wide_old == NULL || wide_new == NULL) {
+    int saved = errno;
     free(wide_old);
     free(wide_new);
-    return 0;
+    free(resolved_old);
+    free(resolved_new);
+    errno = saved;
+    return -1;
   }
-  DWORD err = GetLastError();
+  int same = rename_same_path(resolved_old, resolved_new);
+  free(resolved_old);
+  free(resolved_new);
+
   DWORD old_attrs = GetFileAttributesW(wide_old);
   DWORD new_attrs = GetFileAttributesW(wide_new);
-  int both_files =
-      old_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
-      new_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
-      !(old_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) &&
-      !(new_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
-  if (both_files && DeleteFileW(wide_new) &&
-      MoveFileW(wide_old, wide_new)) {
-    free(wide_old);
-    free(wide_new);
-    return 0;
+  int old_is_file = old_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
+                    !(old_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
+  int new_is_file = new_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
+                    !(new_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
+
+  int rc = -1;
+  DWORD err = 0;
+  if (same) {
+    /* POSIX: renaming a file onto itself succeeds (and must not
+     * delete it first). */
+    if (old_attrs != WINCE_INVALID_FILE_ATTRIBUTES)
+      rc = 0;
+    else
+      err = GetLastError();
+  } else {
+    if (old_is_file && new_is_file) {
+      /* Replace: clear a read-only destination (POSIX rename only
+       * needs a writable directory), delete it, then move. */
+      if (new_attrs & WINCE_FILE_ATTRIBUTE_READONLY)
+        SetFileAttributesW(
+            wide_new, new_attrs & ~WINCE_FILE_ATTRIBUTE_READONLY);
+      if (!DeleteFileW(wide_new))
+        err = GetLastError();
+    }
+    if (err == 0) {
+      if (MoveFileW(wide_old, wide_new))
+        rc = 0;
+      else
+        err = GetLastError();
+    }
   }
   free(wide_old);
   free(wide_new);
-  errno = __wince_errno_from_win32(err);
-  return -1;
+  if (rc != 0)
+    errno = __wince_errno_from_win32(err);
+  return rc;
 }
 
 void perror(const char *s) {

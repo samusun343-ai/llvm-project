@@ -105,6 +105,12 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
 #define WINCE_ERROR_DIR_NOT_EMPTY 145u
 #define WINCE_ERROR_NO_MORE_FILES 18u
 #define WINCE_ERROR_SHARING_VIOLATION 32u
+#define WINCE_ERROR_LOCK_VIOLATION 33u
+#define WINCE_ERROR_WRITE_PROTECT 19u
+#define WINCE_ERROR_NOT_READY 21u
+#define WINCE_ERROR_BAD_PATHNAME 161u
+#define WINCE_ERROR_FILENAME_EXCED_RANGE 206u
+#define WINCE_ERROR_DIRECTORY 267u
 
 /* CRITICAL_SECTION: opaque storage. The real layout is OS-private; we
  * only need enough suitably-aligned space. 64 bytes is deliberately
@@ -198,11 +204,15 @@ WINCE_API BOOL MoveFileW(const WCHAR *old_name, const WCHAR *new_name); /* @163 
 WINCE_API BOOL RemoveDirectoryW(const WCHAR *name);        /* @161 */
 WINCE_API BOOL CreateDirectoryW(const WCHAR *name, void *security); /* @160 */
 WINCE_API DWORD GetFileAttributesW(const WCHAR *name);     /* @166 */
-/* WIN32_FIND_DATAW / BY_HANDLE_FILE_INFORMATION in their long-standing
- * Win32 contract layout (Phase 2c stat/dir).  Whether WinCE fills
- * every field identically is unmeasured; callers validate what they
- * use (name bounds, size) and the posix-run sample checks the fields
- * against known files.  cFileName is MAX_PATH (260) UTF-16 units. */
+/* WIN32_FIND_DATAW in the Windows CE layout (Phase 2c stat/dir),
+ * which DIFFERS from desktop Win32: CE has a single dwOID where the
+ * desktop has dwReserved0+dwReserved1, and no cAlternateFileName.
+ * The desktop layout put file_name 4 bytes (2 UTF-16 units) too
+ * late, so readdir returned names with their first two characters
+ * cut off ("a.txt" -> "txt") while attribute-only users (stat of a
+ * directory) worked -- QEMU posix-run9: stat ok, dir FAIL,
+ * std::filesystem directory_iterator FAIL.  cFileName is MAX_PATH
+ * (260) UTF-16 units; the whole struct is 560 bytes. */
 typedef struct _WINCE_FIND_DATA {
   DWORD file_attributes;
   WINCE_FILETIME creation_time;
@@ -210,11 +220,18 @@ typedef struct _WINCE_FIND_DATA {
   WINCE_FILETIME last_write_time;
   DWORD file_size_high;
   DWORD file_size_low;
-  DWORD reserved0;
-  DWORD reserved1;
+  DWORD oid;
   WCHAR file_name[260];
-  WCHAR alternate_file_name[14];
 } WINCE_FIND_DATA;
+#if defined(__cplusplus)
+static_assert(sizeof(WINCE_FIND_DATA) == 560, "CE FIND_DATA size");
+static_assert(__builtin_offsetof(WINCE_FIND_DATA, file_name) == 40,
+              "CE FIND_DATA file_name offset");
+#else
+_Static_assert(sizeof(WINCE_FIND_DATA) == 560, "CE FIND_DATA size");
+_Static_assert(__builtin_offsetof(WINCE_FIND_DATA, file_name) == 40,
+               "CE FIND_DATA file_name offset");
+#endif
 typedef struct _WINCE_BY_HANDLE_FILE_INFORMATION {
   DWORD file_attributes;
   WINCE_FILETIME creation_time;
