@@ -263,10 +263,19 @@ bool header_page_readable(const uint8_t *base) {
 }
 
 /* Read our own executable file into memory.  Returns false (with
- * markers printed) if the path cannot be obtained or read. */
+ * markers printed) if the path cannot be obtained or read.
+ *
+ * The path stays wide end to end (CreateFileW/ReadFile).  Artifact18
+ * proved why: the harness runs this exe as
+ * \Storage Card\<katakana "app">\delay\AppMain.exe, and the previous
+ * version narrowed GetModuleFileNameW's result to char with '?'
+ * for every unit >= 0x80 before fopen, so it tried to open
+ * \Storage Card\???\delay\AppMain.exe and the PE parse never got
+ * its headers.  The marker below escapes non-ASCII units as
+ * \uXXXX so the next result file shows the exact path that was
+ * opened instead of another row of '?'. */
 bool load_own_file(PeSource &src) {
   static WCHAR wide_path[260];
-  char path[260];
   std::fprintf(out, "DELAY pe stage module-file-name\n");
   std::fflush(out);
   DWORD n = GetModuleFileNameW(nullptr, wide_path, 260);
@@ -274,29 +283,81 @@ bool load_own_file(PeSource &src) {
     std::fprintf(out, "DELAY pe GetModuleFileNameW rc=%u error=%lu\n",
                  unsigned(n), (unsigned long)GetLastError());
     std::fflush(out);
-    std::strcpy(path, "\\Storage Card\\delay-run.exe");
-  } else {
-    for (DWORD i = 0; i <= n; ++i)
-      path[i] = wide_path[i] < 0x80 ? char(wide_path[i]) : '?';
+    static const char fallback[] = "\\Storage Card\\delay-run.exe";
+    n = 0;
+    for (; fallback[n]; ++n)
+      wide_path[n] = WCHAR(fallback[n]);
+    wide_path[n] = 0;
   }
-  std::fprintf(out, "DELAY pe own-file %s\n", path);
+  char shown[260 * 6 + 1];
+  size_t w = 0;
+  for (DWORD i = 0; i < n; ++i) {
+    WCHAR c = wide_path[i];
+    if (c >= 0x20 && c < 0x7f) {
+      shown[w++] = char(c);
+    } else {
+      static const char hex[] = "0123456789abcdef";
+      shown[w++] = '\\';
+      shown[w++] = 'u';
+      for (int shift = 12; shift >= 0; shift -= 4)
+        shown[w++] = hex[(c >> shift) & 0xf];
+    }
+  }
+  shown[w] = '\0';
+  std::fprintf(out, "DELAY pe own-file %s\n", shown);
   std::fflush(out);
-  FILE *f = std::fopen(path, "rb");
-  if (!f)
+
+  /* Share READ|WRITE (never the desktop DELETE bit, which this
+   * device rejects -- see wince_api.h): the loader already holds
+   * the running image open, and libc's fopen uses the same share
+   * mode for ordinary files. */
+  HANDLE h = CreateFileW(wide_path, WINCE_GENERIC_READ,
+                         WINCE_FILE_SHARE_RW, nullptr,
+                         WINCE_OPEN_EXISTING, WINCE_FILE_ATTRIBUTE_NORMAL,
+                         nullptr);
+  if (h == WINCE_INVALID_HANDLE_VALUE) {
+    std::fprintf(out, "DELAY pe CreateFileW error=%lu\n",
+                 (unsigned long)GetLastError());
+    std::fflush(out);
     return false;
-  std::fseek(f, 0, SEEK_END);
-  long size = std::ftell(f);
-  std::fseek(f, 0, SEEK_SET);
-  if (size <= 0 || size > 16 * 1024 * 1024) {
-    std::fclose(f);
+  }
+  DWORD size_high = 0;
+  SetLastError(WINCE_ERROR_SUCCESS);
+  DWORD size = GetFileSize(h, &size_high);
+  DWORD size_error = GetLastError();
+  std::fprintf(out, "DELAY pe own-file size=%u high=%u error=%lu\n",
+               unsigned(size), unsigned(size_high),
+               (unsigned long)size_error);
+  std::fflush(out);
+  if (size_high != 0 || size == 0 || size > 16 * 1024 * 1024 ||
+      (size == 0xffffffffu && size_error != WINCE_ERROR_SUCCESS)) {
+    CloseHandle(h);
     return false;
   }
   uint8_t *buf = static_cast<uint8_t *>(std::malloc(size_t(size)));
-  if (!buf || std::fread(buf, 1, size_t(size), f) != size_t(size)) {
-    std::fclose(f);
+  if (!buf) {
+    std::fprintf(out, "DELAY pe own-file malloc FAIL\n");
+    std::fflush(out);
+    CloseHandle(h);
     return false;
   }
-  std::fclose(f);
+  DWORD done = 0;
+  while (done < size) {
+    DWORD got = 0;
+    if (!ReadFile(h, buf + done, size - done, &got, nullptr) ||
+        got == 0) {
+      std::fprintf(out,
+                   "DELAY pe ReadFile done=%u/%u error=%lu\n",
+                   unsigned(done), unsigned(size),
+                   (unsigned long)GetLastError());
+      std::fflush(out);
+      std::free(buf);
+      CloseHandle(h);
+      return false;
+    }
+    done += got;
+  }
+  CloseHandle(h);
   src.file = buf; /* intentionally leaked; names point into it */
   src.file_size = size_t(size);
   return true;
