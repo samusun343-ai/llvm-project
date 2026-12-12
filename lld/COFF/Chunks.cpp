@@ -257,6 +257,31 @@ void SectionChunk::applyRelARM(uint8_t *off, uint16_t type, OutputSection *os,
     break;
   case IMAGE_REL_ARM_SECREL:    applySecRel(this, off, os, s); break;
   case IMAGE_REL_ARM_REL32:     add32(off, sx - p - 4); break;
+  case IMAGE_REL_ARM_ABSOLUTE:
+    // No-op. WinCE EHABI uses this as the personality keep-alive
+    // reference in .exidx (the symbol reference marks the
+    // personality routine live for GC; the field itself is the
+    // exidx entry's first word, written by the PREL31 relocation
+    // at the same address).
+    break;
+  case IMAGE_REL_ARM_PREL31: {
+    // WinCE EHABI private relocation (see COFF.h): prel31 encoding
+    // of S + A - P. No base relocation is generated for it
+    // (getBaserelType only lists ADDR32/MOV32T), so .exidx/.extab
+    // stay valid if the image is rebased.
+    int64_t v = int64_t(s) + int32_t(read32le(off)) - int64_t(p);
+    if (v < -(int64_t(1) << 30) || v >= (int64_t(1) << 30))
+      error("IMAGE_REL_ARM_PREL31 relocation out of range in " +
+            toString(file));
+    write32le(off, uint32_t(v) & 0x7fffffff);
+    break;
+  }
+  case IMAGE_REL_ARM_TARGET2:
+    // WinCE EHABI private relocation (see COFF.h): full 32-bit
+    // S + A - P for LSDA typeinfo references. Like PREL31, no base
+    // relocation.
+    add32(off, s - p);
+    break;
   default:
     error("unsupported relocation type 0x" + Twine::utohexstr(type) + " in " +
           toString(file));

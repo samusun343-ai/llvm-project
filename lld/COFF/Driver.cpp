@@ -2636,6 +2636,17 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   ctx.forEachSymtab([&](SymbolTable &symtab) {
     symtab.addSynthetic(symtab.mangle("__ImageBase"), nullptr);
+    if (config->subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI) {
+      // WinCE EHABI: libunwind (baremetal configuration) finds the
+      // exception index table through these symbols. They are
+      // defined even when .exidx is empty (start == end); Writer
+      // points them at the .exidx chunks. As with __ImageBase, a
+      // user definition of the same name wins over the synthetic
+      // one (addSynthetic/addRegular resolution), and Writer then
+      // leaves it alone.
+      symtab.addSynthetic(symtab.mangle("__exidx_start"), nullptr);
+      symtab.addSynthetic(symtab.mangle("__exidx_end"), nullptr);
+    }
     if (symtab.machine == I386) {
       symtab.addAbsolute("___safe_se_handler_table", 0);
       symtab.addAbsolute("___safe_se_handler_count", 0);

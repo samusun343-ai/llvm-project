@@ -262,6 +262,8 @@ private:
   void sortSections();
   template <typename T> void sortExceptionTable(ChunkRange &exceptionTable);
   void sortExceptionTables();
+  void sortExidxTable();
+  void insertExidxSymbols();
   void sortCRTSectionChunks(std::vector<Chunk *> &chunks);
   void addSyntheticIdata();
   void sortBySectionOrder(std::vector<Chunk *> &chunks);
@@ -328,6 +330,9 @@ private:
   OutputSection *cvinfoSec;
   OutputSection *dataSec;
   OutputSection *pdataSec;
+  // WinCE EHABI sections (only created for subsystem windowsce).
+  OutputSection *exidxSec = nullptr;
+  OutputSection *extabSec = nullptr;
   OutputSection *idataSec;
   OutputSection *edataSec;
   OutputSection *didatSec;
@@ -352,6 +357,10 @@ private:
 
   // x86_64 .pdata sections on ARM64EC/ARM64X targets.
   ChunkRange hybridPdata;
+
+  // The range of .exidx chunks (WinCE EHABI), tracked like pdata so
+  // sorting and __exidx_start/__exidx_end survive /merge:.exidx=...
+  ChunkRange exidx;
 
   // CHPE metadata symbol on ARM64C target.
   DefinedRegular *chpeSym = nullptr;
@@ -814,6 +823,7 @@ void Writer::run() {
     writeSections();
     prepareLoadConfig();
     sortExceptionTables();
+    sortExidxTable();
 
     // Fix up the alignment in the TLS Directory's characteristic field,
     // if a specific alignment value is needed
@@ -1102,6 +1112,14 @@ void Writer::createSections() {
   cvinfoSec = createSection(".cvinfo", data | r);
   dataSec = createSection(".data", data | r | w);
   pdataSec = createSection(".pdata", data | r);
+  if (ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI) {
+    // WinCE EHABI. Created up front (like .pdata) so the sections
+    // land next to the other read-only tables and are not merged
+    // into .rdata by default; input .exidx/.extab chunks carry
+    // exactly these characteristics.
+    exidxSec = createSection(".exidx", data | r);
+    extabSec = createSection(".extab", data | r);
+  }
   idataSec = createSection(".idata", data | r);
   edataSec = createSection(".edata", data | r);
   didatSec = createSection(".didat", data | r);
@@ -1315,6 +1333,9 @@ void Writer::createMiscChunks() {
     insertCtorDtorSymbols();
     insertBssDataStartEndSymbols();
   }
+
+  if (exidxSec)
+    insertExidxSymbols();
 }
 
 // Create .idata section for the DLL-imported symbol table.
@@ -1716,6 +1737,11 @@ void Writer::mergeSections() {
       pdata.first = pdataSec->chunks.front();
       pdata.last = pdataSec->chunks.back();
     }
+  }
+
+  if (exidxSec && !exidxSec->chunks.empty()) {
+    exidx.first = exidxSec->chunks.front();
+    exidx.last = exidxSec->chunks.back();
   }
 
   for (auto &p : ctx.config.merge) {
@@ -2774,6 +2800,117 @@ void Writer::sortExceptionTables() {
     if (pdata.first)
       ctx.e.errs() << "warning: don't know how to handle .pdata\n";
     break;
+  }
+}
+
+// WinCE EHABI: point __exidx_start/__exidx_end at the .exidx chunks.
+// Called from createMiscChunks, after createSections has collected
+// the input chunks. The symbols are registered in Driver; if the
+// user defined either name themselves, that definition wins and is
+// left alone here (only our DefinedSynthetic placeholders, with a
+// null chunk, are replaced).
+void Writer::insertExidxSymbols() {
+  if (exidxSec->chunks.empty()) {
+    // Still define both symbols (start == end) for libunwind, which
+    // references them unconditionally. The empty chunk gives them
+    // an RVA; the zero-size section header itself is dropped later
+    // by removeEmptySections.
+    exidxSec->addChunk(make<EmptyChunk>());
+  }
+  Chunk *first = exidxSec->chunks.front();
+  Chunk *last = exidxSec->chunks.back();
+  ctx.forEachSymtab([&](SymbolTable &symtab) {
+    Symbol *startSym = symtab.find(symtab.mangle("__exidx_start"));
+    Symbol *endSym = symtab.find(symtab.mangle("__exidx_end"));
+    if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(startSym);
+        syn && !syn->getChunk())
+      replaceSymbol<DefinedSynthetic>(startSym, startSym->getName(), first);
+    if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(endSym);
+        syn && !syn->getChunk())
+      replaceSymbol<DefinedSynthetic>(endSym, endSym->getName(), last,
+                                      last->getSize());
+  });
+}
+
+// WinCE EHABI: sort .exidx entries by function address.
+//
+// Each entry is 8 bytes: a prel31 reference to the function start,
+// then either a prel31 reference to its .extab entry (bit 31
+// clear), inline compact-model unwind opcodes (bit 31 set), or
+// EXIDX_CANTUNWIND (0x1). The unwinder binary-searches the table,
+// so entries must be in ascending function-address order; input
+// chunk order (link order, COMDAT selection) does not guarantee
+// that. COFF has no SHF_LINK_ORDER equivalent, so sort the entries
+// directly in the output buffer after relocations have been
+// applied, decoding and re-encoding the prel31 words for their new
+// positions. Duplicate function addresses (aliases) keep their
+// relative order (stable sort).
+void Writer::sortExidxTable() {
+  if (ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI || !exidx.first)
+    return;
+  // Empty table: the only chunk is the EmptyChunk placeholder from
+  // insertExidxSymbols, whose section header was dropped by
+  // removeEmptySections (so it has no output section to locate).
+  if (exidx.first == exidx.last && exidx.first->getSize() == 0)
+    return;
+  llvm::TimeTraceScope timeScope("Sort exidx table");
+
+  auto bufAddr = [&](Chunk *c) {
+    OutputSection *os = ctx.getOutputSection(c);
+    return buffer->getBufferStart() + os->getFileOff() + c->getRVA() -
+           os->getRVA();
+  };
+  uint8_t *begin = bufAddr(exidx.first);
+  uint8_t *end = bufAddr(exidx.last) + exidx.last->getSize();
+  if ((end - begin) % 8 != 0)
+    Fatal(ctx) << "unexpected .exidx size: " << (end - begin)
+               << " is not a multiple of 8";
+  size_t count = (end - begin) / 8;
+  uint32_t baseRVA = exidx.first->getRVA();
+
+  auto decodePrel31 = [](uint32_t word, uint32_t entryRVA) -> uint32_t {
+    int32_t offset = int32_t(word << 1) >> 1; // Sign-extend from bit 30.
+    return entryRVA + offset;
+  };
+  auto encodePrel31 = [&](uint32_t targetRVA, uint32_t entryRVA) -> uint32_t {
+    int64_t offset = int64_t(targetRVA) - int64_t(entryRVA);
+    if (offset < -(int64_t(1) << 30) || offset >= (int64_t(1) << 30))
+      Fatal(ctx) << ".exidx prel31 reference out of range";
+    return uint32_t(offset) & 0x7fffffff;
+  };
+
+  struct Entry {
+    uint32_t fnRVA;
+    uint32_t second;
+    bool secondIsPrel31;
+    uint32_t extabRVA;
+  };
+  std::vector<Entry> entries;
+  entries.reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t entryRVA = baseRVA + i * 8;
+    uint32_t first = read32le(begin + i * 8);
+    uint32_t second = read32le(begin + i * 8 + 4);
+    Entry e;
+    e.fnRVA = decodePrel31(first, entryRVA);
+    e.second = second;
+    e.secondIsPrel31 = !(second & 0x80000000) && second != 0x1;
+    e.extabRVA = e.secondIsPrel31 ? decodePrel31(second, entryRVA + 4) : 0;
+    entries.push_back(e);
+  }
+
+  llvm::stable_sort(entries,
+                    [](const Entry &a, const Entry &b) {
+                      return a.fnRVA < b.fnRVA;
+                    });
+
+  for (size_t i = 0; i < count; ++i) {
+    uint32_t entryRVA = baseRVA + i * 8;
+    write32le(begin + i * 8, encodePrel31(entries[i].fnRVA, entryRVA));
+    uint32_t second = entries[i].secondIsPrel31
+                          ? encodePrel31(entries[i].extabRVA, entryRVA + 4)
+                          : entries[i].second;
+    write32le(begin + i * 8 + 4, second);
   }
 }
 

@@ -89,6 +89,18 @@ bool ICF::isEligible(SectionChunk *c) {
   if (outSecName == ".pdata" || outSecName == ".xdata")
     return true;
 
+  // WinCE EHABI .exidx/.extab are not eligible. .exidx is a table
+  // whose entry count and positions are significant (the unwinder
+  // binary-searches it after Writer sorts it); folding identical
+  // entries would silently drop table entries, and the correctness
+  // of that would depend on the folded functions also folding.
+  // Side effect, accepted: non-eligible chunks get unique eqClass
+  // IDs, so assocEquals() also keeps COMDAT functions carrying
+  // .exidx/.extab children from folding. That is conservative and
+  // safe; ICF is opt-in and not enabled by the WinCE driver.
+  if (outSecName == ".exidx" || outSecName == ".extab")
+    return false;
+
   // So are vtables.
   const char *itaniumVtablePrefix =
       ctx.config.machine == I386 ? "__ZTV" : "_ZTV";
