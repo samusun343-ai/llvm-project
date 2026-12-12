@@ -54,7 +54,10 @@
 #define PATH_MAX 1024
 #endif
 #ifndef OPEN_MAX
-#define OPEN_MAX 64
+#define OPEN_MAX 1024 /* == fd table size (src/file.c MAX_FDS) */
+#endif
+#ifndef IOV_MAX
+#define IOV_MAX 1024 /* readv/writev/preadv/pwritev cap (src/file.c) */
 #endif
 #ifndef NAME_MAX
 #define NAME_MAX 255

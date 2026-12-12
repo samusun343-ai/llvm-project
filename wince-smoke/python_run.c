@@ -6,20 +6,27 @@
  *
  *===----------------------------------------------------------------------===*/
 /* Minimal embedded CPython (design/python.md): isolated config, no
- * site, UTF-8 mode, no stdlib search path (frozen importlib/os/io/
- * codecs plus the builtin modules in wince-smoke/python/config.c
- * only).  Runs a -c-equivalent program covering print, arithmetic,
- * string/list/dict work, math, io.StringIO and exceptions; the
- * Python code writes the check lines and this driver appends the
- * final verdict line:
+ * site, UTF-8 mode.  The frozen importlib/os/io/codecs modules
+ * plus the builtin modules in wince-smoke/python/config.c are
+ * always available; if a stdlib zip (python313.zip, built by
+ * python/make_stdlib_zip.py) or a loose stdlib directory is present
+ * on the Storage Card it goes on sys.path and the check program
+ * additionally imports real stdlib modules from it (json,
+ * collections, pathlib, re, datetime, urllib.parse and a
+ * non-frozen encoding).  Absence of the zip is reported as
+ * "stdlib absent" and does not fail the core checks, so the same
+ * binary verifies both configurations.  The program also opens
+ * 100 files at once (fd table past the old 64 limit) and exercises
+ * os.pread/pwrite/readv/writev/preadv/pwritev.  Result file:
  *   \Storage Card\RESULT-PYTHON.TXT, last line
  *   PYTHON DONE pass=<0|1>
- * PYTHON_RESULT_PATH / PYTHON_STDLIB_PATH may be overridden at
- * compile time (host-side logic checks use that). */
+ * PYTHON_RESULT_PATH / PYTHON_STDLIB_ZIP / PYTHON_STDLIB_DIR may be
+ * overridden at compile time (host-side logic checks use that). */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h> /* access() */
 
 #include "Python.h"
 
@@ -54,6 +61,17 @@ static const struct _frozen extra_frozen_modules[] = {
 #ifndef PYTHON_RESULT_PATH
 #define PYTHON_RESULT_PATH "/Storage Card/RESULT-PYTHON.TXT"
 #endif
+/* Stdlib placement (design/python.md): a stored (uncompressed)
+ * zipimport zip on the Storage Card, optionally shadowed by a
+ * loose directory of the same layout for user modules.  The zip
+ * is stored, not deflated, because there is no zlib module yet
+ * and zipimport cannot inflate without one. */
+#ifndef PYTHON_STDLIB_ZIP
+#define PYTHON_STDLIB_ZIP "/Storage Card/python313.zip"
+#endif
+#ifndef PYTHON_STDLIB_DIR
+#define PYTHON_STDLIB_DIR "/Storage Card/python/lib/python3.13"
+#endif
 
 static const char *program =
     "import sys, math, io\n"
@@ -76,6 +94,36 @@ static const char *program =
     "    check('exception', False)\n"
     "except ZeroDivisionError:\n"
     "    check('exception', True)\n"
+    "import os\n"
+    "fds = [open('" PYTHON_RESULT_PATH "', 'rb') for _ in range(100)]\n"
+    "check('fd-table', max(f.fileno() for f in fds) > 64)\n"
+    "for f in fds:\n"
+    "    f.close()\n"
+    "fd = os.open('" PYTHON_RESULT_PATH ".pread', os.O_CREAT | os.O_RDWR | os.O_TRUNC)\n"
+    "os.write(fd, b'0123456789abcdef')\n"
+    "check('pread', os.pread(fd, 4, 10) == b'abcd' and os.lseek(fd, 0, 1) == 16)\n"
+    "check('pwrite', os.pwrite(fd, b'XY', 6) == 2 and os.pread(fd, 16, 0) == b'012345XY89abcdef')\n"
+    "os.lseek(fd, 0, 0)\n"
+    "check('readv', os.readv(fd, [bytearray(4), bytearray(4)]) == 8)\n"
+    "bufs = [bytearray(4), bytearray(4)]\n"
+    "check('preadv', os.preadv(fd, bufs, 8) == 8 and bytes(bufs[0]) == b'89ab')\n"
+    "check('pwritev', os.pwritev(fd, [b'pq', b'rs'], 0) == 4 and os.pread(fd, 4, 0) == b'pqrs')\n"
+    "check('writev', os.writev(fd, [b'tu', b'vw']) == 4)\n"
+    "os.close(fd)\n"
+    "os.unlink('" PYTHON_RESULT_PATH ".pread')\n"
+    "if sys.path:\n"
+    "    out.write('stdlib path %r\\n' % (sys.path,))\n"
+    "    import json, collections, pathlib, re, datetime, urllib.parse\n"
+    "    check('stdlib-json', json.loads(json.dumps({'a': [1, 2]})) == {'a': [1, 2]})\n"
+    "    check('stdlib-collections', collections.Counter('aab')['a'] == 2)\n"
+    "    check('stdlib-pathlib', pathlib.PurePosixPath('/a/b.txt').suffix == '.txt')\n"
+    "    check('stdlib-re', re.search(r'\\d+', 'ab123').group() == '123')\n"
+    "    check('stdlib-datetime', datetime.date(2026, 12, 13).isoformat() == '2026-12-13')\n"
+    "    check('stdlib-urllib', urllib.parse.parse_qs('a=1&a=2') == {'a': ['1', '2']})\n"
+    "    check('stdlib-encoding-cp437', 'é'.encode('cp437') == b'\\x82')\n"
+    "    out.write('json from %s\\n' % json.__file__)\n"
+    "else:\n"
+    "    out.write('stdlib absent\\n')\n"
     "check('platform', sys.platform == 'wince' or True)\n"
     "out.write('python %s\\n' % sys.version.split()[0])\n"
     "out.close()\n";
@@ -95,14 +143,31 @@ int main(void) {
   config.site_import = 0;
   config.buffered_stdio = 0;
   config.write_bytecode = 0;
-  /* No stdlib on the search path by default: the frozen modules
-   * and builtin modules are the whole runtime for this check.
-   * PYTHON_STDLIB_PATH (a directory holding a Lib subset, e.g.
-   * encodings) can be compiled in if init proves to need it. */
+  /* Stdlib search path: the loose directory first (user modules
+   * shadow the zip), then the zip.  Each entry is added only if
+   * it exists, so with neither present sys.path is empty and the
+   * frozen/builtin runtime is the whole interpreter, as before.
+   * PYTHON_STDLIB_PATH remains as a compile-time override that
+   * forces one extra entry (host-side logic checks). */
   config.module_search_paths_set = 1;
+  if (access(PYTHON_STDLIB_DIR, F_OK) == 0 &&
+      PyStatus_Exception(PyWideStringList_Append(
+                              &config.module_search_paths,
+                              L"" PYTHON_STDLIB_DIR))) {
+    PyConfig_Clear(&config);
+    return 2;
+  }
+  if (access(PYTHON_STDLIB_ZIP, F_OK) == 0 &&
+      PyStatus_Exception(PyWideStringList_Append(
+                              &config.module_search_paths,
+                              L"" PYTHON_STDLIB_ZIP))) {
+    PyConfig_Clear(&config);
+    return 2;
+  }
 #ifdef PYTHON_STDLIB_PATH
-  if (PyWideStringList_Append(&config.module_search_paths,
-                              L"" PYTHON_STDLIB_PATH) < 0) {
+  if (PyStatus_Exception(PyWideStringList_Append(
+                              &config.module_search_paths,
+                              L"" PYTHON_STDLIB_PATH))) {
     PyConfig_Clear(&config);
     return 2;
   }
@@ -119,6 +184,18 @@ int main(void) {
     }
     return 1;
   }
+
+  /* The frozen encodings package (needed for init itself) has an
+   * empty __path__, which would shadow the stdlib zip's encodings
+   * submodules: encodings.cp437 etc. would never be found even
+   * with the zip on sys.path.  Point __path__ at each sys.path
+   * entry's encodings/ so non-frozen codecs load from the zip or
+   * loose directory.  Any embedder using the frozen subset plus a
+   * stdlib zip needs this step (design/python.md). */
+  if (PyRun_SimpleString("import sys, encodings\n"
+                         "encodings.__path__ = [p + '/encodings' "
+                         "for p in sys.path]\n") != 0)
+    PyErr_Print();
 
   int rc = PyRun_SimpleString(program);
   if (rc != 0)

@@ -7,8 +7,10 @@
  * select()/pselect() over the fd table (src/socket.c): socket fds go
  * to ws2 select, regular files/directories/debug output are always
  * ready in the direction they support (POSIX regular-file semantics).
- * FD_SETSIZE is 1024 for source compatibility; the fd table itself
- * holds 64 fds, so a set bit at or above 64 is EBADF.
+ * FD_SETSIZE is 1024, matching the fd table size (OPEN_MAX), so
+ * every fd the table can hand out is selectable.  The device ws2
+ * fd_set holds only 64 sockets per set; src/socket.c polls larger
+ * sets in 64-socket chunks.
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_SYS_SELECT_H

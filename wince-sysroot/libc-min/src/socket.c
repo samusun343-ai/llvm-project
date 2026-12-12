@@ -228,7 +228,9 @@ static int sock_of(int fd, WINCE_SOCKET *out) {
  * in ws2 select for at most the stored timeout; expiry is EAGAIN.
  * Nonblocking sockets never wait.  Entries are dropped on close so
  * a recycled SOCKET value starts from the defaults. */
-#define SOCK_STATE_MAX 64 /* == fd table size */
+/* == fd table size (src/file.c MAX_FDS): every live socket can
+ * hold timeout state; 16 bytes x 1024 = 16 KiB in socket.o only. */
+#define SOCK_STATE_MAX 1024
 struct sock_state {
   WINCE_SOCKET sock; /* WINCE_INVALID_SOCKET = free slot */
   uint32_t rcv_ms;   /* 0 = wait forever */
@@ -1197,39 +1199,8 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags) {
   return rc;
 }
 
-ssize_t readv(int fd, const struct iovec *iov, int iovcnt) {
-  if (iov_total(iov, iovcnt) < 0)
-    return -1;
-  size_t done = 0;
-  for (int i = 0; i < iovcnt; ++i) {
-    if (iov[i].iov_len == 0)
-      continue;
-    ssize_t rc = read(fd, iov[i].iov_base, iov[i].iov_len);
-    if (rc < 0)
-      return done > 0 ? (ssize_t)done : -1;
-    done += (size_t)rc;
-    if ((size_t)rc < iov[i].iov_len)
-      break;
-  }
-  return (ssize_t)done;
-}
-
-ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
-  if (iov_total(iov, iovcnt) < 0)
-    return -1;
-  size_t done = 0;
-  for (int i = 0; i < iovcnt; ++i) {
-    if (iov[i].iov_len == 0)
-      continue;
-    ssize_t rc = write(fd, iov[i].iov_base, iov[i].iov_len);
-    if (rc < 0)
-      return done > 0 ? (ssize_t)done : -1;
-    done += (size_t)rc;
-    if ((size_t)rc < iov[i].iov_len)
-      break;
-  }
-  return (ssize_t)done;
-}
+/* readv/writev are in src/file.c (over read/write, which dispatch
+ * socket fds here), so file-only programs need not link socket.o. */
 
 /* --- select / poll --------------------------------------------------- */
 
@@ -1237,7 +1208,41 @@ ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
  * fds (files, directories, debug output, /dev/null-like stdin) are
  * always ready in the requested direction, as POSIX regular files
  * are for poll.  When any non-socket fd is present the socket side
- * is only polled (zero timeout) and the call returns immediately. */
+ * is only polled (zero timeout) and the call returns immediately.
+ *
+ * The device ws2 fd_set holds WINCE_FD_SETSIZE (64) sockets per
+ * set, while the fd table holds 1024 fds.  Sets within the device
+ * limit keep the single blocking ws2 select.  Larger sets are
+ * polled in 64-socket chunks with a zero ws2 timeout, sleeping
+ * briefly between passes until something is ready or the caller's
+ * timeout expires -- silently dropping sockets past the 64th (the
+ * old behaviour, reachable only via dup before the fd table grew)
+ * would report them never-ready.  Polling granularity is 10 ms. */
+
+/* Mark every fd in `in` whose SOCKET is in the (ws2-compacted)
+ * ready set `ws` into `out`; returns how many were newly marked. */
+static int mark_ready_sockets(int nfds, const fd_set *in, fd_set *out,
+                              const WINCE_FD_SET *ws) {
+  if (out == NULL)
+    return 0;
+  int count = 0;
+  for (unsigned i = 0; i < ws->fd_count; ++i) {
+    /* Recover fds by matching the SOCKET value; every dup'd fd
+     * naming a ready socket is ready. */
+    for (int fd = 0; fd < nfds; ++fd) {
+      WINCE_SOCKET s;
+      if (!FD_ISSET(fd, in) || __wince_fd_kind(fd) != WINCE_FD_SOCKET ||
+          sock_of(fd, &s) != 0)
+        continue;
+      if (s == ws->fd_array[i] && !FD_ISSET(fd, out)) {
+        FD_SET(fd, out);
+        ++count;
+      }
+    }
+  }
+  return count;
+}
+
 int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
            struct timeval *timeout) {
   if (nfds < 0 || nfds > FD_SETSIZE) {
@@ -1254,18 +1259,15 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     in_write = *writefds;
   if (exceptfds != NULL)
     in_except = *exceptfds;
+  const fd_set *in[3] = {&in_read, &in_write, &in_except};
+  fd_set *out[3] = {readfds, writefds, exceptfds};
 
-  WINCE_FD_SET ws_read, ws_write, ws_except;
-  ws_read.fd_count = 0;
-  ws_write.fd_count = 0;
-  ws_except.fd_count = 0;
   int nonsocket_ready = 0;
-
+  int socket_want[3] = {0, 0, 0};
   for (int fd = 0; fd < nfds; ++fd) {
-    int want_read = FD_ISSET(fd, &in_read);
-    int want_write = FD_ISSET(fd, &in_write);
-    int want_except = FD_ISSET(fd, &in_except);
-    if (!want_read && !want_write && !want_except)
+    int want[3] = {FD_ISSET(fd, &in_read), FD_ISSET(fd, &in_write),
+                   FD_ISSET(fd, &in_except)};
+    if (!want[0] && !want[1] && !want[2])
       continue;
     int kind = __wince_fd_kind(fd);
     if (kind == WINCE_FD_FREE) {
@@ -1276,19 +1278,10 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       nonsocket_ready = 1;
       continue;
     }
-    WINCE_SOCKET s;
-    if (sock_of(fd, &s) != 0)
-      return -1;
-    if (want_read && ws_read.fd_count < WINCE_FD_SETSIZE)
-      ws_read.fd_array[ws_read.fd_count++] = s;
-    if (want_write && ws_write.fd_count < WINCE_FD_SETSIZE)
-      ws_write.fd_array[ws_write.fd_count++] = s;
-    if (want_except && ws_except.fd_count < WINCE_FD_SETSIZE)
-      ws_except.fd_array[ws_except.fd_count++] = s;
+    for (int side = 0; side < 3; ++side)
+      socket_want[side] += want[side] != 0;
   }
-
-  int have_sockets =
-      ws_read.fd_count + ws_write.fd_count + ws_except.fd_count > 0;
+  int have_sockets = socket_want[0] + socket_want[1] + socket_want[2] > 0;
   if (have_sockets && ensure_ws() != 0)
     return -1;
 
@@ -1303,29 +1296,15 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       Sleep((DWORD)(ms > 0xFFFFFFFE ? 0xFFFFFFFE : ms));
   }
 
-  if (have_sockets) {
-    struct timeval zero = {0, 0};
-    const struct timeval *ws_timeout = nonsocket_ready ? &zero : timeout;
-    int rc = __wince_ws2_select(
-        0, ws_read.fd_count ? &ws_read : NULL,
-        ws_write.fd_count ? &ws_write : NULL,
-        ws_except.fd_count ? &ws_except : NULL, ws_timeout);
-    if (rc == WINCE_SOCKET_ERROR)
-      return fail_wsa();
-  }
-
-  if (readfds != NULL)
-    FD_ZERO(readfds);
-  if (writefds != NULL)
-    FD_ZERO(writefds);
-  if (exceptfds != NULL)
-    FD_ZERO(exceptfds);
+  for (int side = 0; side < 3; ++side)
+    if (out[side] != NULL)
+      FD_ZERO(out[side]);
   int count = 0;
   /* Non-socket fds: ready in every requested direction except the
    * exception set. */
   for (int fd = 0; fd < nfds; ++fd) {
-    if (__wince_fd_kind(fd) == WINCE_FD_SOCKET ||
-        __wince_fd_kind(fd) == WINCE_FD_FREE)
+    int kind = __wince_fd_kind(fd);
+    if (kind == WINCE_FD_SOCKET || kind == WINCE_FD_FREE)
       continue;
     if (FD_ISSET(fd, &in_read) && readfds != NULL) {
       FD_SET(fd, readfds);
@@ -1336,35 +1315,80 @@ int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       ++count;
     }
   }
-  /* Socket results: ws2 compacts each fd_array to the ready set. */
-  struct {
-    WINCE_FD_SET *set;
-    const fd_set *in;
-    fd_set *out;
-  } sides[3] = {{&ws_read, &in_read, readfds},
-                {&ws_write, &in_write, writefds},
-                {&ws_except, &in_except, exceptfds}};
-  for (int side = 0; side < 3; ++side) {
-    if (sides[side].out == NULL)
-      continue;
-    for (unsigned i = 0; i < sides[side].set->fd_count; ++i) {
-      /* Recover fds by matching the SOCKET value; every dup'd fd
-       * naming a ready socket is ready. */
+  if (!have_sockets)
+    return count;
+
+  int fits_device = socket_want[0] <= WINCE_FD_SETSIZE &&
+                    socket_want[1] <= WINCE_FD_SETSIZE &&
+                    socket_want[2] <= WINCE_FD_SETSIZE;
+  if (fits_device && !nonsocket_ready) {
+    /* Fast path: one blocking ws2 select, as before. */
+    WINCE_FD_SET ws[3];
+    for (int side = 0; side < 3; ++side) {
+      ws[side].fd_count = 0;
       for (int fd = 0; fd < nfds; ++fd) {
         WINCE_SOCKET s;
-        if (!FD_ISSET(fd, sides[side].in) ||
-            __wince_fd_kind(fd) != WINCE_FD_SOCKET ||
-            sock_of(fd, &s) != 0)
+        if (!FD_ISSET(fd, in[side]) ||
+            __wince_fd_kind(fd) != WINCE_FD_SOCKET || sock_of(fd, &s) != 0)
           continue;
-        if (s == sides[side].set->fd_array[i] &&
-            !FD_ISSET(fd, sides[side].out)) {
-          FD_SET(fd, sides[side].out);
-          ++count;
-        }
+        ws[side].fd_array[ws[side].fd_count++] = s;
       }
     }
+    int rc = __wince_ws2_select(0, ws[0].fd_count ? &ws[0] : NULL,
+                                ws[1].fd_count ? &ws[1] : NULL,
+                                ws[2].fd_count ? &ws[2] : NULL, timeout);
+    if (rc == WINCE_SOCKET_ERROR)
+      return fail_wsa();
+    for (int side = 0; side < 3; ++side)
+      count += mark_ready_sockets(nfds, in[side], out[side], &ws[side]);
+    return count;
   }
-  return count;
+
+  /* Polling path: chunk each side into device-sized ws2 sets.
+   * One pass when a non-socket fd is already ready (the call must
+   * not block); otherwise repeat until ready or timeout.  A NULL
+   * timeout waits forever, as POSIX requires. */
+  int64_t budget_ms = -1;
+  if (timeout != NULL)
+    budget_ms = (int64_t)timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
+  DWORD start_tick = GetTickCount();
+  for (;;) {
+    for (int side = 0; side < 3; ++side) {
+      int fd = 0;
+      while (fd < nfds) {
+        WINCE_FD_SET ws;
+        ws.fd_count = 0;
+        while (fd < nfds && ws.fd_count < WINCE_FD_SETSIZE) {
+          WINCE_SOCKET s;
+          if (FD_ISSET(fd, in[side]) &&
+              __wince_fd_kind(fd) == WINCE_FD_SOCKET &&
+              sock_of(fd, &s) == 0)
+            ws.fd_array[ws.fd_count++] = s;
+          ++fd;
+        }
+        if (ws.fd_count == 0)
+          continue;
+        struct timeval zero = {0, 0};
+        WINCE_FD_SET *sets[3] = {NULL, NULL, NULL};
+        sets[side] = &ws;
+        int rc = __wince_ws2_select(0, sets[0], sets[1], sets[2], &zero);
+        if (rc == WINCE_SOCKET_ERROR)
+          return fail_wsa();
+        count += mark_ready_sockets(nfds, in[side], out[side], &ws);
+      }
+    }
+    if (count > 0 || nonsocket_ready)
+      return count;
+    if (budget_ms >= 0) {
+      int64_t elapsed = (int64_t)(uint32_t)(GetTickCount() - start_tick);
+      if (elapsed >= budget_ms)
+        return count;
+      int64_t remain = budget_ms - elapsed;
+      Sleep((DWORD)(remain < 10 ? remain : 10));
+    } else {
+      Sleep(10);
+    }
+  }
 }
 
 int pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,

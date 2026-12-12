@@ -178,6 +178,17 @@
 #define HAVE_OPENAT 1
 #define HAVE_OPENDIR 1
 #define HAVE_PATHCONF 1
+/* Positioned/vectored I/O in libc-min src/file.c (pread/pwrite are
+ * save-offset/seek/restore, not atomic vs concurrent offset moves;
+ * see unistd.h).  Enables os.pread/os.pwrite/os.readv/os.writev/
+ * os.preadv/os.pwritev. */
+#define HAVE_PREAD 1
+#define HAVE_PWRITE 1
+#define HAVE_READV 1
+#define HAVE_WRITEV 1
+#define HAVE_PREADV 1
+#define HAVE_PWRITEV 1
+#define HAVE_GETDTABLESIZE 1
 #define HAVE_READLINK 1
 #define HAVE_REALPATH 1
 #define HAVE_RENAMEAT 1
@@ -269,9 +280,9 @@
  * HAVE_FORK/HAVE_VFORK/HAVE_EXECV (no process model),
  * HAVE_GETRANDOM (getentropy instead), HAVE_KILL (no other
  * processes; kill(pid=1) would need a policy), HAVE_ALARM/
- * HAVE_SETITIMER/HAVE_GETITIMER, HAVE_SIGALTSTACK, HAVE_PAUSE,
- * HAVE_PREAD/HAVE_PWRITE/HAVE_READV/HAVE_WRITEV (not yet in
- * libc-min; general-form candidates), HAVE_SENDFILE, HAVE_EPOLL,
+ * HAVE_SETITIMER/HAVE_GETITIMER, HAVE_SIGALTSTACK,
+ * HAVE_SENDFILE/HAVE_COPY_FILE_RANGE (no general-form need yet;
+ * os.sendfile stays absent), HAVE_EPOLL,
  * HAVE_PTY_H/HAVE_OPENPTY, HAVE_GRP_H/HAVE_GETPWUID (no passwd
  * database), HAVE_TERMIOS_H, HAVE_SYS_RESOURCE_H, HAVE_SPAWN_H,
  * HAVE_UUID_H, HAVE_ZLIB_H (zlib is a separate OSS build; the

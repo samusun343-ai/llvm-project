@@ -36,7 +36,7 @@ extern FILE *stderr;
 #define SEEK_CUR 1
 #define SEEK_END 2
 #define FILENAME_MAX 1024
-#define FOPEN_MAX 32
+#define FOPEN_MAX 256 /* registry size in src/stdio.c */
 #define BUFSIZ 512
 #define L_tmpnam 64
 #define TMP_MAX 10000

@@ -37,6 +37,13 @@ extern "C" {
 
 ssize_t read(int fd, void *buf, size_t count);
 ssize_t write(int fd, const void *buf, size_t count);
+/* Positioned I/O (src/file.c): regular files only, ESPIPE on
+ * sockets/debug output, EISDIR on directories.  Implemented as
+ * save-offset/seek/transfer/restore, so not atomic against another
+ * thread moving the same description's offset.  O_APPEND pwrite
+ * appends regardless of offset. */
+ssize_t pread(int fd, void *buf, size_t count, off_t offset);
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
 int close(int fd);
 off_t lseek(int fd, off_t offset, int whence);
 int unlink(const char *path);
@@ -57,6 +64,7 @@ int pause(void);
 #define _SC_PAGESIZE 0
 #define _SC_OPEN_MAX 1
 #define _SC_CLK_TCK 2
+#define _SC_IOV_MAX 3
 int rmdir(const char *path);
 int truncate(const char *path, off_t length);
 int ftruncate(int fd, off_t length);
@@ -70,6 +78,7 @@ long pathconf(const char *path, int name);
 long fpathconf(int fd, int name);
 long sysconf(int name);
 int getpagesize(void);
+int getdtablesize(void); /* == OPEN_MAX (fd table size) */
 pid_t getpid(void);
 /* No owners on WinCE: uid/gid are always 0, and chown to 0/-1
  * succeeds as a no-op (anything else is EPERM).  src/posix.c. */

@@ -854,7 +854,9 @@ long sysconf(int name) {
   case _SC_PAGESIZE:
     return 4096;
   case _SC_OPEN_MAX:
-    return 64;
+    return 1024; /* fd table size: src/file.c MAX_FDS, limits.h OPEN_MAX */
+  case _SC_IOV_MAX:
+    return 1024; /* limits.h IOV_MAX */
   case _SC_CLK_TCK:
     return 1000;
   default:
@@ -864,6 +866,8 @@ long sysconf(int name) {
 }
 
 int getpagesize(void) { return 4096; }
+
+int getdtablesize(void) { return 1024; /* == OPEN_MAX */ }
 
 pid_t getpid(void) {
   /* No GetCurrentProcessId on this device; a stable nonzero value

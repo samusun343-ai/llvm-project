@@ -37,7 +37,9 @@
  *     -Dlink=wince_link -Dlseek=wince_lseek -Dlstat=wince_lstat 
  *     -Dmadvise=wince_madvise -Dmkdir=wince_mkdir -Dmkdirat=wince_mkdirat 
  *     -Dmmap=wince_mmap -Dmprotect=wince_mprotect -Dmsync=wince_msync 
- *     -Dmunmap=wince_munmap -Dopen=wince_open -Dopenat=wince_openat 
+ *     -Dmunmap=wince_munmap -Dgetdtablesize=wince_getdtablesize -Dopen=wince_open -Dopenat=wince_openat
+ *     -Dpread=wince_pread -Dpwrite=wince_pwrite -Dpreadv=wince_preadv
+ *     -Dpwritev=wince_pwritev -Dreadv=wince_readv -Dwritev=wince_writev 
  *     -Dopendir=wince_opendir -Dpathconf=wince_pathconf 
  *     -Dperror=wince_perror -Dprintf=wince_printf -Dputc=wince_putc 
  *     -Dputchar=wince_putchar -Dputs=wince_puts -Dputwc=wince_putwc 
@@ -85,7 +87,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <limits.h>
 #include <sys/statvfs.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 void __wince_fd_init(const char *module_path_utf8);
@@ -364,6 +368,82 @@ int main(void) {
     CHECK(dlsym(core, "Sleep") != NULL);
     CHECK(dlsym(core, "NoSuchSymbol") == NULL && dlerror() != NULL);
     CHECK(dlclose(core) == 0);
+  }
+
+  /* fd table size: OPEN_MAX/sysconf/getdtablesize agree at 1024,
+   * and more than the old 64 fds can be open at once. */
+  CHECK(OPEN_MAX == 1024);
+  CHECK(sysconf(_SC_OPEN_MAX) == 1024);
+  CHECK(sysconf(_SC_IOV_MAX) == IOV_MAX);
+  CHECK(getdtablesize() == 1024);
+  CHECK(write_file("many.txt", "x"));
+  {
+    int many[200];
+    int opened = 0, maxfd = -1;
+    for (int i = 0; i < 200; ++i) {
+      many[i] = open("many.txt", O_RDONLY);
+      if (many[i] < 0)
+        break;
+      ++opened;
+      if (many[i] > maxfd)
+        maxfd = many[i];
+    }
+    CHECK(opened == 200 && maxfd >= 200);
+    /* dup2 onto a high slot, then read through it. */
+    int hi = opened > 0 ? dup2(many[0], 1000) : -1;
+    CHECK(hi == 1000);
+    if (hi >= 0) {
+      char b[6] = {0};
+      CHECK(read(hi, b, 1) == 1 && b[0] == 'x');
+      close(hi);
+    }
+    for (int i = 0; i < opened; ++i)
+      close(many[i]);
+  }
+
+  /* pread/pwrite/readv/writev/preadv/pwritev */
+  CHECK(write_file("pos.bin", "0123456789abcdef"));
+  fd = open("pos.bin", O_RDWR);
+  CHECK(fd >= 0);
+  if (fd >= 0) {
+    char buf[16] = {0};
+    CHECK(lseek(fd, 3, SEEK_SET) == 3);
+    CHECK(pread(fd, buf, 4, 10) == 4 && memcmp(buf, "abcd", 4) == 0);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 3); /* offset untouched */
+    CHECK(pwrite(fd, "XY", 2, 6) == 2);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 3);
+    memset(buf, 0, sizeof(buf));
+    CHECK(pread(fd, buf, 16, 0) == 16 &&
+          memcmp(buf, "012345XY89abcdef", 16) == 0);
+    CHECK(pread(fd, buf, 4, -1) < 0 && errno == EINVAL);
+    struct iovec riov[2] = {{buf, 4}, {buf + 4, 4}};
+    memset(buf, 0, sizeof(buf));
+    CHECK(preadv(fd, riov, 2, 8) == 8 &&
+          memcmp(buf, "89abcdef", 8) == 0);
+    struct iovec wiov[2] = {{"pq", 2}, {"rs", 2}};
+    CHECK(pwritev(fd, wiov, 2, 0) == 4);
+    memset(buf, 0, sizeof(buf));
+    CHECK(pread(fd, buf, 4, 0) == 4 && memcmp(buf, "pqrs", 4) == 0);
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    memset(buf, 0, sizeof(buf));
+    CHECK(readv(fd, riov, 2) == 8 && memcmp(buf, "pqrs45XY", 8) == 0);
+    CHECK(lseek(fd, 0, SEEK_END) == 16);
+    CHECK(writev(fd, wiov, 2) == 4);
+    memset(buf, 0, sizeof(buf));
+    CHECK(pread(fd, buf, 4, 16) == 4 && memcmp(buf, "pqrs", 4) == 0);
+    close(fd);
+  }
+  /* Positioned I/O on a directory / stdin is ESPIPE/EISDIR. */
+  fd = open(".", O_RDONLY);
+  CHECK(fd >= 0);
+  if (fd >= 0) {
+    char b[4];
+    CHECK(pread(fd, b, 4, 0) < 0 && errno == EISDIR);
+    close(fd);
+  }
+  {
+    char b[4];
+    CHECK(pread(0, b, 4, 0) < 0 && errno == ESPIPE);
   }
 
   printf("host_posix_test %s fails=%d\n", fails == 0 ? "PASS" : "FAIL",

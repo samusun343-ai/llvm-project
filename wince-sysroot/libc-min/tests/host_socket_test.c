@@ -396,6 +396,46 @@ int main(void) {
         FD_ISSET(file_fd, &rfds));
   close(file_fd);
 
+  /* select with more sockets than the device ws2 fd_set holds
+   * (64): chunked polling must still find the ready one past the
+   * 64th, where the old code silently dropped it. */
+  {
+    enum { PAIRS = 70 };
+    static int pairs[PAIRS][2];
+    int made = 0;
+    for (int i = 0; i < PAIRS; ++i) {
+      if (socketpair(AF_INET, SOCK_STREAM, 0, pairs[i]) != 0)
+        break;
+      ++made;
+    }
+    CHECK(made == PAIRS);
+    if (made == PAIRS) {
+      CHECK(write(pairs[PAIRS - 1][0], "z", 1) == 1);
+      FD_ZERO(&rfds);
+      int maxfd = -1;
+      for (int i = 0; i < PAIRS; ++i) {
+        FD_SET(pairs[i][1], &rfds);
+        if (pairs[i][1] > maxfd)
+          maxfd = pairs[i][1];
+      }
+      struct timeval two = {2, 0};
+      int rc = select(maxfd + 1, &rfds, NULL, NULL, &two);
+      CHECK(rc >= 1 && FD_ISSET(pairs[PAIRS - 1][1], &rfds));
+      /* Idle large set times out instead of hanging. */
+      char drain[4];
+      CHECK(read(pairs[PAIRS - 1][1], drain, 1) == 1);
+      FD_ZERO(&rfds);
+      for (int i = 0; i < PAIRS; ++i)
+        FD_SET(pairs[i][1], &rfds);
+      struct timeval brief = {0, 100000};
+      CHECK(select(maxfd + 1, &rfds, NULL, NULL, &brief) == 0);
+    }
+    for (int i = 0; i < made; ++i) {
+      close(pairs[i][0]);
+      close(pairs[i][1]);
+    }
+  }
+
   printf("host_socket_test fails=%d\n", fails);
   return fails != 0;
 }

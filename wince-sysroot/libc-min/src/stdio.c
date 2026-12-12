@@ -49,8 +49,10 @@ FILE *stdin = &stdin_obj;
 FILE *stdout = &stdout_obj;
 FILE *stderr = &stderr_obj;
 
-/* Registry of heap FILEs so exit can flush them. */
-#define MAX_OPEN_FILES 32
+/* Registry of heap FILEs so exit can flush them.  256 entries
+ * (1 KiB of pointers) matches FOPEN_MAX; the fd table behind it
+ * holds 1024 fds, so raw-fd users are not bound by this. */
+#define MAX_OPEN_FILES 256
 static FILE *open_files[MAX_OPEN_FILES];
 
 static int flush_locked(FILE *f) {

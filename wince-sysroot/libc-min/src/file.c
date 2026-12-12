@@ -60,9 +60,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
-#define MAX_FDS 64
+/* Fixed-size fd table.  1024 entries at 40 bytes each is 40 KiB of
+ * BSS per program that links file.o; in exchange OPEN_MAX,
+ * sysconf(_SC_OPEN_MAX) and FD_SETSIZE (sys/select.h) all agree at
+ * 1024, so every fd the table can hand out (0..1023) is selectable
+ * and pollable, and interpreters/importers that hold many files
+ * open at once do not run dry at 64.  A dynamically grown table was
+ * rejected: entries are addressed by raw index everywhere (dup
+ * refcounts, path retargeting, socket hooks), OPEN_MAX/sysconf
+ * would have to report a moving cap, and realloc would invalidate
+ * entry pointers held across calls, for a saving of at most the
+ * 40 KiB above.  The table is not the only limit: each FD_FILE
+ * also holds a device HANDLE, and if the OS refuses more handles
+ * first, CreateFileW fails and the caller sees that errno -- the
+ * table never over-promises a slot it cannot represent.  Keep in
+ * sync with limits.h (OPEN_MAX) and src/posix.c (sysconf). */
+#define MAX_FDS 1024
 #define MAX_PATH_UTF8 1024
 
 enum fd_kind {
@@ -643,9 +659,15 @@ int __wince_unlink_resolved(const char *resolved) {
   if (attrs & WINCE_FILE_ATTRIBUTE_READONLY)
     SetFileAttributesW(wide, attrs & ~WINCE_FILE_ATTRIBUTE_READONLY);
 
-  HANDLE handles[MAX_FDS];
+  /* Heap, not stack: MAX_FDS handles would be 4 KiB of stack in a
+   * call chain that may already be deep (interpreter unlink).  On
+   * OOM the count stays 0 and DeleteFileW below reports the sharing
+   * violation honestly instead of the trash path. */
+  HANDLE *handles =
+      (HANDLE *)malloc(MAX_FDS * sizeof(HANDLE));
   size_t handle_count =
-      collect_open_handles(resolved, handles, MAX_FDS);
+      handles != NULL ? collect_open_handles(resolved, handles, MAX_FDS)
+                      : 0;
   if (handle_count > 0) {
     /* Held open by us: DeleteFileW would fail with a sharing
      * violation (no FILE_SHARE_DELETE on CE) and closing the fds
@@ -659,18 +681,22 @@ int __wince_unlink_resolved(const char *resolved) {
        * fails and the trash copy is orphaned. */
       if (!register_pending_delete(trash, handles, handle_count))
         free(trash);
+      free(handles);
       return 0;
     }
     /* Trash unavailable: fall through and let DeleteFileW report
      * the sharing violation honestly. */
     wide = __wince_resolved_to_utf16(resolved);
-    if (wide == NULL)
+    if (wide == NULL) {
+      free(handles);
       return -1;
+    }
   }
 
   DWORD err = 0;
   if (delete_wide_retry(wide, &err)) {
     free(wide);
+    free(handles);
     return 0;
   }
   free(wide);
@@ -685,9 +711,11 @@ int __wince_unlink_resolved(const char *resolved) {
       if (!register_pending_delete(trash, NULL, 0))
         free(trash);
       sweep_pending_deletes(0);
+      free(handles);
       return 0;
     }
   }
+  free(handles);
   errno = __wince_errno_from_win32(err);
   return -1;
 }
@@ -699,8 +727,16 @@ int __wince_unlink_resolved(const char *resolved) {
 static void retarget_fd_paths(const char *old_resolved,
                               const char *new_resolved) {
   size_t old_len = strlen(old_resolved);
-  char *seen_old[MAX_FDS];
-  char *seen_new[MAX_FDS];
+  /* Heap, not stack (2 x MAX_FDS pointers = 8 KiB).  On OOM keep
+   * the stale paths, as the per-entry OOM path below already does,
+   * rather than fail the rename that already happened. */
+  char **seen_old = (char **)malloc(MAX_FDS * sizeof(char *));
+  char **seen_new = (char **)malloc(MAX_FDS * sizeof(char *));
+  if (seen_old == NULL || seen_new == NULL) {
+    free(seen_old);
+    free(seen_new);
+    return;
+  }
   size_t seen_count = 0;
   for (int i = 0; i < MAX_FDS; ++i) {
     char *path = fd_table[i].path;
@@ -742,6 +778,8 @@ static void retarget_fd_paths(const char *old_resolved,
     fd_table[i].path = fresh;
     free(path);
   }
+  free(seen_old);
+  free(seen_new);
 }
 
 /* MoveFileW of already-resolved paths, with sharing-violation
@@ -1147,6 +1185,180 @@ ssize_t write(int fd, const void *buf, size_t count) {
       return done > 0 ? (ssize_t)done : -1;
     }
     done += put;
+  }
+  return (ssize_t)done;
+}
+
+/* pread/pwrite: positioned I/O on regular files.  The device has
+ * no overlapped/positioned file call in the imported surface, so
+ * these save the shared offset, seek, transfer and restore.  That
+ * is exact for a single thread and for dup'd slots used from one
+ * thread at a time; it is NOT atomic against another thread moving
+ * the same description's offset concurrently (the fd layer has no
+ * per-description lock to make it so, and read/write/lseek have
+ * the same property).  Non-seekable fds (sockets, debug output,
+ * stdin) fail with ESPIPE, directories with EISDIR, as POSIX
+ * requires.  O_APPEND pwrite appends at end-of-file regardless of
+ * offset (Linux/POSIX.1-2024 semantics); pread ignores O_APPEND. */
+static int positioned_fd_ok(int fd, int for_write) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE ||
+      (for_write ? !fd_table[fd].writable : !fd_table[fd].readable)) {
+    errno = EBADF;
+    return 0;
+  }
+  if (fd_table[fd].kind == FD_DIR) {
+    errno = EISDIR;
+    return 0;
+  }
+  if (fd_table[fd].kind != FD_FILE) {
+    errno = ESPIPE;
+    return 0;
+  }
+  return 1;
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
+  if (!positioned_fd_ok(fd, 0))
+    return -1;
+  if (offset < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  off_t saved = lseek(fd, 0, SEEK_CUR);
+  if (saved < 0)
+    return -1;
+  if (lseek(fd, offset, SEEK_SET) < 0)
+    return -1;
+  ssize_t rc = read(fd, buf, count);
+  int saved_errno = errno;
+  (void)lseek(fd, saved, SEEK_SET); /* restore even on read error */
+  errno = saved_errno;
+  return rc;
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset) {
+  if (!positioned_fd_ok(fd, 1))
+    return -1;
+  if (offset < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (fd_table[fd].append)
+    return write(fd, buf, count); /* appends; offset ignored */
+  off_t saved = lseek(fd, 0, SEEK_CUR);
+  if (saved < 0)
+    return -1;
+  if (lseek(fd, offset, SEEK_SET) < 0)
+    return -1;
+  ssize_t rc = write(fd, buf, count);
+  int saved_errno = errno;
+  (void)lseek(fd, saved, SEEK_SET);
+  errno = saved_errno;
+  return rc;
+}
+
+/* readv/writev live here, not in socket.c, so a file-only program
+ * does not pull socket.o (and a ws2 import) into the link just to
+ * gather/scatter; read/write above already dispatch socket fds
+ * through the weak hooks.  Validation matches sendmsg/recvmsg
+ * (src/socket.c iov_total): iovcnt in [0, IOV_MAX], no NULL base
+ * with nonzero length, total capped at 1 GiB. */
+static int iov_ok(const struct iovec *iov, int iovcnt) {
+  if (iovcnt < 0 || iovcnt > 1024 || (iovcnt > 0 && iov == NULL)) {
+    errno = EINVAL;
+    return 0;
+  }
+  size_t total = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    if (iov[i].iov_base == NULL && iov[i].iov_len != 0) {
+      errno = EFAULT;
+      return 0;
+    }
+    total += iov[i].iov_len;
+    if (total > 0x40000000u) {
+      errno = EMSGSIZE;
+      return 0;
+    }
+  }
+  return 1;
+}
+
+ssize_t readv(int fd, const struct iovec *iov, int iovcnt) {
+  if (!iov_ok(iov, iovcnt))
+    return -1;
+  size_t done = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    if (iov[i].iov_len == 0)
+      continue;
+    ssize_t rc = read(fd, iov[i].iov_base, iov[i].iov_len);
+    if (rc < 0)
+      return done > 0 ? (ssize_t)done : -1;
+    done += (size_t)rc;
+    if ((size_t)rc < iov[i].iov_len)
+      break; /* EOF or short read: stop, as one readv would */
+  }
+  return (ssize_t)done;
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int iovcnt) {
+  if (!iov_ok(iov, iovcnt))
+    return -1;
+  size_t done = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    if (iov[i].iov_len == 0)
+      continue;
+    ssize_t rc = write(fd, iov[i].iov_base, iov[i].iov_len);
+    if (rc < 0)
+      return done > 0 ? (ssize_t)done : -1;
+    done += (size_t)rc;
+    if ((size_t)rc < iov[i].iov_len)
+      break;
+  }
+  return (ssize_t)done;
+}
+
+ssize_t preadv(int fd, const struct iovec *iov, int iovcnt,
+               off_t offset) {
+  if (!iov_ok(iov, iovcnt))
+    return -1;
+  if (offset < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t done = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    if (iov[i].iov_len == 0)
+      continue;
+    ssize_t rc =
+        pread(fd, iov[i].iov_base, iov[i].iov_len, offset + (off_t)done);
+    if (rc < 0)
+      return done > 0 ? (ssize_t)done : -1;
+    done += (size_t)rc;
+    if ((size_t)rc < iov[i].iov_len)
+      break;
+  }
+  return (ssize_t)done;
+}
+
+ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt,
+                off_t offset) {
+  if (!iov_ok(iov, iovcnt))
+    return -1;
+  if (offset < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t done = 0;
+  for (int i = 0; i < iovcnt; ++i) {
+    if (iov[i].iov_len == 0)
+      continue;
+    ssize_t rc =
+        pwrite(fd, iov[i].iov_base, iov[i].iov_len, offset + (off_t)done);
+    if (rc < 0)
+      return done > 0 ? (ssize_t)done : -1;
+    done += (size_t)rc;
+    if ((size_t)rc < iov[i].iov_len)
+      break;
   }
   return (ssize_t)done;
 }
