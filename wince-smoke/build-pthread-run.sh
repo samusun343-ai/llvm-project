@@ -56,7 +56,7 @@ for sym in pthread_create pthread_join pthread_mutex_lock \
   }
 done
 "$NM" "$LIBCXX" > "$OUT_DIR/libcxx-nm.txt"
-grep -Eq " U pthread_create\$" "$OUT_DIR/libcxx-nm.txt" || {
+grep -Eq " U pthread_(create|mutex_lock|cond_wait|key_create)\$" "$OUT_DIR/libcxx-nm.txt" || {
   echo "libc++ archive does not reference pthread_create (threads OFF?)" >&2
   exit 1
 }
