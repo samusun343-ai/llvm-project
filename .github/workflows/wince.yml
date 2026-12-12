@@ -225,6 +225,7 @@ jobs:
       # libunwind/libc++abi (1d-4/1d-5) and QEMU.
       - name: EHABI smoke (exidx/extab, sorting, start/end symbols)
         run: |
+          set -x
           cd wince-smoke
           CLANG=../build/bin/clang
           TARGET="-target armv5te-unknown-wince -mfloat-abi=soft -nostdlibinc -isystem ../wince-sysroot/include"
