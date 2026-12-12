@@ -422,7 +422,10 @@ arm::FloatABI arm::getDefaultFloatABI(const llvm::Triple &Triple) {
   case llvm::Triple::WatchOS:
     return FloatABI::Hard;
 
-  // FIXME: this is invalid for WindowsCE
+  case llvm::Triple::WinCE:
+    // Windows CE ARM devices are soft-float (e.g. ARM926EJ-S).
+    return FloatABI::Soft;
+
   case llvm::Triple::Win32:
     // It is incorrect to select hard float ABI on MachO platforms if the ABI is
     // "apcs-gnu".
