@@ -10,6 +10,7 @@ on:
       - "libunwind/**"
       - "libcxx/**"
       - "libcxxabi/**"
+      - "libc/**"
       - "runtimes/**"
       - "cmake/**"
       - "third-party/**"
@@ -403,6 +404,34 @@ jobs:
             build-sysroot/hello.exe | tee hello-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello.exe
+      # LLVM libc migration L1 (design/libc-migration.md): fullbuild
+      # with config/wince, entrypoints limited to entrypoints.txt.
+      # libc-min hello above is unchanged (comparison baseline).
+      - name: Build LLVM libc (WinCE L1) + hello-llvm
+        run: |
+          set -x
+          python3 -c "import yaml" || pip install --quiet pyyaml
+          cmake -S runtimes -B build-llvm-libc -G Ninja \
+            -C libc/cmake/caches/armv5te-unknown-wince.cmake \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          cmake --build build-llvm-libc --target libc -j "$(nproc)"
+          ls -la build-llvm-libc/libc/lib/libc.a
+          build/bin/llvm-nm build-llvm-libc/libc/lib/libc.a > llvm-libc-nm.txt
+          ! grep -Eq " U (_aligned_malloc|GetStdHandle|TlsAlloc|ExitProcess)$" llvm-libc-nm.txt
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-smoke/build-hello-llvm.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/hello-llvm.exe | tee hello-llvm-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-llvm-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-llvm-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/hello-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
@@ -996,6 +1025,9 @@ jobs:
             builtins-nm.txt
             build-sysroot/hello.exe
             hello-readobj.txt
+            build-sysroot/hello-llvm.exe
+            hello-llvm-readobj.txt
+            llvm-libc-nm.txt
             libunwind-nm.txt
             libcxxabi-nm.txt
             build-sysroot/ehabi-run.exe
