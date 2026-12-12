@@ -34,7 +34,7 @@ def main(path, require_symbols=False):
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
     assert data[pe_off:pe_off + 4] == b"PE\0\0", "no PE signature"
     machine, nsections = struct.unpack_from("<HH", data, pe_off + 4)
-    assert machine == 0x1C4, f"machine {machine:#x} != ARMNT"
+    assert machine == 0x1C2, f"machine {machine:#x} != THUMB 0x1c2 (CE loader rejects ARMNT)"
     symtab_ptr, nsyms = struct.unpack_from("<II", data, pe_off + 12)
     opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
     opt = pe_off + 24
