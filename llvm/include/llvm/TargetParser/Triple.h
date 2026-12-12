@@ -1019,6 +1019,10 @@ public:
   /// Tests whether the target supports the EHABI exception
   /// handling standard.
   bool isTargetEHABICompatible() const {
+    // Windows CE uses ARM EHABI (.exidx/.extab) despite the COFF
+    // object format; see getDefaultExceptionHandling().
+    if (isOSWinCE())
+      return isARM() || isThumb();
     return (isARM() || isThumb()) &&
            (getEnvironment() == Triple::EABI ||
             getEnvironment() == Triple::GNUEABI ||

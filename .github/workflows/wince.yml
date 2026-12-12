@@ -250,7 +250,6 @@ jobs:
           grep -q "\.handlerdata" ehabi_cxx.s
           ! grep -q "\.seh_" ehabi_cxx.s
           $CLANG $TARGET -S ehabi_c.c -o ehabi_c.s
-          cat ehabi_c.s
           grep -q "\.fnstart" ehabi_c.s
           grep -Eq "\.(save|pad)" ehabi_c.s
           ! grep -q "\.seh_" ehabi_c.s
