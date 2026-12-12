@@ -1911,6 +1911,16 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
   SymbolTable &symtab =
       ctx.config.machine == ARM64X ? *ctx.hybridSymtab : ctx.symtab;
   coff->Machine = symtab.isEC() ? AMD64 : symtab.machine;
+  // The Windows CE loader rejects IMAGE_FILE_MACHINE_ARMNT (the
+  // desktop Windows ARM/Thumb-2 machine type) and only accepts
+  // IMAGE_FILE_MACHINE_ARM. Verified on QEMU pw-aj2: an ARMNT
+  // smoke.exe silently failed to launch, the same image with only
+  // this field patched to ARM ran and passed. Internal machine
+  // handling (relocations, thunks) stays ARMNT; only the header
+  // field the loader checks changes.
+  if (config->subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI &&
+      coff->Machine == ARMNT)
+    coff->Machine = IMAGE_FILE_MACHINE_ARM;
   coff->NumberOfSections = ctx.outputSections.size();
   coff->Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE;
   if (config->largeAddressAware)
