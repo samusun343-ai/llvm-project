@@ -309,7 +309,7 @@ jobs:
           build/bin/llvm-ar rcs build-sysroot/libwince-crt.a \
             build-sysroot/crt0.o build-sysroot/crt0_main.o \
             build-sysroot/crt0_winmain.o build-sysroot/argv.o \
-            build-sysroot/utfconv.o
+            build-sysroot/utfconv.o build-sysroot/delayimp.o
           build/bin/llvm-ar rcs build-sysroot/libwince-libc-min.a \
             build-sysroot/atexit.o build-sysroot/ctype.o \
             build-sysroot/errno.o build-sysroot/exit.o \
@@ -325,6 +325,7 @@ jobs:
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
+          grep -Eq " T __delayLoadHelper2$" crt-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
             build-sysroot/crt0.o | tee crt0-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w)\b" crt0-dis.txt
@@ -701,6 +702,27 @@ jobs:
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" mixed-run-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/mixed-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/mixed-run.exe
+      # Delay-load: ARM thunk/tail-merge + crt __delayLoadHelper2,
+      # ws2.dll loaded on first call.  delay-fail-run delay-loads a
+      # nonexistent DLL; its failure hook writes DONE pass=1 then
+      # aborts (loader eager-bind would leave no result file).
+      - name: Build delay-run (delay-load ws2)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-delay-run.sh
+          for exe in delay-run delay-fail-run; do
+            build/bin/llvm-readobj --file-headers --coff-imports \
+              "build-sysroot/$exe.exe" | tee "$exe-readobj.txt"
+            grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" "$exe-readobj.txt"
+            grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" "$exe-readobj.txt"
+            grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
+            python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
+            python3 wince-smoke/check_ehabi.py "build-sysroot/$exe.exe"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -739,4 +761,8 @@ jobs:
             oss-sqlite-run-readobj.txt
             build-sysroot/mixed-run.exe
             mixed-run-readobj.txt
+            build-sysroot/delay-run.exe
+            build-sysroot/delay-fail-run.exe
+            delay-run-readobj.txt
+            delay-fail-run-readobj.txt
             libcxx-nm.txt
