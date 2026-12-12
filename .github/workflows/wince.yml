@@ -316,7 +316,10 @@ jobs:
             build-sysroot/file.o build-sysroot/init.o \
             build-sysroot/malloc.o build-sysroot/stdio.o \
             build-sysroot/stdlib.o build-sysroot/string.o \
-            build-sysroot/wchar.o
+            build-sysroot/wchar.o build-sysroot/fenv.o \
+            build-sysroot/locale.o build-sysroot/math.o \
+            build-sysroot/scanf.o build-sysroot/time.o \
+            build-sysroot/wctype.o
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -395,9 +398,13 @@ jobs:
             build-sysroot/hello.exe | tee hello-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello.exe
-      # Phase 1d-5: minimal libc++abi (ARM EHABI, baremetal) via the
-      # runtimes build; only cxxabi_static is built (no libc++.a yet).
-      - name: Build libc++abi (armv5te-unknown-wince, EHABI baremetal)
+      # Phase 3a: libc++ proper via the runtimes build (cxx_static +
+      # cxxabi_static).  Threads and filesystem stay OFF (no thread
+      # API; no sys/stat+dirent layer yet -- design/libcxx.md 4).
+      # Monotonic clock (clock_gettime in libc-min), random_device
+      # (coredll rand_s), localization (POSIX locale_t surface,
+      # C/POSIX locale only) and unicode are ON.
+      - name: Build libc++ + libc++abi (armv5te-unknown-wince)
         run: |
           set -x
           SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
@@ -437,20 +444,37 @@ jobs:
             -DLIBCXX_ENABLE_EXCEPTIONS=ON \
             -DLIBCXX_ENABLE_RTTI=ON \
             -DLIBCXX_ENABLE_THREADS=OFF \
-            -DLIBCXX_ENABLE_MONOTONIC_CLOCK=OFF \
+            -DLIBCXX_ENABLE_MONOTONIC_CLOCK=ON \
             -DLIBCXX_ENABLE_FILESYSTEM=OFF \
-            -DLIBCXX_ENABLE_RANDOM_DEVICE=OFF \
-            -DLIBCXX_ENABLE_LOCALIZATION=OFF \
-            -DLIBCXX_ENABLE_UNICODE=OFF \
+            -DLIBCXX_ENABLE_RANDOM_DEVICE=ON \
+            -DLIBCXX_ENABLE_LOCALIZATION=ON \
+            -DLIBCXX_ENABLE_UNICODE=ON \
             -DLIBCXX_ENABLE_WIDE_CHARACTERS=ON \
             -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
             -DLIBCXX_INCLUDE_TESTS=OFF \
             -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
             -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
             -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
-          cmake --build build-runtimes --target cxxabi_static -j "$(nproc)"
+          cmake --build build-runtimes --target cxx_static cxxabi_static \
+            -j "$(nproc)"
+          find build-runtimes -name "libc++.a" | tee libcxx-archive.txt
           find build-runtimes -name "libc++abi.a" | tee libcxxabi-archive.txt
+          test -s libcxx-archive.txt
           test -s libcxxabi-archive.txt
+      - name: Verify libc++ archive (surface, no desktop deps)
+        run: |
+          LIBCXX="$(head -1 libcxx-archive.txt)"
+          build/bin/llvm-nm "$LIBCXX" > libcxx-nm.txt
+          for sym in _ZNSt3__16localeC1EPKc \
+                     _ZNSt3__113random_deviceclEv \
+                     _ZNSt3__16chrono12steady_clock3nowEv; do
+            grep -Eq " [TW] ${sym}\$" libcxx-nm.txt || { echo "missing $sym"; exit 1; }
+          done
+          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_)" libcxx-nm.txt
+          grep -Eq " U rand_s$" libcxx-nm.txt
+          grep -Eq " U clock_gettime$" libcxx-nm.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXX" > libcxx-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxx-dis.txt
       - name: Verify libc++abi archive (personality, no desktop deps)
         run: |
           LIBCXXABI="$(head -1 libcxxabi-archive.txt)"
@@ -483,6 +507,26 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" ehabi-run-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/ehabi-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/ehabi-run.exe
+      # Phase 3a: libc++ self-check (containers/streams/locale/chrono/
+      # random/math) linked against libc++.a + libc++abi + libunwind.
+      - name: Build cxx-run (libc++ self-check)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-cxx-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/cxx-run.exe | tee cxx-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" cxx-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" cxx-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" cxx-run-readobj.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/cxx-run.exe > cxx-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" cxx-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/cxx-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/cxx-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -505,3 +549,5 @@ jobs:
             libunwind-nm.txt
             libcxxabi-nm.txt
             build-sysroot/ehabi-run.exe
+            build-sysroot/cxx-run.exe
+            libcxx-nm.txt
