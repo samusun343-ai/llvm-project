@@ -49,12 +49,18 @@ mkdir -p "$OUT_DIR"
 "$NM" "$LIBC_LIB" > "$OUT_DIR/libc-min-nm.txt"
 for sym in tzset localtime localtime_r mktime setlocale newlocale \
            uselocale freelocale localeconv nl_langinfo strftime \
-           strftime_l GetTimeZoneInformation; do
+           strftime_l; do
   grep -Eq " [TWU] ${sym}\$" "$OUT_DIR/libc-min-nm.txt" || {
     echo "libc-min archive does not provide $sym (stale locale.o/time.o?)" >&2
     exit 1
   }
 done
+# GetTimeZoneInformation is a dllimport coredll entry point, so the
+# archive references __imp_GetTimeZoneInformation, not the bare name.
+grep -Eq " U __imp_GetTimeZoneInformation\$" "$OUT_DIR/libc-min-nm.txt" || {
+  echo "libc-min archive does not reference GetTimeZoneInformation (stale time.o?)" >&2
+  exit 1
+}
 "$NM" "$LIBCXX" > "$OUT_DIR/libcxx-nm.txt"
 grep -Eq " U (newlocale|strftime_l)\$" "$OUT_DIR/libcxx-nm.txt" || {
   echo "libc++ archive does not reference newlocale/strftime_l (localization OFF?)" >&2
