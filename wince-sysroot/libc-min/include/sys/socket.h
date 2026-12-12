@@ -14,10 +14,13 @@
  * src/socket.c pass options and flags to ws2 without translation
  * tables, and keeps sockaddr_in/sockaddr_in6 byte-identical to the
  * device layout.  Code must use the symbolic names, as usual.
- * Exceptions translated in src/socket.c: SO_RCVTIMEO/SO_SNDTIMEO
- * (POSIX struct timeval, device DWORD milliseconds), SO_LINGER
- * (device uses 16-bit fields), SO_ERROR (device WSA code -> errno),
- * MSG_DONTWAIT/MSG_NOSIGNAL/MSG_WAITALL (no device equivalent).
+ * Exceptions handled in src/socket.c: SO_RCVTIMEO/SO_SNDTIMEO
+ * (POSIX struct timeval; CE ws2 rejects both options with
+ * WSAENOPROTOOPT, measured 2026-12-12, so they are stored and
+ * enforced locally with a select wait, expiry = EAGAIN),
+ * SO_LINGER (device uses 16-bit fields), SO_ERROR (device WSA
+ * code -> errno), MSG_DONTWAIT/MSG_NOSIGNAL/MSG_WAITALL (no
+ * device equivalent).
  *
  * No AF_UNIX: the device has no Unix-domain sockets, so socket()
  * fails with EAFNOSUPPORT for it.  socketpair() is synthesised over
@@ -82,8 +85,8 @@ struct sockaddr_storage {
 #define SO_OOBINLINE 0x0100
 #define SO_SNDBUF 0x1001
 #define SO_RCVBUF 0x1002
-#define SO_SNDTIMEO 0x1005 /* struct timeval, translated */
-#define SO_RCVTIMEO 0x1006 /* struct timeval, translated */
+#define SO_SNDTIMEO 0x1005 /* struct timeval, local (see above) */
+#define SO_RCVTIMEO 0x1006 /* struct timeval, local (see above) */
 #define SO_ERROR 0x1007    /* errno value, translated */
 #define SO_TYPE 0x1008
 

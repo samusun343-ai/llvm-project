@@ -33,7 +33,14 @@
  *    not fix them), so options pass through; the exceptions
  *    (SO_RCVTIMEO/SO_SNDTIMEO, SO_LINGER, SO_ERROR, MSG_DONTWAIT,
  *    MSG_NOSIGNAL, MSG_WAITALL) are translated here.  See
- *    <sys/socket.h>.
+ *    <sys/socket.h>.  The timeouts are not just translated: CE
+ *    ws2 does not implement SO_RCVTIMEO/SO_SNDTIMEO at all
+ *    (QEMU-measured 2026-12-12: setsockopt with a DWORD
+ *    millisecond value returns WSAENOPROTOOPT; the CE getsockopt
+ *    documentation likewise lists both as unsupported), so they
+ *    are stored per socket here and enforced with a ws2 select
+ *    wait before the blocking recv/send/read/write/accept call.
+ *    Expiry reports EAGAIN, as on Linux/BSD.
  *  - sockaddr_in/sockaddr_in6 are byte-identical to the device
  *    layout and pass through.  The device addrinfo layout is not
  *    (ai_canonname/ai_addr order), so getaddrinfo translates into
@@ -49,11 +56,14 @@
  *    must be empty), no SIGPIPE, no signal interruption (EINTR
  *    never happens), select() does not update its timeout.
  *
- * QEMU-unmeasured: whether ws2 loopback works with no network
- * configured, sockaddr filling by accept/getsockname, getaddrinfo
- * behaviour for real names, FIONBIO, SO_* acceptance.  The
- * socket-run sample (wince-smoke/socket_run.cpp) measures exactly
- * the loopback path; see design/socket.md.
+ * QEMU-measured 2026-12-12 (socket-run artifact 11): WSAStartup,
+ * socket() and gethostname work; setsockopt SO_RCVTIMEO returns
+ * WSAENOPROTOOPT (see above), which gated off the rest of the
+ * sample.  Still unmeasured: bind/listen/connect/accept loopback,
+ * sockaddr filling by accept/getsockname, getaddrinfo behaviour
+ * for real names, FIONBIO, other SO_* acceptance.  The socket-run
+ * sample (wince-smoke/socket_run.cpp) measures exactly the
+ * loopback path, with per-stage markers; see design/socket.md.
  *
  *===----------------------------------------------------------------------===*/
 
@@ -210,6 +220,103 @@ static int sock_of(int fd, WINCE_SOCKET *out) {
   return __wince_fd_socket(fd, out);
 }
 
+/* --- SO_RCVTIMEO/SO_SNDTIMEO, implemented locally -------------------
+ * CE ws2 rejects both options with WSAENOPROTOOPT (measured, see
+ * header comment), so the values live here, keyed by SOCKET (dup'd
+ * fds share the SOCKET and therefore the timeouts, as POSIX
+ * requires).  A blocking recv/send/read/write/accept first waits
+ * in ws2 select for at most the stored timeout; expiry is EAGAIN.
+ * Nonblocking sockets never wait.  Entries are dropped on close so
+ * a recycled SOCKET value starts from the defaults. */
+#define SOCK_STATE_MAX 64 /* == fd table size */
+struct sock_state {
+  WINCE_SOCKET sock; /* WINCE_INVALID_SOCKET = free slot */
+  uint32_t rcv_ms;   /* 0 = wait forever */
+  uint32_t snd_ms;
+  int nonblock;
+};
+static struct sock_state sock_states[SOCK_STATE_MAX];
+static volatile int32_t sock_states_lock;
+static int sock_states_ready;
+
+static void sock_states_acquire(void) {
+  while (InterlockedCompareExchange(&sock_states_lock, 1, 0) != 0)
+    Sleep(0);
+  if (!sock_states_ready) {
+    for (int i = 0; i < SOCK_STATE_MAX; ++i)
+      sock_states[i].sock = WINCE_INVALID_SOCKET;
+    sock_states_ready = 1;
+  }
+}
+
+static void sock_states_release(void) {
+  InterlockedExchange(&sock_states_lock, 0);
+}
+
+/* Caller holds the lock.  NULL when the table is full (timeouts
+ * then silently do not apply; the fd table bounds live sockets to
+ * the same count, so this only happens if entries leak). */
+static struct sock_state *sock_state_of(WINCE_SOCKET s, int create) {
+  struct sock_state *free_slot = NULL;
+  for (int i = 0; i < SOCK_STATE_MAX; ++i) {
+    if (sock_states[i].sock == s)
+      return &sock_states[i];
+    if (sock_states[i].sock == WINCE_INVALID_SOCKET && free_slot == NULL)
+      free_slot = &sock_states[i];
+  }
+  if (!create || free_slot == NULL)
+    return NULL;
+  free_slot->sock = s;
+  free_slot->rcv_ms = 0;
+  free_slot->snd_ms = 0;
+  free_slot->nonblock = 0;
+  return free_slot;
+}
+
+static void sock_state_forget(WINCE_SOCKET s) {
+  sock_states_acquire();
+  struct sock_state *st = sock_state_of(s, 0);
+  if (st != NULL)
+    st->sock = WINCE_INVALID_SOCKET;
+  sock_states_release();
+}
+
+static void sock_state_set_nonblock(WINCE_SOCKET s, int nonblock) {
+  sock_states_acquire();
+  struct sock_state *st = sock_state_of(s, nonblock);
+  if (st != NULL)
+    st->nonblock = nonblock;
+  sock_states_release();
+}
+
+/* Wait until s is readable (for_write == 0) or writable, bounded
+ * by the stored timeout.  0 = proceed with the device call (also
+ * when no timeout applies); -1 with errno set (EAGAIN on expiry). */
+static int wait_sock_ready(WINCE_SOCKET s, int for_write) {
+  sock_states_acquire();
+  struct sock_state *st = sock_state_of(s, 0);
+  uint32_t ms = st == NULL ? 0 : (for_write ? st->snd_ms : st->rcv_ms);
+  int nonblock = st == NULL ? 0 : st->nonblock;
+  sock_states_release();
+  if (ms == 0 || nonblock)
+    return 0;
+  WINCE_FD_SET set;
+  set.fd_count = 1;
+  set.fd_array[0] = s;
+  struct timeval tv;
+  tv.tv_sec = (time_t)(ms / 1000);
+  tv.tv_usec = (long)(ms % 1000) * 1000;
+  int rc = __wince_ws2_select(0, for_write ? NULL : &set,
+                              for_write ? &set : NULL, NULL, &tv);
+  if (rc == WINCE_SOCKET_ERROR)
+    return fail_wsa();
+  if (rc == 0) {
+    errno = EAGAIN; /* timeout expiry, Linux/BSD semantics */
+    return -1;
+  }
+  return 0;
+}
+
 static int check_addr(const struct sockaddr *addr, socklen_t len) {
   if (addr == NULL) {
     errno = EFAULT;
@@ -243,6 +350,7 @@ static int set_nonblock_sock(WINCE_SOCKET s, int nonblock) {
   if (__wince_ws2_ioctlsocket(s, (long)WINCE_FIONBIO, &arg) ==
       WINCE_SOCKET_ERROR)
     return fail_wsa();
+  sock_state_set_nonblock(s, nonblock);
   return 0;
 }
 
@@ -607,6 +715,10 @@ int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0)
     return -1;
+  /* SO_RCVTIMEO bounds accept() too (local enforcement, see
+   * wait_sock_ready); a nonblocking listener skips the wait. */
+  if (wait_sock_ready(s, 0) != 0)
+    return -1;
   int addrlen = len != NULL ? (int)*len : 0;
   WINCE_SOCKET accepted =
       __wince_ws2_accept(s, addr, addr != NULL ? &addrlen : NULL);
@@ -709,15 +821,24 @@ int setsockopt(int fd, int level, int optname, const void *optval,
       errno = EINVAL;
       return -1;
     }
-    /* Device wants DWORD milliseconds; 0 means infinite in both. */
+    /* Not passed to the device: CE ws2 returns WSAENOPROTOOPT for
+     * both timeout options (measured).  Store locally instead;
+     * wait_sock_ready enforces it.  0 means wait forever.  A
+     * sub-millisecond nonzero timeout rounds up to 1ms rather
+     * than becoming infinite. */
     uint64_t ms = (uint64_t)tv->tv_sec * 1000 +
-                  (uint64_t)(tv->tv_usec / 1000);
+                  (uint64_t)((tv->tv_usec + 999) / 1000);
     if (ms > 0xFFFFFFFEu)
       ms = 0xFFFFFFFEu;
-    uint32_t ms32 = (uint32_t)ms;
-    if (__wince_ws2_setsockopt(s, level, optname, (const char *)&ms32,
-                               (int)sizeof(ms32)) == WINCE_SOCKET_ERROR)
-      return fail_wsa();
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 1);
+    if (st != NULL) {
+      if (optname == SO_RCVTIMEO)
+        st->rcv_ms = (uint32_t)ms;
+      else
+        st->snd_ms = (uint32_t)ms;
+    }
+    sock_states_release();
     return 0;
   }
   if (level == SOL_SOCKET && optname == SO_LINGER) {
@@ -757,11 +878,14 @@ int getsockopt(int fd, int level, int optname, void *optval,
       errno = EINVAL;
       return -1;
     }
-    uint32_t ms = 0;
-    int len = (int)sizeof(ms);
-    if (__wince_ws2_getsockopt(s, level, optname, (char *)&ms, &len) ==
-        WINCE_SOCKET_ERROR)
-      return fail_wsa();
+    /* Stored locally (CE ws2 does not implement the option);
+     * never set means 0 = wait forever. */
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 0);
+    uint32_t ms = st == NULL ? 0
+                             : (optname == SO_RCVTIMEO ? st->rcv_ms
+                                                       : st->snd_ms);
+    sock_states_release();
     struct timeval *tv = (struct timeval *)optval;
     tv->tv_sec = (time_t)(ms / 1000);
     tv->tv_usec = (long)(ms % 1000) * 1000;
@@ -845,6 +969,9 @@ static ssize_t send_common(int fd, const void *buf, size_t len, int flags,
   }
   if (use_addr && addr != NULL && check_addr(addr, addrlen) != 0)
     return -1;
+  /* SO_SNDTIMEO, enforced locally (CE ws2 has no such option). */
+  if ((flags & MSG_DONTWAIT) == 0 && wait_sock_ready(s, 1) != 0)
+    return -1;
   int toggled;
   if (begin_dontwait(fd, s, flags, &toggled) != 0)
     return -1;
@@ -876,6 +1003,11 @@ static ssize_t recv_common(int fd, void *buf, size_t len, int flags,
     errno = EFAULT;
     return -1;
   }
+  /* SO_RCVTIMEO, enforced locally (CE ws2 has no such option).
+   * The wait bounds the first device recv; a MSG_WAITALL loop
+   * after partial data can still block in the device. */
+  if ((flags & MSG_DONTWAIT) == 0 && wait_sock_ready(s, 0) != 0)
+    return -1;
   int toggled;
   if (begin_dontwait(fd, s, flags, &toggled) != 0)
     return -1;
@@ -937,6 +1069,8 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags,
 
 /* Weak-hook targets for read/write/close in file.c. */
 ssize_t __wince_socket_read(WINCE_SOCKET sock, void *buf, size_t count) {
+  if (wait_sock_ready(sock, 0) != 0)
+    return -1;
   int rc = __wince_ws2_recv(sock, (char *)buf, clamp_len(count), 0);
   if (rc == WINCE_SOCKET_ERROR)
     return fail_wsa();
@@ -945,6 +1079,8 @@ ssize_t __wince_socket_read(WINCE_SOCKET sock, void *buf, size_t count) {
 
 ssize_t __wince_socket_write(WINCE_SOCKET sock, const void *buf,
                              size_t count) {
+  if (wait_sock_ready(sock, 1) != 0)
+    return -1;
   int rc = __wince_ws2_send(sock, (const char *)buf, clamp_len(count), 0);
   if (rc == WINCE_SOCKET_ERROR) {
     int wsa = __wince_ws2_WSAGetLastError();
@@ -955,7 +1091,9 @@ ssize_t __wince_socket_write(WINCE_SOCKET sock, const void *buf,
 }
 
 int __wince_socket_close(WINCE_SOCKET sock) {
-  if (__wince_ws2_closesocket(sock) == WINCE_SOCKET_ERROR)
+  int rc = __wince_ws2_closesocket(sock);
+  sock_state_forget(sock); /* SOCKET value may be recycled */
+  if (rc == WINCE_SOCKET_ERROR)
     return fail_wsa();
   return 0;
 }

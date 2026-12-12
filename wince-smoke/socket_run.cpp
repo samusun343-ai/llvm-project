@@ -27,6 +27,15 @@
 //   SOCKET DONE pass=<0|1> fail_mask=0x<hex>
 // A missing file or missing DONE line is a failure (hang included).
 //
+// Diagnostics: each measured step also emits a "SOCKET stage ..."
+// line with its return value and the errno/WSA code captured
+// immediately after the call, and steps do not short-circuit past
+// independent later steps.  The first QEMU run (artifact 11) failed
+// at the first setsockopt (SO_RCVTIMEO: WSAENOPROTOOPT, CE ws2 has
+// no such option; libc now enforces it locally) and the old
+// short-circuit chains left bind/connect/select unmeasured, with
+// only stale errno/WSA values in the summary lines.
+//
 //===----------------------------------------------------------------------===//
 
 #include <arpa/inet.h>
@@ -62,17 +71,37 @@ static FILE *out;
 static unsigned fail_mask;
 
 static void check(unsigned bit, const char *name, bool ok) {
+  int e = errno;
+  int w = __wince_ws2_WSAGetLastError();
   std::fprintf(out, "SOCKET %s %s errno=%d wsa=%d\n", name,
-               ok ? "ok" : "FAIL", errno, __wince_ws2_WSAGetLastError());
+               ok ? "ok" : "FAIL", e, w);
   std::fflush(out);
   if (!ok)
     fail_mask |= bit;
 }
 
-static bool set_timeouts(int fd) {
+/* Per-step diagnostic: call immediately after the measured call so
+ * errno/WSA are that call's, not a later fprintf's. */
+static void stage(const char *name, long rc) {
+  int e = errno;
+  int w = __wince_ws2_WSAGetLastError();
+  std::fprintf(out, "SOCKET stage %s rc=%ld errno=%d wsa=%d\n", name, rc, e,
+               w);
+  std::fflush(out);
+}
+
+static bool set_timeout(int fd, int optname, const char *name) {
   struct timeval tv {5, 0};
-  return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) == 0 &&
-         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) == 0;
+  errno = 0;
+  int rc = setsockopt(fd, SOL_SOCKET, optname, &tv, sizeof(tv));
+  stage(name, rc);
+  return rc == 0;
+}
+
+static bool set_timeouts(int fd, const char *rcv_name, const char *snd_name) {
+  bool a = set_timeout(fd, SO_RCVTIMEO, rcv_name);
+  bool b = set_timeout(fd, SO_SNDTIMEO, snd_name);
+  return a && b;
 }
 
 static sockaddr_in loopback_addr(uint16_t port_host) {
@@ -152,14 +181,30 @@ int main() {
   check(CHK_GETADDRINFO, "getaddrinfo", ok);
 
   /* --- TCP loopback echo with an accept thread --- */
+  errno = 0;
   int listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  stage("tcp.socket-listener", listener);
   sockaddr_in addr = loopback_addr(0);
-  ok = listener >= 0 && set_timeouts(listener) &&
-       bind(listener, (sockaddr *)&addr, sizeof(addr)) == 0 &&
-       listen(listener, 4) == 0;
-  socklen_t addrlen = sizeof(addr);
-  ok = ok && getsockname(listener, (sockaddr *)&addr, &addrlen) == 0 &&
-       addr.sin_family == AF_INET && addr.sin_port != 0;
+  ok = listener >= 0;
+  if (ok)
+    ok = set_timeouts(listener, "tcp.setsockopt-rcvtimeo-listener",
+                      "tcp.setsockopt-sndtimeo-listener") &&
+         ok;
+  if (listener >= 0) {
+    errno = 0;
+    int rc = bind(listener, (sockaddr *)&addr, sizeof(addr));
+    stage("tcp.bind", rc);
+    ok = ok && rc == 0;
+    errno = 0;
+    rc = listen(listener, 4);
+    stage("tcp.listen", rc);
+    ok = ok && rc == 0;
+    socklen_t addrlen = sizeof(addr);
+    errno = 0;
+    rc = getsockname(listener, (sockaddr *)&addr, &addrlen);
+    stage("tcp.getsockname", rc);
+    ok = ok && rc == 0 && addr.sin_family == AF_INET && addr.sin_port != 0;
+  }
   std::fprintf(out, "SOCKET tcp-detail listener=%d port=%u errno=%d wsa=%d\n",
                listener, (unsigned)ntohs(addr.sin_port), errno,
                __wince_ws2_WSAGetLastError());
@@ -174,7 +219,11 @@ int main() {
       int conn = accept(listener, (sockaddr *)&peer, &peerlen);
       if (conn < 0)
         return;
-      set_timeouts(conn);
+      /* No stage() here: stdio has no thread lock, and the main
+       * thread is printing its own stages concurrently. */
+      struct timeval tv {5, 0};
+      setsockopt(conn, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+      setsockopt(conn, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
       char buf[64];
       ssize_t n = recv(conn, buf, sizeof(buf), 0);
       bool echo_ok = n > 0 && send(conn, buf, (size_t)n, 0) == n;
@@ -186,127 +235,278 @@ int main() {
     });
   }
 
+  errno = 0;
   int client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  ok = ok && client >= 0 && set_timeouts(client) &&
-       connect(client, (sockaddr *)&addr, sizeof(addr)) == 0;
+  stage("tcp.socket-client", client);
+  bool client_ok = client >= 0;
+  if (client_ok)
+    client_ok = set_timeouts(client, "tcp.setsockopt-rcvtimeo-client",
+                             "tcp.setsockopt-sndtimeo-client") &&
+                client_ok;
+  if (client >= 0) {
+    errno = 0;
+    int rc = connect(client, (sockaddr *)&addr, sizeof(addr));
+    stage("tcp.connect", rc);
+    client_ok = client_ok && rc == 0;
+  }
+  ok = ok && client_ok;
   const char msg1[] = "hello socket";
   char buf[64];
-  ok = ok && send(client, msg1, sizeof(msg1), 0) == (ssize_t)sizeof(msg1) &&
-       recv_exact(client, buf, sizeof(msg1)) &&
-       std::memcmp(buf, msg1, sizeof(msg1)) == 0;
-  const char msg2[] = "second round";
-  ok = ok && write(client, msg2, sizeof(msg2)) == (ssize_t)sizeof(msg2) &&
-       recv_exact(client, buf, sizeof(msg2)) &&
-       std::memcmp(buf, msg2, sizeof(msg2)) == 0;
+  if (client >= 0) {
+    errno = 0;
+    ssize_t n = send(client, msg1, sizeof(msg1), 0);
+    stage("tcp.send", (long)n);
+    ok = ok && n == (ssize_t)sizeof(msg1) &&
+         recv_exact(client, buf, sizeof(msg1)) &&
+         std::memcmp(buf, msg1, sizeof(msg1)) == 0;
+    const char msg2[] = "second round";
+    errno = 0;
+    n = write(client, msg2, sizeof(msg2));
+    stage("tcp.write", (long)n);
+    ok = ok && n == (ssize_t)sizeof(msg2) &&
+         recv_exact(client, buf, sizeof(msg2)) &&
+         std::memcmp(buf, msg2, sizeof(msg2)) == 0;
+  }
 
   /* Options + peer name on the connected socket. */
   bool opts_ok = client >= 0;
   int one = 1, type = 0, err = -1;
   socklen_t optlen = sizeof(type);
-  opts_ok = opts_ok &&
-            setsockopt(client, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) ==
-                0 &&
-            getsockopt(client, SOL_SOCKET, SO_TYPE, &type, &optlen) == 0 &&
-            type == SOCK_STREAM;
-  optlen = sizeof(err);
-  opts_ok = opts_ok &&
-            getsockopt(client, SOL_SOCKET, SO_ERROR, &err, &optlen) == 0 &&
-            err == 0;
-  timeval tv{};
-  optlen = sizeof(tv);
-  opts_ok = opts_ok &&
-            getsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, &optlen) == 0 &&
-            tv.tv_sec == 5;
-  sockaddr_in peer{};
-  socklen_t peerlen = sizeof(peer);
-  opts_ok = opts_ok &&
-            getpeername(client, (sockaddr *)&peer, &peerlen) == 0 &&
-            peer.sin_port == addr.sin_port;
+  if (client >= 0) {
+    errno = 0;
+    int rc = setsockopt(client, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    stage("opts.setsockopt-reuseaddr", rc);
+    opts_ok = opts_ok && rc == 0;
+    errno = 0;
+    rc = getsockopt(client, SOL_SOCKET, SO_TYPE, &type, &optlen);
+    stage("opts.getsockopt-type", rc);
+    opts_ok = opts_ok && rc == 0 && type == SOCK_STREAM;
+    optlen = sizeof(err);
+    errno = 0;
+    rc = getsockopt(client, SOL_SOCKET, SO_ERROR, &err, &optlen);
+    stage("opts.getsockopt-error", rc);
+    opts_ok = opts_ok && rc == 0 && err == 0;
+    timeval tv{};
+    optlen = sizeof(tv);
+    errno = 0;
+    rc = getsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, &optlen);
+    stage("opts.getsockopt-rcvtimeo", rc);
+    opts_ok = opts_ok && rc == 0 && tv.tv_sec == 5;
+    std::fprintf(out, "SOCKET opts-detail type=%d err=%d rcvtimeo-sec=%ld\n",
+                 type, err, (long)tv.tv_sec);
+    std::fflush(out);
+    sockaddr_in peer{};
+    socklen_t peerlen = sizeof(peer);
+    errno = 0;
+    rc = getpeername(client, (sockaddr *)&peer, &peerlen);
+    stage("opts.getpeername", rc);
+    opts_ok = opts_ok && rc == 0 && peer.sin_port == addr.sin_port;
+  }
   check(CHK_OPTS, "opts", opts_ok);
 
-  ok = ok && shutdown(client, SHUT_WR) == 0;
+  if (client >= 0) {
+    errno = 0;
+    int rc = shutdown(client, SHUT_WR);
+    stage("tcp.shutdown", rc);
+    ok = ok && rc == 0;
+  }
   if (server.joinable())
     server.join();
   ok = ok && server_ok;
   /* Server closed after echoing: recv now reports EOF. */
-  ok = ok && recv(client, buf, sizeof(buf), 0) == 0;
-  if (client >= 0)
-    close(client);
-  if (listener >= 0)
-    close(listener);
+  if (client >= 0) {
+    errno = 0;
+    ssize_t n = recv(client, buf, sizeof(buf), 0);
+    stage("tcp.recv-eof", (long)n);
+    ok = ok && n == 0;
+    errno = 0;
+    int rc = close(client);
+    stage("tcp.close-client", rc);
+  }
+  if (listener >= 0) {
+    errno = 0;
+    int rc = close(listener);
+    stage("tcp.close-listener", rc);
+  }
   check(CHK_TCP_ECHO, "tcp-echo", ok);
 
   /* --- UDP loopback both ways --- */
+  errno = 0;
   int udp_a = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  stage("udp.socket-a", udp_a);
+  errno = 0;
   int udp_b = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  stage("udp.socket-b", udp_b);
   sockaddr_in addr_a = loopback_addr(0);
-  ok = udp_a >= 0 && udp_b >= 0 && set_timeouts(udp_a) &&
-       set_timeouts(udp_b) &&
-       bind(udp_a, (sockaddr *)&addr_a, sizeof(addr_a)) == 0;
-  addrlen = sizeof(addr_a);
-  ok = ok && getsockname(udp_a, (sockaddr *)&addr_a, &addrlen) == 0 &&
-       addr_a.sin_port != 0;
+  ok = udp_a >= 0 && udp_b >= 0;
+  if (udp_a >= 0)
+    ok = set_timeouts(udp_a, "udp.setsockopt-rcvtimeo-a",
+                      "udp.setsockopt-sndtimeo-a") &&
+         ok;
+  if (udp_b >= 0)
+    ok = set_timeouts(udp_b, "udp.setsockopt-rcvtimeo-b",
+                      "udp.setsockopt-sndtimeo-b") &&
+         ok;
+  if (udp_a >= 0) {
+    errno = 0;
+    int rc = bind(udp_a, (sockaddr *)&addr_a, sizeof(addr_a));
+    stage("udp.bind", rc);
+    ok = ok && rc == 0;
+    socklen_t addrlen = sizeof(addr_a);
+    errno = 0;
+    rc = getsockname(udp_a, (sockaddr *)&addr_a, &addrlen);
+    stage("udp.getsockname", rc);
+    ok = ok && rc == 0 && addr_a.sin_port != 0;
+  }
   const char ping[] = "udp-ping";
-  ok = ok && sendto(udp_b, ping, sizeof(ping), 0, (sockaddr *)&addr_a,
-                    sizeof(addr_a)) == (ssize_t)sizeof(ping);
+  if (udp_b >= 0) {
+    errno = 0;
+    ssize_t n = sendto(udp_b, ping, sizeof(ping), 0, (sockaddr *)&addr_a,
+                       sizeof(addr_a));
+    stage("udp.sendto", (long)n);
+    ok = ok && n == (ssize_t)sizeof(ping);
+  }
   sockaddr_in from{};
   socklen_t fromlen = sizeof(from);
-  ssize_t n = ok ? recvfrom(udp_a, buf, sizeof(buf), 0, (sockaddr *)&from,
-                            &fromlen)
-                 : -1;
+  ssize_t n = -1;
+  if (udp_a >= 0) {
+    errno = 0;
+    n = recvfrom(udp_a, buf, sizeof(buf), 0, (sockaddr *)&from, &fromlen);
+    stage("udp.recvfrom", (long)n);
+  }
   ok = ok && n == (ssize_t)sizeof(ping) &&
        std::memcmp(buf, ping, sizeof(ping)) == 0 &&
        from.sin_family == AF_INET &&
        from.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
   const char pong[] = "udp-pong";
-  ok = ok && sendto(udp_a, pong, sizeof(pong), 0, (sockaddr *)&from,
-                    fromlen) == (ssize_t)sizeof(pong) &&
-       recvfrom(udp_b, buf, sizeof(buf), 0, nullptr, nullptr) ==
-           (ssize_t)sizeof(pong) &&
-       std::memcmp(buf, pong, sizeof(pong)) == 0;
-  if (udp_a >= 0)
-    close(udp_a);
-  if (udp_b >= 0)
-    close(udp_b);
+  if (udp_a >= 0 && udp_b >= 0) {
+    errno = 0;
+    n = sendto(udp_a, pong, sizeof(pong), 0, (sockaddr *)&from, fromlen);
+    stage("udp.sendto-back", (long)n);
+    ok = ok && n == (ssize_t)sizeof(pong);
+    errno = 0;
+    n = recvfrom(udp_b, buf, sizeof(buf), 0, nullptr, nullptr);
+    stage("udp.recvfrom-back", (long)n);
+    ok = ok && n == (ssize_t)sizeof(pong) &&
+         std::memcmp(buf, pong, sizeof(pong)) == 0;
+  }
+  if (udp_a >= 0) {
+    errno = 0;
+    stage("udp.close-a", close(udp_a));
+  }
+  if (udp_b >= 0) {
+    errno = 0;
+    stage("udp.close-b", close(udp_b));
+  }
   check(CHK_UDP, "udp", ok);
 
   /* --- fd integration over a socketpair --- */
   int sv[2] = {-1, -1};
-  ok = socketpair(AF_INET, SOCK_STREAM, 0, sv) == 0 && set_timeouts(sv[0]) &&
-       set_timeouts(sv[1]);
-  ok = ok && write(sv[0], msg1, sizeof(msg1)) == (ssize_t)sizeof(msg1);
-  fd_set rfds;
-  FD_ZERO(&rfds);
-  FD_SET(sv[1], &rfds);
-  timeval sel_tv{5, 0};
-  ok = ok && select(sv[1] + 1, &rfds, nullptr, nullptr, &sel_tv) == 1 &&
-       FD_ISSET(sv[1], &rfds);
-  ok = ok && read(sv[1], buf, sizeof(msg1)) == (ssize_t)sizeof(msg1) &&
-       std::memcmp(buf, msg1, sizeof(msg1)) == 0;
+  errno = 0;
+  int sp_rc = socketpair(AF_INET, SOCK_STREAM, 0, sv);
+  stage("fd.socketpair", sp_rc);
+  ok = sp_rc == 0;
+  if (ok)
+    ok = set_timeouts(sv[0], "fd.setsockopt-rcvtimeo-0",
+                      "fd.setsockopt-sndtimeo-0") &&
+         ok;
+  if (ok)
+    ok = set_timeouts(sv[1], "fd.setsockopt-rcvtimeo-1",
+                      "fd.setsockopt-sndtimeo-1") &&
+         ok;
+  if (sv[0] >= 0) {
+    errno = 0;
+    ssize_t wn = write(sv[0], msg1, sizeof(msg1));
+    stage("fd.write", (long)wn);
+    ok = ok && wn == (ssize_t)sizeof(msg1);
+  }
+  if (sv[1] >= 0) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(sv[1], &rfds);
+    timeval sel_tv{5, 0};
+    errno = 0;
+    int rc = select(sv[1] + 1, &rfds, nullptr, nullptr, &sel_tv);
+    stage("fd.select", rc);
+    ok = ok && rc == 1 && FD_ISSET(sv[1], &rfds);
+    errno = 0;
+    ssize_t rn = read(sv[1], buf, sizeof(msg1));
+    stage("fd.read", (long)rn);
+    ok = ok && rn == (ssize_t)sizeof(msg1) &&
+         std::memcmp(buf, msg1, sizeof(msg1)) == 0;
+  }
   /* poll + dup: write via the dup, read the original, close the
    * dup and confirm the original still works. */
-  int dup_fd = ok ? dup(sv[0]) : -1;
-  ok = ok && dup_fd >= 0 &&
-       write(dup_fd, msg2, sizeof(msg2)) == (ssize_t)sizeof(msg2);
-  pollfd pfd{sv[1], POLLIN, 0};
-  ok = ok && poll(&pfd, 1, 5000) == 1 && (pfd.revents & POLLIN) != 0 &&
-       read(sv[1], buf, sizeof(msg2)) == (ssize_t)sizeof(msg2);
-  ok = ok && close(dup_fd) == 0 &&
-       write(sv[0], msg1, sizeof(msg1)) == (ssize_t)sizeof(msg1) &&
-       read(sv[1], buf, sizeof(msg1)) == (ssize_t)sizeof(msg1);
+  const char msg2[] = "second round";
+  int dup_fd = sv[0] >= 0 ? dup(sv[0]) : -1;
+  stage("fd.dup", dup_fd);
+  if (dup_fd >= 0) {
+    errno = 0;
+    ssize_t wn = write(dup_fd, msg2, sizeof(msg2));
+    stage("fd.write-dup", (long)wn);
+    ok = ok && wn == (ssize_t)sizeof(msg2);
+  } else {
+    ok = false;
+  }
+  if (sv[1] >= 0) {
+    pollfd pfd{sv[1], POLLIN, 0};
+    errno = 0;
+    int rc = poll(&pfd, 1, 5000);
+    stage("fd.poll", rc);
+    ok = ok && rc == 1 && (pfd.revents & POLLIN) != 0;
+    errno = 0;
+    ssize_t rn = read(sv[1], buf, sizeof(msg2));
+    stage("fd.read-2", (long)rn);
+    ok = ok && rn == (ssize_t)sizeof(msg2) &&
+         std::memcmp(buf, msg2, sizeof(msg2)) == 0;
+  }
+  if (dup_fd >= 0) {
+    errno = 0;
+    int rc = close(dup_fd);
+    stage("fd.close-dup", rc);
+    ok = ok && rc == 0;
+  }
+  if (sv[0] >= 0 && sv[1] >= 0) {
+    errno = 0;
+    ssize_t wn = write(sv[0], msg1, sizeof(msg1));
+    stage("fd.write-after-dup-close", (long)wn);
+    ok = ok && wn == (ssize_t)sizeof(msg1);
+    errno = 0;
+    ssize_t rn = read(sv[1], buf, sizeof(msg1));
+    stage("fd.read-after-dup-close", (long)rn);
+    ok = ok && rn == (ssize_t)sizeof(msg1) &&
+         std::memcmp(buf, msg1, sizeof(msg1)) == 0;
+  }
   /* O_NONBLOCK: empty recv is EAGAIN, then restore blocking. */
-  ok = ok && fcntl(sv[1], F_SETFL, O_NONBLOCK) == 0 &&
-       (fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0;
-  errno = 0;
-  ok = ok && recv(sv[1], buf, sizeof(buf), 0) == -1 && errno == EAGAIN;
-  ok = ok && fcntl(sv[1], F_SETFL, 0) == 0;
+  if (sv[1] >= 0) {
+    errno = 0;
+    int rc = fcntl(sv[1], F_SETFL, O_NONBLOCK);
+    stage("fd.fcntl-nonblock", rc);
+    ok = ok && rc == 0 && (fcntl(sv[1], F_GETFL) & O_NONBLOCK) != 0;
+    errno = 0;
+    ssize_t rn = recv(sv[1], buf, sizeof(buf), 0);
+    int recv_errno = errno;
+    stage("fd.recv-nonblock", (long)rn);
+    ok = ok && rn == -1 && recv_errno == EAGAIN;
+    errno = 0;
+    rc = fcntl(sv[1], F_SETFL, 0);
+    stage("fd.fcntl-blocking", rc);
+    ok = ok && rc == 0;
+  }
   /* Bad fd / non-socket errors are honest. */
   errno = 0;
-  ok = ok && send(-1, msg1, sizeof(msg1), 0) == -1 && errno == EBADF;
-  if (sv[0] >= 0)
-    close(sv[0]);
-  if (sv[1] >= 0)
-    close(sv[1]);
+  ssize_t bad_n = send(-1, msg1, sizeof(msg1), 0);
+  int bad_errno = errno;
+  stage("fd.send-badfd", (long)bad_n);
+  ok = ok && bad_n == -1 && bad_errno == EBADF;
+  if (sv[0] >= 0) {
+    errno = 0;
+    stage("fd.close-0", close(sv[0]));
+  }
+  if (sv[1] >= 0) {
+    errno = 0;
+    stage("fd.close-1", close(sv[1]));
+  }
   check(CHK_FD, "fd", ok);
 
   std::fprintf(out, "SOCKET DONE pass=%d fail_mask=0x%x\n",

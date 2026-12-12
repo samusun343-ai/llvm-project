@@ -328,6 +328,20 @@ int main(void) {
         errno == EAGAIN);
   CHECK(fcntl(sv[1], F_SETFL, 0) == 0 &&
         (fcntl(sv[1], F_GETFL) & O_NONBLOCK) == 0);
+  /* SO_RCVTIMEO is enforced locally (CE ws2 rejects the option
+   * with WSAENOPROTOOPT): a short timeout on an idle socket
+   * expires as EAGAIN, and getsockopt reports the stored value. */
+  struct timeval short_tv = {0, 200000};
+  CHECK(setsockopt(sv[1], SOL_SOCKET, SO_RCVTIMEO, &short_tv,
+                   sizeof(short_tv)) == 0);
+  struct timeval got_tv = {0, 0};
+  socklen_t got_len = sizeof(got_tv);
+  CHECK(getsockopt(sv[1], SOL_SOCKET, SO_RCVTIMEO, &got_tv, &got_len) ==
+            0 &&
+        got_tv.tv_sec == 0 && got_tv.tv_usec == 200000);
+  errno = 0;
+  CHECK(recv(sv[1], buf, sizeof(buf), 0) == -1 && errno == EAGAIN);
+  CHECK(set_timeouts(sv[1]));
   /* select timeout on an idle socket is 0, poll likewise. */
   FD_ZERO(&rfds);
   FD_SET(sv[1], &rfds);
