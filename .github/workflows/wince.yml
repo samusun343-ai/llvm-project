@@ -762,6 +762,49 @@ jobs:
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" msvc-run-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/msvc-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/msvc-run.exe
+      # CPython 3.13.9 embedded self-check (design/python.md):
+      # unmodified upstream core + minimal builtins, POSIX route.
+      - name: Fetch CPython (SHA-256 pinned)
+        run: |
+          set -x
+          mkdir -p oss-fetch && cd oss-fetch
+          curl -fsSLO https://www.python.org/ftp/python/3.13.9/Python-3.13.9.tgz
+          echo "c4c066af19c98fb7835d473bebd7e23be84f6e9874d47db9e39a68ee5d0ce35c  Python-3.13.9.tgz" | sha256sum -c -
+          tar xzf Python-3.13.9.tgz
+      - name: Restore host CPython cache
+        id: host-python-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: oss-fetch/host-python
+          key: cpython-3.13.9-host-freeze-v1
+      - name: Build host CPython (_freeze_module)
+        if: steps.host-python-cache.outputs.cache-hit != 'true'
+        run: |
+          set -x
+          mkdir -p oss-fetch/host-python
+          cd oss-fetch/host-python
+          ../Python-3.13.9/configure --without-ensurepip --disable-test-modules
+          make -j"$(nproc)" Programs/_freeze_module
+      - name: Save host CPython cache
+        if: always() && steps.host-python-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: oss-fetch/host-python
+          key: cpython-3.13.9-host-freeze-v1
+      - name: Build python-run (CPython embedded)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          PYTHON_DIR="$GITHUB_WORKSPACE/oss-fetch/Python-3.13.9" \
+          FREEZE_MODULE="$GITHUB_WORKSPACE/oss-fetch/host-python/Programs/_freeze_module" \
+            sh wince-smoke/build-python-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/python-run.exe | tee python-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" python-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" python-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" python-run-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/python-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -810,4 +853,6 @@ jobs:
             wince_dll_test.dll-readobj.txt
             build-sysroot/msvc-run.exe
             msvc-run-readobj.txt
+            build-sysroot/python-run.exe
+            python-run-readobj.txt
             libcxx-nm.txt
