@@ -40,15 +40,6 @@ extern "C" {
  * the initial emulated current directory. */
 void __wince_libc_init(const char *module_path_utf8);
 
-/* Startup progress marker (temporary diagnostic, Phase 2b wedge):
- * appends one line to \Storage Card\RESULT-STARTUP.TXT using raw
- * CreateFileW/WriteFile, so it works before stdio/fd init and
- * before main.  crt0 and libc init call it at each startup stage;
- * the last line present after a wedged run names the stage that
- * did not return.  Implemented in libc-min/src/init.c.  Remove
- * once startup is proven on device. */
-void __wince_startup_marker(const char *stage);
-
 /* Run the atexit/__cxa_atexit chain in reverse order and flush stdio.
  * Called exactly once, by crt0 on normal return from main/WinMain and
  * by exit(). Re-entrant calls (exit() from an atexit handler) are

@@ -1,0 +1,85 @@
+// WinCE sysroot + driver default link line (see
+// wince-sysroot/README.md for the layout contract).
+//
+// UNSUPPORTED: system-windows
+
+// C: crt + libc + libunwind + builtins + coredll/ws2 import
+// libraries, mainCRTStartup entry, windowsce subsystem, static.
+// RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -fuse-ld=lld -o hello.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-C \
+// RUN:       --implicit-check-not="libc\+\+\.a" \
+// RUN:       --implicit-check-not="msvcrt"
+// CHECK-C: "-internal-externc-isystem" "/wince-sysroot/include"
+// CHECK-C: "-internal-externc-isystem" "/wince-sysroot/device/include"
+// CHECK-C: "--sysroot=/wince-sysroot" "-m" "thumb2pe" "-Bstatic" "--entry" "mainCRTStartup" "--subsystem" "windowsce:6.0"
+// CHECK-C-SAME: "-L/wince-sysroot/lib/armv5te-unknown-wince" "-L/wince-sysroot/device/lib"
+// CHECK-C-SAME: "{{[^"]*}}.o" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libclang_rt.builtins.a" "/wince-sysroot/device/lib/coredll.lib" "/wince-sysroot/device/lib/ws2.lib"
+
+// C++: libc++ headers and libc++/libc++abi in the default sequence.
+// RUN: %clangxx -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -fuse-ld=lld -o hello.exe -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CXX
+// CHECK-CXX: "-internal-isystem" "/wince-sysroot/include/c++/v1"
+// CHECK-CXX: "--entry" "mainCRTStartup"
+// CHECK-CXX-SAME: "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++abi.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a"
+
+// -mwindows selects the WinMain entry; the last of
+// -mwindows/-mconsole wins.  Subsystem stays windowsce.
+// RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -mwindows -fuse-ld=lld -o gui.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-WINMAIN
+// CHECK-WINMAIN: "--entry" "WinMainCRTStartup" "--subsystem" "windowsce:6.0"
+// RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -mwindows -mconsole -fuse-ld=lld -o hello.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CONSOLE
+// CHECK-CONSOLE: "--entry" "mainCRTStartup" "--subsystem" "windowsce:6.0"
+
+// Escape hatches: -nostdlib -nostartfiles (the hand-written
+// build-*.sh scripts) adds no entry and no default libraries.
+// RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -nostdlib -nostartfiles -fuse-ld=lld -o hello.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-NOSTDLIB \
+// RUN:       --implicit-check-not="mainCRTStartup" \
+// RUN:       --implicit-check-not="libwince-crt.a" \
+// RUN:       --implicit-check-not="coredll.lib"
+// CHECK-NOSTDLIB: "--subsystem" "windowsce:6.0"
+
+// -nodefaultlibs keeps the entry but drops the libraries.
+// RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
+// RUN:   -nodefaultlibs -fuse-ld=lld -o hello.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-NODEFAULTLIBS \
+// RUN:       --implicit-check-not="libwince-crt.a"
+// CHECK-NODEFAULTLIBS: "--entry" "mainCRTStartup"
+
+// -nostdlibinc drops the sysroot include paths (the runtimes and
+// smoke builds pass their own -I paths).
+// RUN: %clang -### -c --target=armv5te-unknown-wince \
+// RUN:   --sysroot=/wince-sysroot -nostdlibinc %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-NOSTDLIBINC \
+// RUN:       --implicit-check-not="/wince-sysroot/include"
+// CHECK-NOSTDLIBINC: "-cc1"
+
+// Only libc++ / compiler-rt exist for WinCE.
+// RUN: not %clangxx -### --target=armv5te-unknown-wince \
+// RUN:   --sysroot=/wince-sysroot -stdlib=libstdc++ -fuse-ld=lld \
+// RUN:   -o hello.exe -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-BAD-STDLIB
+// CHECK-BAD-STDLIB: unsupported C++ standard library 'libstdc++' for platform 'WinCE'
+// RUN: not %clang -### --target=armv5te-unknown-wince \
+// RUN:   --sysroot=/wince-sysroot --rtlib=libgcc -fuse-ld=lld \
+// RUN:   -o hello.exe %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-BAD-RTLIB
+// CHECK-BAD-RTLIB: unsupported runtime library 'libgcc' for platform 'WinCE'
+
+// Non-WinCE CrossWindows targets are unchanged (msvcrt, no sysroot
+// default libraries).
+// RUN: %clang -### -target armv7-windows-itanium \
+// RUN:   --sysroot %S/Inputs/Windows/ARM/8.1 \
+// RUN:   -B %S/Inputs/Windows/ARM/8.1/usr/bin -fuse-ld=ld \
+// RUN:   -stdlib=libstdc++ -rtlib=compiler-rt -o /dev/null %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-NON-WINCE \
+// RUN:       --implicit-check-not="libwince-crt.a" \
+// RUN:       --implicit-check-not="windowsce"
+// CHECK-NON-WINCE: "--entry" "mainCRTStartup"
+// CHECK-NON-WINCE-SAME: "-lmsvcrt"

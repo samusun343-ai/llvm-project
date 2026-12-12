@@ -75,6 +75,37 @@ public:
       llvm::opt::ArgStringList &CC1Args) const override;
   void AddCXXStdlibLibArgs(const llvm::opt::ArgList &Args,
                            llvm::opt::ArgStringList &CmdArgs) const override;
+  void addClangTargetOptions(const llvm::opt::ArgList &DriverArgs,
+                             llvm::opt::ArgStringList &CC1Args, BoundArch BA,
+                             Action::OffloadKind DeviceOffloadKind)
+      const override;
+
+  // WinCE has exactly one C++ standard library (libc++) and one
+  // runtime library (compiler-rt builtins), both statically linked
+  // from the sysroot.  These overrides make them the defaults
+  // regardless of the host clang's configured defaults; an explicit
+  // -stdlib=libstdc++ / --rtlib=libgcc is diagnosed in the linker.
+  CXXStdlibType GetDefaultCXXStdlibType() const override;
+  CXXStdlibType
+  GetCXXStdlibType(const llvm::opt::ArgList &Args) const override;
+  RuntimeLibType GetDefaultRuntimeLibType() const override;
+  RuntimeLibType
+  GetRuntimeLibType(const llvm::opt::ArgList &Args) const override;
+
+  // WinCE sysroot layout (see wince-sysroot/README.md):
+  //   <sysroot>/include/                  libc headers
+  //   <sysroot>/include/c++/v1/           libc++ headers
+  //   <sysroot>/lib/<triple>/             crt/libc/libc++/builtins
+  //   <sysroot>/device/include/           generated device SDK headers
+  //   <sysroot>/device/lib/               device import libraries
+  // The device/ subtree is device-specific and is never part of the
+  // public toolchain package; it is dropped in per device.  The
+  // sysroot is --sysroot when given, otherwise the <triple>
+  // directory next to the toolchain prefix (<prefix>/<triple>,
+  // i.e. ../<triple> relative to the clang executable).
+  std::string getWinCESysRoot() const;
+  std::string getWinCELibDir() const;
+  std::string getWinCEDeviceLibDir() const;
 
   SanitizerMask
   getSupportedSanitizers(BoundArch BA,
