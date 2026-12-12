@@ -57,9 +57,17 @@ uint16_t *__wince_resolved_to_utf16(const char *resolved_utf8);
 #define WINCE_FD_DEBUG_OUT 2
 #define WINCE_FD_NULL_IN 3
 #define WINCE_FD_DIR 4
+#define WINCE_FD_SOCKET 5 /* Phase 2c socket layer (src/socket.c) */
 int __wince_fd_kind(int fd);
 HANDLE __wince_fd_handle(int fd);      /* NULL unless WINCE_FD_FILE */
 const char *__wince_fd_path(int fd);   /* resolved path or NULL */
+/* Socket fds: allocate an fd owning a ws2 SOCKET (caller closes the
+ * socket itself when this returns -1), look one up, and track the
+ * O_NONBLOCK state fcntl/socket() set. */
+int __wince_fd_alloc_socket(WINCE_SOCKET sock, int nonblock);
+int __wince_fd_socket(int fd, WINCE_SOCKET *sock_out); /* 0 / -1 EBADF */
+int __wince_fd_nonblock(int fd);                       /* 0/1, -1 EBADF */
+int __wince_fd_set_nonblock(int fd, int nonblock);     /* record only */
 /* Allocate a directory fd owning a copy of a resolved path. */
 int __wince_open_dir_fd(const char *resolved_utf8);
 /* Validate + detach a directory fd (fdopendir): frees the slot and

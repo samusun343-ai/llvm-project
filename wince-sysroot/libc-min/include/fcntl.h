@@ -42,6 +42,19 @@ int open(const char *path, int flags, ...);
 int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, int mode);
 
+/* Phase 2c socket layer: fcntl() over the fd table (src/file.c).
+ * F_GETFL/F_SETFL carry O_NONBLOCK (real on sockets via ws2
+ * ioctlsocket FIONBIO, recorded-only on files), F_DUPFD duplicates,
+ * F_GETFD/F_SETFD accept FD_CLOEXEC as a no-op (no exec). */
+#define F_DUPFD 0
+#define F_GETFD 1
+#define F_SETFD 2
+#define F_GETFL 3
+#define F_SETFL 4
+#define F_DUPFD_CLOEXEC 1030
+#define FD_CLOEXEC 1
+int fcntl(int fd, int cmd, ...);
+
 #ifdef __cplusplus
 }
 #endif

@@ -21,6 +21,11 @@ static int libc_finalised;
  * the pthread layer and its coredll imports. */
 extern void __wince_pthread_init_main(void) __attribute__((weak));
 
+/* Weak: only present when socket.o was pulled in by a real socket
+ * reference.  Runs WSACleanup after the fd table has closed every
+ * socket; socket-free programs stay free of ws2.dll. */
+extern void __wince_socket_fini(void) __attribute__((weak));
+
 /* Startup progress marker (temporary diagnostic; see
  * crt/crt_internal.h).  Raw coredll file calls only: no malloc, no
  * errno, no fd table, so it is safe at every startup stage and
@@ -76,4 +81,6 @@ void __wince_libc_fini(void) {
   __wince_run_atexit();
   __wince_stdio_fini();
   __wince_fd_fini();
+  if (__wince_socket_fini != NULL)
+    __wince_socket_fini();
 }

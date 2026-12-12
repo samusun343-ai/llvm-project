@@ -72,6 +72,15 @@ int unlinkat(int dirfd, const char *path, int flags);
 int renameat(int olddirfd, const char *oldpath, int newdirfd,
              const char *newpath);
 
+/* Phase 2c socket layer: dup/dup2 share the underlying file/socket
+ * (fd-table refcount, src/file.c); pipe() is a loopback socketpair
+ * (src/socket.c, so using it pulls in ws2); gethostname() is ws2
+ * gethostname @55 (src/socket.c). */
+int dup(int oldfd);
+int dup2(int oldfd, int newfd);
+int pipe(int pipefd[2]);
+int gethostname(char *name, size_t len);
+
 #ifdef __cplusplus
 }
 #endif

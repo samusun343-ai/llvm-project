@@ -1,0 +1,50 @@
+; ws2 ordinal imports needed by libc-min/src/socket.c (Phase 2c
+; socket layer).  Sibling of coredll.def; generate the import
+; library with llvm-dlltool:
+;   llvm-dlltool -m arm -d ws2.def -l ws2.lib
+; See wince-smoke/build-socket-run.sh.
+;
+; Ordinal numbers only were confirmed 2026-12-12 against the
+; device-derived generated def (read-only reference):
+;   brain-sdk-generator/remeasure/kit-run/kit/def/ws2.def
+; ws2.dll has 82 exports there (WSAStartup @38, socket @82,
+; getaddrinfo @52, ...); only the 24 entry points socket.c calls
+; are listed here.  Notably absent from the device and implemented
+; in socket.c instead: inet_pton, inet_ntop, poll, gai_strerror.
+; gethostbyname @54 and getservbyname @60 exist but are not
+; imported (hostent/servent are synthesised over getaddrinfo).
+; winsock.dll (33 exports, no getaddrinfo) is not used.
+;
+; The import names are __wince_ws2_* on purpose: the POSIX names
+; (socket, bind, select, ...) are defined by socket.c itself, so
+; the device entry points must not share them.  With NONAME
+; ordinal imports the .def name is purely the local symbol, so
+; renaming is free (verified locally: the resulting PE imports
+; ws2.dll by ordinal).  Ordinals are device/sysroot data: a
+; different device image may need a different .def.
+LIBRARY ws2.dll
+EXPORTS
+  __wince_ws2_WSACleanup @8 NONAME
+  __wince_ws2_WSAGetLastError @17 NONAME
+  __wince_ws2_WSAStartup @38 NONAME
+  __wince_ws2_accept @47 NONAME
+  __wince_ws2_bind @48 NONAME
+  __wince_ws2_closesocket @49 NONAME
+  __wince_ws2_connect @50 NONAME
+  __wince_ws2_freeaddrinfo @51 NONAME
+  __wince_ws2_getaddrinfo @52 NONAME
+  __wince_ws2_gethostname @55 NONAME
+  __wince_ws2_getnameinfo @56 NONAME
+  __wince_ws2_getpeername @57 NONAME
+  __wince_ws2_getsockname @62 NONAME
+  __wince_ws2_getsockopt @63 NONAME
+  __wince_ws2_ioctlsocket @70 NONAME
+  __wince_ws2_listen @71 NONAME
+  __wince_ws2_recv @74 NONAME
+  __wince_ws2_recvfrom @75 NONAME
+  __wince_ws2_select @76 NONAME
+  __wince_ws2_send @77 NONAME
+  __wince_ws2_sendto @78 NONAME
+  __wince_ws2_setsockopt @80 NONAME
+  __wince_ws2_shutdown @81 NONAME
+  __wince_ws2_socket @82 NONAME

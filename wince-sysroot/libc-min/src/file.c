@@ -24,11 +24,25 @@
  * __wince_stdio_set_file() redirects any of them to a real file, which
  * is the QEMU result-file mechanism.
  *
+ * Phase 2c socket layer: FD_SOCKET entries hold a ws2 SOCKET, so
+ * sockets are ordinary fds (read/write/close/dup/fcntl/select/poll).
+ * The actual ws2 calls live in src/socket.c and are reached through
+ * weak hooks, so programs that never open a socket do not pull
+ * socket.o -- or a ws2.dll import -- into the link.  A socket fd can
+ * only exist when socket.o is linked, so the hooks are non-NULL
+ * whenever an FD_SOCKET entry is.
+ *
+ * dup/dup2/F_DUPFD share the underlying file/socket through a
+ * refcount (shared offset for files, one closesocket at the last
+ * close for sockets); there is no DuplicateHandle/WSADuplicateSocket
+ * to lean on.
+ *
  *===----------------------------------------------------------------------===*/
 
 #include "libc_internal.h"
 
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -36,16 +50,36 @@
 #define MAX_FDS 64
 #define MAX_PATH_UTF8 1024
 
-enum fd_kind { FD_FREE = 0, FD_FILE, FD_DEBUG_OUT, FD_NULL_IN, FD_DIR };
+enum fd_kind {
+  FD_FREE = 0,
+  FD_FILE,
+  FD_DEBUG_OUT,
+  FD_NULL_IN,
+  FD_DIR,
+  FD_SOCKET
+};
 
 struct fd_entry {
   enum fd_kind kind;
   HANDLE handle;
-  char *path; /* resolved absolute '/'-path for FD_FILE/FD_DIR */
+  WINCE_SOCKET sock; /* FD_SOCKET only */
+  char *path;        /* resolved absolute '/'-path for FD_FILE/FD_DIR */
+  int *refcount;     /* shared by dup'd slots; NULL means unshared (1) */
+  int flags;         /* open flags / O_RDWR for sockets (F_GETFL) */
   int append;
+  int nonblock;
   int readable;
   int writable;
 };
+
+/* Weak hooks into src/socket.c (see header comment). */
+extern ssize_t __wince_socket_read(WINCE_SOCKET sock, void *buf,
+                                   size_t count) __attribute__((weak));
+extern ssize_t __wince_socket_write(WINCE_SOCKET sock, const void *buf,
+                                    size_t count) __attribute__((weak));
+extern int __wince_socket_close(WINCE_SOCKET sock) __attribute__((weak));
+extern int __wince_socket_set_nonblock(WINCE_SOCKET sock, int nonblock)
+    __attribute__((weak));
 
 static struct fd_entry fd_table[MAX_FDS];
 static char *cwd_utf8; /* always absolute, '/'-separated, normalised,
@@ -53,18 +87,53 @@ static char *cwd_utf8; /* always absolute, '/'-separated, normalised,
 
 static char *normalise_absolute(const char *joined);
 
-void __wince_fd_init(const char *module_path_utf8) {
-  for (int i = 0; i < MAX_FDS; ++i) {
-    fd_table[i].kind = FD_FREE;
-    fd_table[i].handle = NULL;
-    fd_table[i].path = NULL;
+static void clear_entry(struct fd_entry *e) {
+  e->kind = FD_FREE;
+  e->handle = NULL;
+  e->sock = WINCE_INVALID_SOCKET;
+  e->path = NULL;
+  e->refcount = NULL;
+  e->flags = 0;
+  e->append = 0;
+  e->nonblock = 0;
+  e->readable = 0;
+  e->writable = 0;
+}
+
+/* Release one fd slot: drop a refcount reference and close the
+ * underlying file/socket only when the last reference goes away.
+ * Returns 0 or -1 with errno set (slot is freed either way). */
+static int release_slot(int fd) {
+  struct fd_entry *e = &fd_table[fd];
+  if (e->refcount != NULL && --(*e->refcount) > 0) {
+    clear_entry(e);
+    return 0;
   }
+  int rc = 0;
+  if (e->kind == FD_FILE && e->handle != NULL) {
+    if (!CloseHandle(e->handle))
+      rc = __wince_set_errno_from_last_error();
+  } else if (e->kind == FD_SOCKET && __wince_socket_close != NULL) {
+    rc = __wince_socket_close(e->sock);
+  }
+  free(e->path);
+  free(e->refcount);
+  clear_entry(e);
+  return rc;
+}
+
+void __wince_fd_init(const char *module_path_utf8) {
+  for (int i = 0; i < MAX_FDS; ++i)
+    clear_entry(&fd_table[i]);
   fd_table[0].kind = FD_NULL_IN;
   fd_table[0].readable = 1;
+  fd_table[0].flags = O_RDONLY;
   fd_table[1].kind = FD_DEBUG_OUT;
   fd_table[1].writable = 1;
+  fd_table[1].flags = O_WRONLY;
   fd_table[2].kind = FD_DEBUG_OUT;
   fd_table[2].writable = 1;
+  fd_table[2].flags = O_WRONLY;
 
   free(cwd_utf8);
   cwd_utf8 = NULL;
@@ -89,14 +158,9 @@ void __wince_fd_init(const char *module_path_utf8) {
 }
 
 void __wince_fd_fini(void) {
-  for (int i = 0; i < MAX_FDS; ++i) {
-    if (fd_table[i].kind == FD_FILE && fd_table[i].handle != NULL)
-      CloseHandle(fd_table[i].handle);
-    free(fd_table[i].path);
-    fd_table[i].kind = FD_FREE;
-    fd_table[i].handle = NULL;
-    fd_table[i].path = NULL;
-  }
+  for (int i = 0; i < MAX_FDS; ++i)
+    if (fd_table[i].kind != FD_FREE)
+      release_slot(i);
 }
 
 /* Fold "." / ".." / duplicate separators in an absolute path.
@@ -266,18 +330,78 @@ const char *__wince_fd_path(int fd) {
   return fd_table[fd].path;
 }
 
+int __wince_fd_alloc_socket(WINCE_SOCKET sock, int nonblock) {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return -1;
+  clear_entry(&fd_table[fd]);
+  fd_table[fd].kind = FD_SOCKET;
+  fd_table[fd].sock = sock;
+  fd_table[fd].flags = O_RDWR | (nonblock ? O_NONBLOCK : 0);
+  fd_table[fd].nonblock = nonblock != 0;
+  fd_table[fd].readable = 1;
+  fd_table[fd].writable = 1;
+  return fd;
+}
+
+int __wince_fd_socket(int fd, WINCE_SOCKET *sock_out) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  if (fd_table[fd].kind != FD_SOCKET) {
+    errno = ENOTSOCK;
+    return -1;
+  }
+  *sock_out = fd_table[fd].sock;
+  return 0;
+}
+
+int __wince_fd_nonblock(int fd) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  return fd_table[fd].nonblock;
+}
+
+int __wince_fd_set_nonblock(int fd, int nonblock) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  /* File status flags are shared across dup'd slots: update every
+   * slot sharing this refcount, not just the one named. */
+  for (int i = 0; i < MAX_FDS; ++i) {
+    if (fd_table[i].kind == FD_FREE)
+      continue;
+    if (i != fd &&
+        (fd_table[fd].refcount == NULL ||
+         fd_table[i].refcount != fd_table[fd].refcount))
+      continue;
+    fd_table[i].nonblock = nonblock != 0;
+    if (nonblock)
+      fd_table[i].flags |= O_NONBLOCK;
+    else
+      fd_table[i].flags &= ~O_NONBLOCK;
+  }
+  return 0;
+}
+
+
 int __wince_open_dir_fd(const char *resolved_utf8) {
   int fd = alloc_fd();
   if (fd < 0)
     return -1;
-  fd_table[fd].path = strdup(resolved_utf8);
-  if (fd_table[fd].path == NULL) {
+  char *copy = strdup(resolved_utf8);
+  if (copy == NULL) {
     errno = ENOMEM;
     return -1;
   }
+  clear_entry(&fd_table[fd]);
   fd_table[fd].kind = FD_DIR;
-  fd_table[fd].handle = NULL;
-  fd_table[fd].append = 0;
+  fd_table[fd].path = copy;
+  fd_table[fd].flags = O_RDONLY | O_DIRECTORY;
   fd_table[fd].readable = 1;
   fd_table[fd].writable = 0;
   return fd;
@@ -292,10 +416,21 @@ int __wince_fd_detach_dir(int fd, char **path_out) {
     errno = ENOTDIR;
     return -1;
   }
+  if (fd_table[fd].refcount != NULL && *fd_table[fd].refcount > 1) {
+    /* dup'd directory fd: the other slot keeps the path, hand the
+     * caller a copy and drop this slot's reference. */
+    *path_out = strdup(fd_table[fd].path);
+    if (*path_out == NULL) {
+      errno = ENOMEM;
+      return -1;
+    }
+    --(*fd_table[fd].refcount);
+    clear_entry(&fd_table[fd]);
+    return 0;
+  }
   *path_out = fd_table[fd].path;
-  fd_table[fd].path = NULL;
-  fd_table[fd].kind = FD_FREE;
-  fd_table[fd].handle = NULL;
+  free(fd_table[fd].refcount);
+  clear_entry(&fd_table[fd]);
   return 0;
 }
 
@@ -324,8 +459,11 @@ static int open_resolved(char *resolved, int flags) {
       return -1;
     }
     int fd = __wince_open_dir_fd(resolved);
-    if (fd >= 0)
+    if (fd >= 0) {
+      fd_table[fd].flags = flags;
+      fd_table[fd].nonblock = (flags & O_NONBLOCK) != 0;
       free(resolved);
+    }
     return fd;
   }
   if (flags & O_DIRECTORY) {
@@ -367,9 +505,12 @@ static int open_resolved(char *resolved, int flags) {
     CloseHandle(h);
     return -1;
   }
+  clear_entry(&fd_table[fd]);
   fd_table[fd].kind = FD_FILE;
   fd_table[fd].handle = h;
   fd_table[fd].path = resolved;
+  fd_table[fd].flags = flags;
+  fd_table[fd].nonblock = (flags & O_NONBLOCK) != 0;
   fd_table[fd].append = (flags & O_APPEND) != 0;
   fd_table[fd].readable = (flags & O_ACCMODE) != O_WRONLY;
   fd_table[fd].writable = (flags & O_ACCMODE) != O_RDONLY;
@@ -421,13 +562,9 @@ int __wince_stdio_set_file(int fd, const char *path_utf8, int mode) {
     free(resolved);
     return -1;
   }
-  if (fd_table[fd].kind == FD_FILE && fd_table[fd].handle != NULL)
-    CloseHandle(fd_table[fd].handle);
-  free(fd_table[fd].path);
+  release_slot(fd);
   fd_table[fd] = fd_table[scratch];
-  fd_table[scratch].kind = FD_FREE;
-  fd_table[scratch].handle = NULL;
-  fd_table[scratch].path = NULL;
+  clear_entry(&fd_table[scratch]);
   return 0;
 }
 
@@ -442,6 +579,13 @@ ssize_t read(int fd, void *buf, size_t count) {
   if (fd_table[fd].kind == FD_DIR) {
     errno = EISDIR;
     return -1;
+  }
+  if (fd_table[fd].kind == FD_SOCKET) {
+    if (__wince_socket_read == NULL) {
+      errno = EBADF;
+      return -1;
+    }
+    return __wince_socket_read(fd_table[fd].sock, buf, count);
   }
   if (fd_table[fd].kind != FD_FILE) {
     errno = EBADF;
@@ -477,6 +621,13 @@ ssize_t write(int fd, const void *buf, size_t count) {
   if (!fd_table[fd].writable) {
     errno = EBADF;
     return -1;
+  }
+  if (fd_table[fd].kind == FD_SOCKET) {
+    if (__wince_socket_write == NULL) {
+      errno = EBADF;
+      return -1;
+    }
+    return __wince_socket_write(fd_table[fd].sock, buf, count);
   }
   if (fd_table[fd].kind == FD_DEBUG_OUT) {
     /* Convert in chunks; OutputDebugStringW is NUL-terminated only. */
@@ -527,16 +678,101 @@ int close(int fd) {
     errno = EBADF;
     return -1;
   }
-  int rc = 0;
-  if (fd_table[fd].kind == FD_FILE && fd_table[fd].handle != NULL) {
-    if (!CloseHandle(fd_table[fd].handle))
-      rc = __wince_set_errno_from_last_error();
+  return release_slot(fd);
+}
+
+/* Duplicate `oldfd` onto the lowest free slot at or above `minfd`
+ * (or exactly `exactfd` when >= 0).  The slots share the underlying
+ * file/socket and its offset/state through the refcount. */
+static int dup_common(int oldfd, int minfd, int exactfd) {
+  if (oldfd < 0 || oldfd >= MAX_FDS || fd_table[oldfd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
   }
-  free(fd_table[fd].path);
-  fd_table[fd].kind = FD_FREE;
-  fd_table[fd].handle = NULL;
-  fd_table[fd].path = NULL;
-  return rc;
+  if (exactfd >= 0) {
+    if (exactfd >= MAX_FDS) {
+      errno = EBADF;
+      return -1;
+    }
+    if (exactfd == oldfd)
+      return exactfd;
+  }
+  int newfd = exactfd;
+  if (newfd < 0) {
+    for (int i = minfd < 0 ? 0 : minfd; i < MAX_FDS; ++i)
+      if (fd_table[i].kind == FD_FREE) {
+        newfd = i;
+        break;
+      }
+    if (newfd < 0) {
+      errno = EMFILE;
+      return -1;
+    }
+  }
+  if (fd_table[oldfd].refcount == NULL) {
+    int *rc = (int *)malloc(sizeof(int));
+    if (rc == NULL) {
+      errno = ENOMEM;
+      return -1;
+    }
+    *rc = 1;
+    fd_table[oldfd].refcount = rc;
+  }
+  if (fd_table[newfd].kind != FD_FREE)
+    release_slot(newfd);
+  fd_table[newfd] = fd_table[oldfd];
+  ++(*fd_table[newfd].refcount);
+  return newfd;
+}
+
+int dup(int oldfd) { return dup_common(oldfd, 0, -1); }
+
+int dup2(int oldfd, int newfd) {
+  if (newfd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  return dup_common(oldfd, 0, newfd);
+}
+
+int fcntl(int fd, int cmd, ...) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  va_list ap;
+  va_start(ap, cmd);
+  int arg = va_arg(ap, int);
+  va_end(ap);
+  switch (cmd) {
+  case F_DUPFD:
+    return dup_common(fd, arg, -1);
+  case F_DUPFD_CLOEXEC:
+    return dup_common(fd, arg, -1); /* CLOEXEC is a no-op: no exec */
+  case F_GETFD:
+    return 0;
+  case F_SETFD:
+    return 0; /* FD_CLOEXEC accepted, no observable effect */
+  case F_GETFL:
+    return fd_table[fd].flags;
+  case F_SETFL: {
+    int nonblock = (arg & O_NONBLOCK) != 0;
+    if (fd_table[fd].kind == FD_SOCKET &&
+        __wince_socket_set_nonblock != NULL) {
+      if (__wince_socket_set_nonblock(fd_table[fd].sock, nonblock) != 0)
+        return -1;
+    }
+    fd_table[fd].append = (arg & O_APPEND) != 0;
+    if (fd_table[fd].append)
+      fd_table[fd].flags |= O_APPEND;
+    else
+      fd_table[fd].flags &= ~O_APPEND;
+    return __wince_fd_set_nonblock(fd, nonblock);
+  }
+  default:
+    errno = EINVAL;
+    return -1;
+  }
 }
 
 off_t lseek(int fd, off_t offset, int whence) {
