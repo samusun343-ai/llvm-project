@@ -7552,9 +7552,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("-fkeep-system-includes");
   }
 
-  // -fms-extensions=0 is default.
+  // -fms-extensions=0 is default. Windows CE defaults it on (like
+  // -fdeclspec below): CE headers and runtimes use MS extensions
+  // such as __pragma(comment(linker, ...)) pervasively. This is
+  // extensions only, not -fms-compatibility.
   if (Args.hasFlag(options::OPT_fms_extensions, options::OPT_fno_ms_extensions,
-                   IsWindowsMSVC || IsUEFI))
+                   IsWindowsMSVC || IsUEFI || RawTriple.isOSWinCE()))
     CmdArgs.push_back("-fms-extensions");
 
   // -fms-compatibility=0 is default.
