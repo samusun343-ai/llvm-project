@@ -22,8 +22,24 @@ extern "C" {
 #define O_APPEND 0x0400
 #define O_BINARY 0x8000 /* accepted, no-op: everything is binary */
 #define O_TEXT 0x4000   /* accepted, no-op */
+/* Phase 2c: O_DIRECTORY opens a directory fd (path-backed, no OS
+ * handle; read/write fail with EISDIR).  O_CLOEXEC/O_NONBLOCK are
+ * accepted and recorded but have no observable effect yet (no exec,
+ * no blocking-mode distinction on regular files).  O_NOFOLLOW is a
+ * no-op: there are no symlinks. */
+#define O_NONBLOCK 0x0800
+#define O_DIRECTORY 0x10000
+#define O_NOFOLLOW 0x20000
+#define O_CLOEXEC 0x80000
+
+#define AT_FDCWD (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR 0x200
+#define AT_SYMLINK_FOLLOW 0x400
+#define AT_EACCESS 0x200
 
 int open(const char *path, int flags, ...);
+int openat(int dirfd, const char *path, int flags, ...);
 int creat(const char *path, int mode);
 
 #ifdef __cplusplus

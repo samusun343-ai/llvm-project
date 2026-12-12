@@ -101,11 +101,13 @@ if(FUCHSIA)
   check_library_exists(c __cxa_thread_atexit_impl ""
     LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL)
 elseif(CMAKE_CXX_COMPILER_TARGET MATCHES "wince" OR
-       CMAKE_C_COMPILER_TARGET MATCHES "wince")
+       CMAKE_C_COMPILER_TARGET MATCHES "wince" OR
+       "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
   # WinCE sysroot libc has no __cxa_thread_atexit_impl (and no dl).
   # check_library_exists would false-positive here because the
   # runtimes build uses TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY,
-  # which never links.
+  # which never links.  (The __WINCE__ flag check covers host-clang
+  # pseudo builds with a bare-metal triple plus -D__WINCE__.)
   set(LIBCXXABI_HAS_DL_LIB NO)
   set(LIBCXXABI_HAS_PTHREAD_LIB NO)
   set(LIBCXXABI_HAS_CXA_THREAD_ATEXIT_IMPL NO)

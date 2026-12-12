@@ -17,6 +17,7 @@
 
 #include <stdarg.h>
 #include <stddef.h>
+#include <sys/types.h> /* off_t for fseeko/ftello */
 
 /* FILE stays outside extern "C": libc++'s <cstdio>/<cwchar> both do
  * using ::FILE, which conflicts for a C-linkage typedef. */
@@ -53,6 +54,11 @@ size_t fwrite(const void *__restrict__ ptr, size_t size, size_t nmemb,
               FILE *__restrict__ stream);
 int fseek(FILE *stream, long offset, int whence);
 long ftell(FILE *stream);
+/* Phase 2c: std::filesystem copy_file opens an fd then fdopens it,
+ * and fstream seeks with 64-bit offsets. */
+FILE *fdopen(int fd, const char *mode);
+int fseeko(FILE *stream, off_t offset, int whence);
+off_t ftello(FILE *stream);
 int fflush(FILE *stream);
 int feof(FILE *stream);
 int ferror(FILE *stream);

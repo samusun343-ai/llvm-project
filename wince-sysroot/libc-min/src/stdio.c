@@ -115,6 +115,26 @@ FILE *fopen(const char *restrict path, const char *restrict mode) {
   return f;
 }
 
+FILE *fdopen(int fd, const char *mode) {
+  if (fd < 0 || mode == NULL ||
+      (mode[0] != 'r' && mode[0] != 'w' && mode[0] != 'a')) {
+    errno = EINVAL;
+    return NULL;
+  }
+  FILE *f = (FILE *)calloc(1, sizeof(FILE));
+  if (f == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  f->fd = fd; /* fclose() closes the fd, per POSIX */
+  for (int i = 0; i < MAX_OPEN_FILES; ++i)
+    if (open_files[i] == NULL) {
+      open_files[i] = f;
+      break;
+    }
+  return f;
+}
+
 int fclose(FILE *stream) {
   if (stream == NULL) {
     errno = EBADF;
@@ -192,6 +212,26 @@ int fseek(FILE *stream, long offset, int whence) {
   return 0;
 }
 
+int fseeko(FILE *stream, off_t offset, int whence) {
+  if (flush_locked(stream) != 0)
+    return -1;
+  if (lseek(stream->fd, offset, whence) < 0)
+    return -1;
+  stream->eof = 0;
+  stream->pushback_plus1 = 0;
+  return 0;
+}
+
+off_t ftello(FILE *stream) {
+  off_t pos = lseek(stream->fd, 0, SEEK_CUR);
+  if (pos >= 0) {
+    pos += (off_t)stream->buf_len;
+    if (stream->pushback_plus1 != 0)
+      pos -= 1;
+  }
+  return pos;
+}
+
 long ftell(FILE *stream) {
   long pos = (long)lseek(stream->fd, 0, SEEK_CUR);
   if (pos >= 0) {
@@ -267,8 +307,23 @@ char *fgets(char *restrict s, int size, FILE *restrict stream) {
   return s;
 }
 
-int remove(const char *path) { return unlink(path); }
+/* POSIX remove(): unlink a file, rmdir a directory. */
+int remove(const char *path) {
+  if (unlink(path) == 0)
+    return 0;
+  if (errno == EISDIR)
+    return rmdir(path);
+  return -1;
+}
 
+/* POSIX rename(): MoveFileW refuses to replace an existing
+ * destination, so when both sides are regular files and the move
+ * fails, delete the destination and retry.  That is not atomic --
+ * a crash between the two steps loses the destination -- but it is
+ * the semantics std::filesystem::rename and ordinary OSS expect,
+ * and there is no MoveFileExW-with-replace entry point we have
+ * confirmed on this device.  Renaming onto an existing directory,
+ * or a directory onto anything existing, still fails. */
 int rename(const char *oldpath, const char *newpath) {
   uint16_t *wide_old = __wince_path_to_utf16(oldpath);
   if (wide_old == NULL)
@@ -278,10 +333,29 @@ int rename(const char *oldpath, const char *newpath) {
     free(wide_old);
     return -1;
   }
-  BOOL ok = MoveFileW(wide_old, wide_new);
+  if (MoveFileW(wide_old, wide_new)) {
+    free(wide_old);
+    free(wide_new);
+    return 0;
+  }
+  DWORD err = GetLastError();
+  DWORD old_attrs = GetFileAttributesW(wide_old);
+  DWORD new_attrs = GetFileAttributesW(wide_new);
+  int both_files =
+      old_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
+      new_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
+      !(old_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) &&
+      !(new_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
+  if (both_files && DeleteFileW(wide_new) &&
+      MoveFileW(wide_old, wide_new)) {
+    free(wide_old);
+    free(wide_new);
+    return 0;
+  }
   free(wide_old);
   free(wide_new);
-  return ok ? 0 : __wince_set_errno_from_last_error();
+  errno = __wince_errno_from_win32(err);
+  return -1;
 }
 
 void perror(const char *s) {

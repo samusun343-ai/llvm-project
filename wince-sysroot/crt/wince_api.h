@@ -73,7 +73,11 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
 #define WINCE_OPEN_ALWAYS 4u
 #define WINCE_TRUNCATE_EXISTING 5u
 #define WINCE_FILE_ATTRIBUTE_NORMAL 0x00000080u
+#define WINCE_FILE_ATTRIBUTE_READONLY 0x00000001u
+#define WINCE_FILE_ATTRIBUTE_HIDDEN 0x00000002u
+#define WINCE_FILE_ATTRIBUTE_SYSTEM 0x00000004u
 #define WINCE_FILE_ATTRIBUTE_DIRECTORY 0x00000010u
+#define WINCE_FILE_ATTRIBUTE_ARCHIVE 0x00000020u
 #define WINCE_INVALID_FILE_ATTRIBUTES 0xFFFFFFFFu
 
 /* SetFilePointer move methods. */
@@ -99,6 +103,8 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
 #define WINCE_ERROR_NOT_SUPPORTED 50u
 #define WINCE_ERROR_INVALID_NAME 123u
 #define WINCE_ERROR_DIR_NOT_EMPTY 145u
+#define WINCE_ERROR_NO_MORE_FILES 18u
+#define WINCE_ERROR_SHARING_VIOLATION 32u
 
 /* CRITICAL_SECTION: opaque storage. The real layout is OS-private; we
  * only need enough suitably-aligned space. 64 bytes is deliberately
@@ -192,9 +198,53 @@ WINCE_API BOOL MoveFileW(const WCHAR *old_name, const WCHAR *new_name); /* @163 
 WINCE_API BOOL RemoveDirectoryW(const WCHAR *name);        /* @161 */
 WINCE_API BOOL CreateDirectoryW(const WCHAR *name, void *security); /* @160 */
 WINCE_API DWORD GetFileAttributesW(const WCHAR *name);     /* @166 */
-WINCE_API HANDLE FindFirstFileW(const WCHAR *pattern, void *find_data); /* @167 */
-WINCE_API BOOL FindNextFileW(HANDLE find, void *find_data); /* @181 */
+/* WIN32_FIND_DATAW / BY_HANDLE_FILE_INFORMATION in their long-standing
+ * Win32 contract layout (Phase 2c stat/dir).  Whether WinCE fills
+ * every field identically is unmeasured; callers validate what they
+ * use (name bounds, size) and the posix-run sample checks the fields
+ * against known files.  cFileName is MAX_PATH (260) UTF-16 units. */
+typedef struct _WINCE_FIND_DATA {
+  DWORD file_attributes;
+  WINCE_FILETIME creation_time;
+  WINCE_FILETIME last_access_time;
+  WINCE_FILETIME last_write_time;
+  DWORD file_size_high;
+  DWORD file_size_low;
+  DWORD reserved0;
+  DWORD reserved1;
+  WCHAR file_name[260];
+  WCHAR alternate_file_name[14];
+} WINCE_FIND_DATA;
+typedef struct _WINCE_BY_HANDLE_FILE_INFORMATION {
+  DWORD file_attributes;
+  WINCE_FILETIME creation_time;
+  WINCE_FILETIME last_access_time;
+  WINCE_FILETIME last_write_time;
+  DWORD volume_serial_number;
+  DWORD file_size_high;
+  DWORD file_size_low;
+  DWORD number_of_links;
+  DWORD file_index_high;
+  DWORD file_index_low;
+} WINCE_BY_HANDLE_FILE_INFORMATION;
+WINCE_API HANDLE FindFirstFileW(const WCHAR *pattern,
+                                WINCE_FIND_DATA *find_data); /* @167 */
+WINCE_API BOOL FindNextFileW(HANDLE find, WINCE_FIND_DATA *find_data); /* @181 */
 WINCE_API BOOL FindClose(HANDLE find);                     /* @180 */
+WINCE_API BOOL SetFileAttributesW(const WCHAR *name, DWORD attrs); /* @169 */
+WINCE_API BOOL GetFileInformationByHandle(
+    HANDLE file, WINCE_BY_HANDLE_FILE_INFORMATION *info);  /* @174 */
+WINCE_API BOOL GetFileTime(HANDLE file, WINCE_FILETIME *creation,
+                           WINCE_FILETIME *last_access,
+                           WINCE_FILETIME *last_write);    /* @176 */
+WINCE_API BOOL SetFileTime(HANDLE file, const WINCE_FILETIME *creation,
+                           const WINCE_FILETIME *last_access,
+                           const WINCE_FILETIME *last_write); /* @177 */
+WINCE_API BOOL SetEndOfFile(HANDLE file);                  /* @178 */
+WINCE_API BOOL GetDiskFreeSpaceExW(const WCHAR *directory,
+                                   uint64_t *free_available,
+                                   uint64_t *total_bytes,
+                                   uint64_t *total_free);  /* @184 */
 
 /* --- synchronisation / threads --- */
 WINCE_API void InitializeCriticalSection(WINCE_CRITICAL_SECTION *cs); /* @2 */

@@ -4,19 +4,25 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * POSIX fd layer: internal paths are UTF-8, converted to UTF-16 at the
- * CreateFileW boundary. WinCE has no current directory, so one is
- * emulated here (initially the executable's directory, set by crt0 via
- * __wince_libc_init). Relative paths join it; '/' becomes '\'.
- * ".." components are passed through for now (normalisation is Phase
- * 2c, with stat/dir); whether the OS resolves them is unmeasured.
+ * POSIX fd layer: internal paths are UTF-8 with '/' separators,
+ * converted to UTF-16 with '\\' separators at the CreateFileW
+ * boundary. WinCE has no current directory, so one is emulated here
+ * (initially the executable's directory, set by crt0 via
+ * __wince_libc_init). Relative paths join it; "." and ".." are folded
+ * lexically during resolution (Phase 2c), so getcwd always returns a
+ * normalised '/'-separated absolute path -- the form std::filesystem
+ * (POSIX path parser) expects.
+ *
+ * Directory fds (open with O_DIRECTORY, or O_RDONLY on a directory,
+ * openat, opendir) are path-backed: WinCE gives no usable directory
+ * handle through CreateFileW that we rely on, so the fd stores the
+ * resolved path and stat/dir operations work from it. read/write on
+ * a directory fd fail with EISDIR, lseek with ESPIPE.
  *
  * fd 0 reads EOF and fd 1/2 write to OutputDebugStringW by default
  * (WinCE has no stdio handles; GetStdHandle does not exist here).
  * __wince_stdio_set_file() redirects any of them to a real file, which
  * is the QEMU result-file mechanism.
- *
- * Phase 1c: this becomes LLVM libc's File backend + OSUtil/wince.
  *
  *===----------------------------------------------------------------------===*/
 
@@ -30,24 +36,28 @@
 #define MAX_FDS 64
 #define MAX_PATH_UTF8 1024
 
-enum fd_kind { FD_FREE = 0, FD_FILE, FD_DEBUG_OUT, FD_NULL_IN };
+enum fd_kind { FD_FREE = 0, FD_FILE, FD_DEBUG_OUT, FD_NULL_IN, FD_DIR };
 
 struct fd_entry {
   enum fd_kind kind;
   HANDLE handle;
+  char *path; /* resolved absolute '/'-path for FD_FILE/FD_DIR */
   int append;
   int readable;
   int writable;
 };
 
 static struct fd_entry fd_table[MAX_FDS];
-static char *cwd_utf8; /* always absolute, backslash-separated, no
-                          trailing separator except root "\" */
+static char *cwd_utf8; /* always absolute, '/'-separated, normalised,
+                          no trailing separator except root "/" */
+
+static char *normalise_absolute(const char *joined);
 
 void __wince_fd_init(const char *module_path_utf8) {
   for (int i = 0; i < MAX_FDS; ++i) {
     fd_table[i].kind = FD_FREE;
     fd_table[i].handle = NULL;
+    fd_table[i].path = NULL;
   }
   fd_table[0].kind = FD_NULL_IN;
   fd_table[0].readable = 1;
@@ -60,77 +70,269 @@ void __wince_fd_init(const char *module_path_utf8) {
   cwd_utf8 = NULL;
   if (module_path_utf8 != NULL && module_path_utf8[0] != '\0') {
     const char *slash = strrchr(module_path_utf8, '\\');
-    if (slash == NULL)
-      slash = strrchr(module_path_utf8, '/');
+    const char *fwd = strrchr(module_path_utf8, '/');
+    if (fwd != NULL && (slash == NULL || fwd > slash))
+      slash = fwd;
     if (slash != NULL && slash != module_path_utf8) {
       size_t len = (size_t)(slash - module_path_utf8);
-      cwd_utf8 = (char *)malloc(len + 1);
-      if (cwd_utf8 != NULL) {
-        memcpy(cwd_utf8, module_path_utf8, len);
-        cwd_utf8[len] = '\0';
-        for (size_t i = 0; i < len; ++i)
-          if (cwd_utf8[i] == '/')
-            cwd_utf8[i] = '\\';
+      char *dir = (char *)malloc(len + 1);
+      if (dir != NULL) {
+        memcpy(dir, module_path_utf8, len);
+        dir[len] = '\0';
+        cwd_utf8 = normalise_absolute(dir);
+        free(dir);
       }
     }
   }
   if (cwd_utf8 == NULL)
-    cwd_utf8 = strdup("\\");
+    cwd_utf8 = strdup("/");
 }
 
 void __wince_fd_fini(void) {
   for (int i = 0; i < MAX_FDS; ++i) {
     if (fd_table[i].kind == FD_FILE && fd_table[i].handle != NULL)
       CloseHandle(fd_table[i].handle);
+    free(fd_table[i].path);
     fd_table[i].kind = FD_FREE;
     fd_table[i].handle = NULL;
+    fd_table[i].path = NULL;
   }
 }
 
-uint16_t *__wince_path_to_utf16(const char *path_utf8) {
+/* Fold "." / ".." / duplicate separators in an absolute path.
+ * Input separators may be '/' or '\\'; output uses '/'. */
+static char *normalise_absolute(const char *joined) {
+  size_t len = strlen(joined);
+  if (len + 1 > MAX_PATH_UTF8) {
+    errno = ENAMETOOLONG;
+    return NULL;
+  }
+  char work[MAX_PATH_UTF8];
+  memcpy(work, joined, len + 1);
+  for (size_t i = 0; i < len; ++i)
+    if (work[i] == '\\')
+      work[i] = '/';
+
+  /* Component stack over work (pointers into it, NUL-split). */
+  const char *comp[256];
+  size_t ncomp = 0;
+  char *p = work;
+  while (*p != '\0') {
+    while (*p == '/')
+      ++p;
+    if (*p == '\0')
+      break;
+    char *start = p;
+    while (*p != '\0' && *p != '/')
+      ++p;
+    if (*p == '/')
+      *p++ = '\0';
+    if (strcmp(start, ".") == 0)
+      continue;
+    if (strcmp(start, "..") == 0) {
+      if (ncomp > 0)
+        --ncomp;
+      continue;
+    }
+    if (ncomp >= sizeof(comp) / sizeof(comp[0])) {
+      errno = ENAMETOOLONG;
+      return NULL;
+    }
+    comp[ncomp++] = start;
+  }
+
+  size_t out_len = 1; /* leading '/' */
+  for (size_t i = 0; i < ncomp; ++i)
+    out_len += strlen(comp[i]) + 1;
+  char *out = (char *)malloc(out_len + 1);
+  if (out == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  char *w = out;
+  *w++ = '/';
+  for (size_t i = 0; i < ncomp; ++i) {
+    if (i > 0)
+      *w++ = '/';
+    size_t clen = strlen(comp[i]);
+    memcpy(w, comp[i], clen);
+    w += clen;
+  }
+  *w = '\0';
+  return out;
+}
+
+char *__wince_resolve_path(const char *path_utf8) {
   if (path_utf8 == NULL || path_utf8[0] == '\0') {
     errno = ENOENT;
     return NULL;
   }
+  if (path_utf8[0] == '/' || path_utf8[0] == '\\')
+    return normalise_absolute(path_utf8);
+  const char *base = cwd_utf8 != NULL ? cwd_utf8 : "/";
   char joined[MAX_PATH_UTF8];
-  int absolute = (path_utf8[0] == '/' || path_utf8[0] == '\\');
-  size_t pos = 0;
-  if (!absolute) {
-    const char *base = cwd_utf8 != NULL ? cwd_utf8 : "\\";
-    size_t blen = strlen(base);
-    if (blen + 1 + strlen(path_utf8) + 1 > sizeof(joined)) {
-      errno = ENAMETOOLONG;
-      return NULL;
-    }
-    memcpy(joined, base, blen);
-    pos = blen;
-    if (pos == 0 || joined[pos - 1] != '\\')
-      joined[pos++] = '\\';
-  }
-  size_t plen = strlen(path_utf8);
-  if (pos + plen + 1 > sizeof(joined)) {
+  size_t blen = strlen(base), plen = strlen(path_utf8);
+  if (blen + 1 + plen + 1 > sizeof(joined)) {
     errno = ENAMETOOLONG;
     return NULL;
   }
-  memcpy(joined + pos, path_utf8, plen + 1);
-  for (size_t i = 0; joined[i] != '\0'; ++i)
-    if (joined[i] == '/')
-      joined[i] = '\\';
+  memcpy(joined, base, blen);
+  joined[blen] = '/';
+  memcpy(joined + blen + 1, path_utf8, plen + 1);
+  return normalise_absolute(joined);
+}
 
-  size_t units = __wince_utf8_to_utf16_len(joined);
+char *__wince_resolve_at(int dirfd, const char *path_utf8) {
+  if (path_utf8 == NULL || path_utf8[0] == '\0') {
+    errno = ENOENT;
+    return NULL;
+  }
+  if (dirfd == AT_FDCWD || path_utf8[0] == '/' || path_utf8[0] == '\\')
+    return __wince_resolve_path(path_utf8);
+  if (dirfd < 0 || dirfd >= MAX_FDS || fd_table[dirfd].kind == FD_FREE) {
+    errno = EBADF;
+    return NULL;
+  }
+  if (fd_table[dirfd].kind != FD_DIR || fd_table[dirfd].path == NULL) {
+    errno = ENOTDIR;
+    return NULL;
+  }
+  char joined[MAX_PATH_UTF8];
+  const char *base = fd_table[dirfd].path;
+  size_t blen = strlen(base), plen = strlen(path_utf8);
+  if (blen + 1 + plen + 1 > sizeof(joined)) {
+    errno = ENAMETOOLONG;
+    return NULL;
+  }
+  memcpy(joined, base, blen);
+  joined[blen] = '/';
+  memcpy(joined + blen + 1, path_utf8, plen + 1);
+  return normalise_absolute(joined);
+}
+
+uint16_t *__wince_resolved_to_utf16(const char *resolved_utf8) {
+  char slashed[MAX_PATH_UTF8];
+  size_t len = strlen(resolved_utf8);
+  if (len + 1 > sizeof(slashed)) {
+    errno = ENAMETOOLONG;
+    return NULL;
+  }
+  memcpy(slashed, resolved_utf8, len + 1);
+  for (size_t i = 0; i < len; ++i)
+    if (slashed[i] == '/')
+      slashed[i] = '\\';
+  size_t units = __wince_utf8_to_utf16_len(slashed);
   uint16_t *wide = (uint16_t *)malloc((units + 1) * sizeof(uint16_t));
   if (wide == NULL) {
     errno = ENOMEM;
     return NULL;
   }
-  __wince_utf8_to_utf16(wide, units + 1, joined);
+  __wince_utf8_to_utf16(wide, units + 1, slashed);
   return wide;
 }
 
-static HANDLE open_handle(const char *path_utf8, int flags) {
-  uint16_t *wide = __wince_path_to_utf16(path_utf8);
+uint16_t *__wince_path_to_utf16(const char *path_utf8) {
+  char *resolved = __wince_resolve_path(path_utf8);
+  if (resolved == NULL)
+    return NULL;
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
+  free(resolved);
+  return wide;
+}
+
+static int alloc_fd(void) {
+  for (int i = 0; i < MAX_FDS; ++i)
+    if (fd_table[i].kind == FD_FREE)
+      return i;
+  errno = EMFILE;
+  return -1;
+}
+
+int __wince_fd_kind(int fd) {
+  if (fd < 0 || fd >= MAX_FDS)
+    return WINCE_FD_FREE;
+  return (int)fd_table[fd].kind;
+}
+
+HANDLE __wince_fd_handle(int fd) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind != FD_FILE)
+    return NULL;
+  return fd_table[fd].handle;
+}
+
+const char *__wince_fd_path(int fd) {
+  if (fd < 0 || fd >= MAX_FDS)
+    return NULL;
+  return fd_table[fd].path;
+}
+
+int __wince_open_dir_fd(const char *resolved_utf8) {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return -1;
+  fd_table[fd].path = strdup(resolved_utf8);
+  if (fd_table[fd].path == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+  fd_table[fd].kind = FD_DIR;
+  fd_table[fd].handle = NULL;
+  fd_table[fd].append = 0;
+  fd_table[fd].readable = 1;
+  fd_table[fd].writable = 0;
+  return fd;
+}
+
+int __wince_fd_detach_dir(int fd, char **path_out) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  if (fd_table[fd].kind != FD_DIR) {
+    errno = ENOTDIR;
+    return -1;
+  }
+  *path_out = fd_table[fd].path;
+  fd_table[fd].path = NULL;
+  fd_table[fd].kind = FD_FREE;
+  fd_table[fd].handle = NULL;
+  return 0;
+}
+
+/* Open an already-resolved path.  Takes ownership of `resolved`
+ * only on success (stored in the fd entry). */
+static int open_resolved(char *resolved, int flags) {
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
   if (wide == NULL)
-    return WINCE_INVALID_HANDLE_VALUE;
+    return -1;
+  DWORD attrs = GetFileAttributesW(wide);
+  int exists = attrs != WINCE_INVALID_FILE_ATTRIBUTES;
+  int is_dir = exists && (attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) != 0;
+  if (strcmp(resolved, "/") == 0) {
+    exists = 1;
+    is_dir = 1;
+  }
+
+  if (is_dir) {
+    free(wide);
+    if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC)) {
+      errno = EISDIR;
+      return -1;
+    }
+    if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+      errno = EEXIST;
+      return -1;
+    }
+    int fd = __wince_open_dir_fd(resolved);
+    if (fd >= 0)
+      free(resolved);
+    return fd;
+  }
+  if (flags & O_DIRECTORY) {
+    free(wide);
+    errno = exists ? ENOTDIR : ENOENT;
+    return -1;
+  }
 
   DWORD access = 0;
   switch (flags & O_ACCMODE) {
@@ -159,22 +361,7 @@ static HANDLE open_handle(const char *path_utf8, int flags) {
                          NULL);
   free(wide);
   if (h == WINCE_INVALID_HANDLE_VALUE)
-    __wince_set_errno_from_last_error();
-  return h;
-}
-
-static int alloc_fd(void) {
-  for (int i = 3; i < MAX_FDS; ++i)
-    if (fd_table[i].kind == FD_FREE)
-      return i;
-  errno = EMFILE;
-  return -1;
-}
-
-int open(const char *path, int flags, ...) {
-  HANDLE h = open_handle(path, flags);
-  if (h == WINCE_INVALID_HANDLE_VALUE)
-    return -1;
+    return __wince_set_errno_from_last_error();
   int fd = alloc_fd();
   if (fd < 0) {
     CloseHandle(h);
@@ -182,11 +369,32 @@ int open(const char *path, int flags, ...) {
   }
   fd_table[fd].kind = FD_FILE;
   fd_table[fd].handle = h;
+  fd_table[fd].path = resolved;
   fd_table[fd].append = (flags & O_APPEND) != 0;
   fd_table[fd].readable = (flags & O_ACCMODE) != O_WRONLY;
   fd_table[fd].writable = (flags & O_ACCMODE) != O_RDONLY;
   if (fd_table[fd].append)
     SetFilePointer(h, 0, NULL, WINCE_FILE_END);
+  return fd;
+}
+
+int open(const char *path, int flags, ...) {
+  char *resolved = __wince_resolve_path(path);
+  if (resolved == NULL)
+    return -1;
+  int fd = open_resolved(resolved, flags);
+  if (fd < 0)
+    free(resolved);
+  return fd;
+}
+
+int openat(int dirfd, const char *path, int flags, ...) {
+  char *resolved = __wince_resolve_at(dirfd, path);
+  if (resolved == NULL)
+    return -1;
+  int fd = open_resolved(resolved, flags);
+  if (fd < 0)
+    free(resolved);
   return fd;
 }
 
@@ -203,16 +411,23 @@ int __wince_stdio_set_file(int fd, const char *path_utf8, int mode) {
   int flags = (mode == 0)   ? O_RDONLY
               : (mode == 2) ? (O_WRONLY | O_CREAT | O_APPEND)
                             : (O_WRONLY | O_CREAT | O_TRUNC);
-  HANDLE h = open_handle(path_utf8, flags);
-  if (h == WINCE_INVALID_HANDLE_VALUE)
+  char *resolved = __wince_resolve_path(path_utf8);
+  if (resolved == NULL)
     return -1;
+  /* Open into a scratch slot first so a failure leaves stdio intact,
+   * then move the entry onto the stdio slot. */
+  int scratch = open_resolved(resolved, flags);
+  if (scratch < 0) {
+    free(resolved);
+    return -1;
+  }
   if (fd_table[fd].kind == FD_FILE && fd_table[fd].handle != NULL)
     CloseHandle(fd_table[fd].handle);
-  fd_table[fd].kind = FD_FILE;
-  fd_table[fd].handle = h;
-  fd_table[fd].append = (mode == 2);
-  fd_table[fd].readable = (mode == 0);
-  fd_table[fd].writable = (mode != 0);
+  free(fd_table[fd].path);
+  fd_table[fd] = fd_table[scratch];
+  fd_table[scratch].kind = FD_FREE;
+  fd_table[scratch].handle = NULL;
+  fd_table[scratch].path = NULL;
   return 0;
 }
 
@@ -224,6 +439,10 @@ ssize_t read(int fd, void *buf, size_t count) {
   }
   if (fd_table[fd].kind == FD_NULL_IN)
     return 0; /* EOF */
+  if (fd_table[fd].kind == FD_DIR) {
+    errno = EISDIR;
+    return -1;
+  }
   if (fd_table[fd].kind != FD_FILE) {
     errno = EBADF;
     return -1;
@@ -247,8 +466,15 @@ ssize_t read(int fd, void *buf, size_t count) {
 }
 
 ssize_t write(int fd, const void *buf, size_t count) {
-  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE ||
-      !fd_table[fd].writable) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  if (fd_table[fd].kind == FD_DIR) {
+    errno = EISDIR;
+    return -1;
+  }
+  if (!fd_table[fd].writable) {
     errno = EBADF;
     return -1;
   }
@@ -306,8 +532,10 @@ int close(int fd) {
     if (!CloseHandle(fd_table[fd].handle))
       rc = __wince_set_errno_from_last_error();
   }
+  free(fd_table[fd].path);
   fd_table[fd].kind = FD_FREE;
   fd_table[fd].handle = NULL;
+  fd_table[fd].path = NULL;
   return rc;
 }
 
@@ -326,37 +554,63 @@ off_t lseek(int fd, off_t offset, int whence) {
     errno = EINVAL;
     return -1;
   }
-  /* 32-bit offsets only in Phase 1b (files >2GiB need the high word). */
-  DWORD pos = SetFilePointer(fd_table[fd].handle, (int32_t)offset, NULL,
+  int32_t high = (int32_t)(offset >> 32);
+  DWORD low = SetFilePointer(fd_table[fd].handle, (int32_t)offset, &high,
                              method);
-  if (pos == WINCE_INVALID_SET_FILE_POINTER && GetLastError() != 0)
+  if (low == WINCE_INVALID_SET_FILE_POINTER && GetLastError() != 0)
     return __wince_set_errno_from_last_error();
-  return (off_t)pos;
+  return (off_t)(((int64_t)(uint32_t)high << 32) | (uint32_t)low);
 }
 
 int unlink(const char *path) {
-  uint16_t *wide = __wince_path_to_utf16(path);
-  if (wide == NULL)
+  char *resolved = __wince_resolve_path(path);
+  if (resolved == NULL)
     return -1;
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
+  if (wide == NULL) {
+    free(resolved);
+    return -1;
+  }
+  DWORD attrs = GetFileAttributesW(wide);
+  if (attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
+      (attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
+    free(wide);
+    free(resolved);
+    errno = EISDIR;
+    return -1;
+  }
   BOOL ok = DeleteFileW(wide);
   free(wide);
+  free(resolved);
   return ok ? 0 : __wince_set_errno_from_last_error();
 }
 
 int access(const char *path, int mode) {
-  (void)mode; /* existence only; permission bits are not modelled */
-  uint16_t *wide = __wince_path_to_utf16(path);
+  char *resolved = __wince_resolve_path(path);
+  if (resolved == NULL)
+    return -1;
+  if (strcmp(resolved, "/") == 0) {
+    free(resolved);
+    return 0;
+  }
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
+  free(resolved);
   if (wide == NULL)
     return -1;
   DWORD attrs = GetFileAttributesW(wide);
   free(wide);
   if (attrs == WINCE_INVALID_FILE_ATTRIBUTES)
     return __wince_set_errno_from_last_error();
+  if ((mode & W_OK) && (attrs & WINCE_FILE_ATTRIBUTE_READONLY) &&
+      !(attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
+    errno = EACCES;
+    return -1;
+  }
   return 0;
 }
 
 char *getcwd(char *buf, size_t size) {
-  const char *cwd = cwd_utf8 != NULL ? cwd_utf8 : "\\";
+  const char *cwd = cwd_utf8 != NULL ? cwd_utf8 : "/";
   size_t len = strlen(cwd);
   if (buf == NULL) {
     buf = (char *)malloc(len + 1);
@@ -372,52 +626,131 @@ char *getcwd(char *buf, size_t size) {
   return buf;
 }
 
-int chdir(const char *path) {
-  uint16_t *wide = __wince_path_to_utf16(path);
-  if (wide == NULL)
-    return -1;
-  DWORD attrs = GetFileAttributesW(wide);
-  free(wide);
-  if (attrs == WINCE_INVALID_FILE_ATTRIBUTES)
-    return __wince_set_errno_from_last_error();
-  if ((attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) == 0) {
-    errno = ENOTDIR;
+int __wince_validate_components(const char *path_utf8) {
+  if (path_utf8 == NULL || path_utf8[0] == '\0') {
+    errno = ENOENT;
     return -1;
   }
-  /* Store the resolved absolute form (before UTF-16 conversion the
-   * join already happened; recompute it in UTF-8). */
-  char joined[MAX_PATH_UTF8];
-  if (path[0] == '/' || path[0] == '\\') {
-    if (strlen(path) + 1 > sizeof(joined)) {
-      errno = ENAMETOOLONG;
-      return -1;
-    }
-    strcpy(joined, path);
-  } else {
-    const char *base = cwd_utf8 != NULL ? cwd_utf8 : "\\";
-    if (strlen(base) + 1 + strlen(path) + 1 > sizeof(joined)) {
-      errno = ENAMETOOLONG;
-      return -1;
-    }
-    strcpy(joined, base);
-    size_t len = strlen(joined);
-    if (len == 0 || joined[len - 1] != '\\')
-      strcat(joined, "\\");
-    strcat(joined, path);
-  }
-  for (size_t i = 0; joined[i] != '\0'; ++i)
-    if (joined[i] == '/')
-      joined[i] = '\\';
-  size_t len = strlen(joined);
-  while (len > 1 && joined[len - 1] == '\\')
-    joined[--len] = '\0';
-  char *fresh = strdup(joined);
-  if (fresh == NULL) {
+  /* Walk components as written, maintaining the resolved prefix.
+   * "." is skipped, ".." pops (and is always valid), anything else
+   * must exist; non-final components must be directories. */
+  char *prefix = (path_utf8[0] == '/' || path_utf8[0] == '\\')
+                     ? strdup("/")
+                     : strdup(cwd_utf8 != NULL ? cwd_utf8 : "/");
+  if (prefix == NULL) {
     errno = ENOMEM;
     return -1;
   }
+  char work[MAX_PATH_UTF8];
+  if (strlen(path_utf8) + 1 > sizeof(work)) {
+    free(prefix);
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  strcpy(work, path_utf8);
+  for (size_t i = 0; work[i] != '\0'; ++i)
+    if (work[i] == '\\')
+      work[i] = '/';
+  char *save = NULL;
+  /* strtok_r is not in libc-min; split manually. */
+  char *p = work;
+  int rc = 0;
+  while (rc == 0 && *p != '\0') {
+    while (*p == '/')
+      ++p;
+    if (*p == '\0')
+      break;
+    char *comp = p;
+    while (*p != '\0' && *p != '/')
+      ++p;
+    int last = 1;
+    if (*p == '/') {
+      *p++ = '\0';
+      const char *rest = p;
+      while (*rest == '/')
+        ++rest;
+      last = *rest == '\0';
+    }
+    (void)save;
+    if (strcmp(comp, ".") == 0)
+      continue;
+    if (strcmp(comp, "..") == 0) {
+      char *slash = strrchr(prefix, '/');
+      if (slash != NULL && slash != prefix)
+        *slash = '\0';
+      else
+        strcpy(prefix, "/");
+      continue;
+    }
+    char joined[MAX_PATH_UTF8];
+    size_t plen = strlen(prefix), clen = strlen(comp);
+    if (plen + 1 + clen + 1 > sizeof(joined)) {
+      errno = ENAMETOOLONG;
+      rc = -1;
+      break;
+    }
+    memcpy(joined, prefix, plen);
+    joined[plen] = '/';
+    memcpy(joined + plen + 1, comp, clen + 1);
+    char *normal = normalise_absolute(joined);
+    if (normal == NULL) {
+      rc = -1;
+      break;
+    }
+    uint16_t *wide = __wince_resolved_to_utf16(normal);
+    if (wide == NULL) {
+      free(normal);
+      rc = -1;
+      break;
+    }
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    if (attrs == WINCE_INVALID_FILE_ATTRIBUTES &&
+        strcmp(normal, "/") != 0) {
+      free(normal);
+      rc = __wince_set_errno_from_last_error();
+      break;
+    }
+    if (!last && strcmp(normal, "/") != 0 &&
+        !(attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
+      free(normal);
+      errno = ENOTDIR;
+      rc = -1;
+      break;
+    }
+    free(prefix);
+    prefix = normal;
+  }
+  free(prefix);
+  return rc;
+}
+
+int chdir(const char *path) {
+  if (__wince_validate_components(path) != 0)
+    return -1;
+  char *resolved = __wince_resolve_path(path);
+  if (resolved == NULL)
+    return -1;
+  if (strcmp(resolved, "/") != 0) {
+    uint16_t *wide = __wince_resolved_to_utf16(resolved);
+    if (wide == NULL) {
+      free(resolved);
+      return -1;
+    }
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    if (attrs == WINCE_INVALID_FILE_ATTRIBUTES) {
+      free(resolved);
+      return __wince_set_errno_from_last_error();
+    }
+    if ((attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      free(resolved);
+      errno = ENOTDIR;
+      return -1;
+    }
+  }
   free(cwd_utf8);
-  cwd_utf8 = fresh;
+  cwd_utf8 = resolved;
   return 0;
 }
 

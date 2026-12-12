@@ -15,8 +15,7 @@
 extern "C" {
 #endif
 
-typedef intptr_t ssize_t;
-typedef intptr_t off_t;
+#include <sys/types.h> /* ssize_t, off_t (64-bit), mode_t, pid_t */
 
 /* POSIX feature macros for what libc-min actually implements
  * (clock_gettime/timespec_get in src/time.c).  libc++'s chrono
@@ -45,6 +44,33 @@ int access(const char *path, int mode);
 char *getcwd(char *buf, size_t size);
 int chdir(const char *path);
 int isatty(int fd);
+
+/* Phase 2c POSIX layer (src/posix.c, src/file.c).  Paths are UTF-8
+ * with '/' separators; getcwd returns the '/'-separated form. */
+#define PATH_MAX 1024
+#define _PC_PATH_MAX 0
+#define _PC_NAME_MAX 1
+#define _SC_PAGESIZE 0
+#define _SC_OPEN_MAX 1
+#define _SC_CLK_TCK 2
+int rmdir(const char *path);
+int truncate(const char *path, off_t length);
+int ftruncate(int fd, off_t length);
+int fsync(int fd);
+int fdatasync(int fd);
+int link(const char *oldpath, const char *newpath);
+int symlink(const char *target, const char *linkpath);
+ssize_t readlink(const char *path, char *buf, size_t bufsiz);
+char *realpath(const char *path, char *resolved_path);
+long pathconf(const char *path, int name);
+long fpathconf(int fd, int name);
+long sysconf(int name);
+int getpagesize(void);
+pid_t getpid(void);
+int faccessat(int dirfd, const char *path, int mode, int flags);
+int unlinkat(int dirfd, const char *path, int flags);
+int renameat(int olddirfd, const char *oldpath, int newdirfd,
+             const char *newpath);
 
 #ifdef __cplusplus
 }

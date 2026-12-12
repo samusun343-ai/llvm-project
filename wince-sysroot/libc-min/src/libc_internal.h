@@ -41,6 +41,35 @@ int __wince_stdio_set_file(int fd, const char *path_utf8, int mode);
  * relative paths join the emulated cwd, '/' becomes '\'. NULL on OOM
  * or overlong path (errno set). Caller frees. */
 uint16_t *__wince_path_to_utf16(const char *path_utf8);
+/* Phase 2c (src/posix.c): resolve a UTF-8 path against the emulated
+ * cwd into a malloc'd absolute, normalised, '/'-separated path
+ * ("." and ".." folded lexically, duplicate separators collapsed,
+ * no trailing separator except the root "/").  NULL on error. */
+char *__wince_resolve_path(const char *path_utf8);
+/* Same, relative to a directory fd (AT_FDCWD means the cwd). */
+char *__wince_resolve_at(int dirfd, const char *path_utf8);
+/* Convert an already-resolved absolute '/'-path to malloc'd UTF-16
+ * with '\' separators for the OS boundary. */
+uint16_t *__wince_resolved_to_utf16(const char *resolved_utf8);
+/* fd introspection for the POSIX layer.  Kind values: */
+#define WINCE_FD_FREE 0
+#define WINCE_FD_FILE 1
+#define WINCE_FD_DEBUG_OUT 2
+#define WINCE_FD_NULL_IN 3
+#define WINCE_FD_DIR 4
+int __wince_fd_kind(int fd);
+HANDLE __wince_fd_handle(int fd);      /* NULL unless WINCE_FD_FILE */
+const char *__wince_fd_path(int fd);   /* resolved path or NULL */
+/* Allocate a directory fd owning a copy of a resolved path. */
+int __wince_open_dir_fd(const char *resolved_utf8);
+/* Validate + detach a directory fd (fdopendir): frees the slot and
+ * hands the stored resolved path to the caller.  0 on success. */
+int __wince_fd_detach_dir(int fd, char **path_out);
+/* Verify every component of a path (as written, before lexical
+ * folding) exists and that non-final components are directories.
+ * Resolution itself is lexical, so without this chdir("nope/..")
+ * would wrongly succeed; chdir and realpath call it.  0 on success. */
+int __wince_validate_components(const char *path_utf8);
 
 /* stdio.c */
 void __wince_stdio_fini(void);

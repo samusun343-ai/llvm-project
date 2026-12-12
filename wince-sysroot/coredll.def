@@ -96,3 +96,23 @@ EXPORTS
   WaitForSingleObject @497 NONAME
   VirtualQuery @527 NONAME
   TryEnterCriticalSection @1233 NONAME
+; Phase 2c: POSIX layer (libc-min/src/posix.c: stat/dir/mmap/dlopen).
+; Ordinals confirmed against the generated def (read-only reference).
+  CreateDirectoryW @160 NONAME
+  RemoveDirectoryW @161 NONAME
+  FindFirstFileW @167 NONAME
+  SetFileAttributesW @169 NONAME
+  GetFileSize @172 NONAME
+  GetFileInformationByHandle @174 NONAME
+  FlushFileBuffers @175 NONAME
+  GetFileTime @176 NONAME
+  SetFileTime @177 NONAME
+  SetEndOfFile @178 NONAME
+  FindClose @180 NONAME
+  FindNextFileW @181 NONAME
+  GetDiskFreeSpaceExW @184 NONAME
+  VirtualProtect @526 NONAME
+  LoadLibraryW @528 NONAME
+  FreeLibrary @529 NONAME
+  GetProcAddressA @1230 NONAME
+  GetProcAddressW @530 NONAME
