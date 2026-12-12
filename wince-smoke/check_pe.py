@@ -72,6 +72,31 @@ def main(path):
         desc += 20
     assert iat_slots, "no imports found"
 
+    # Delay-load IAT slots (data directory index 13): delay thunks
+    # have the same double-dereference shape, with the literal
+    # pointing at a delay IAT slot instead of a regular one.
+    delay_iat_slots = set()
+    if ndirs > 13:
+        delay_rva, _ = struct.unpack_from("<II", data, opt + 96 + 13 * 8)
+        if delay_rva:
+            desc = rva_to_off(delay_rva)
+            while True:
+                attrs, _name, _handle, delay_iat, delay_int = \
+                    struct.unpack_from("<IIIII", data, desc)
+                if delay_iat == 0 and delay_int == 0:
+                    break
+                if not attrs & 1:  # VA form, not RVA form
+                    delay_iat -= image_base
+                    delay_int -= image_base
+                lookup = delay_int or delay_iat
+                i = 0
+                while struct.unpack_from(
+                        "<I", data, rva_to_off(lookup + 4 * i))[0]:
+                    delay_iat_slots.add(image_base + delay_iat + 4 * i)
+                    i += 1
+                desc += 32
+    iat_slots |= delay_iat_slots
+
     text = next(s for s in sections if s[0] == ".text")
     _name, vaddr, size, raw_ptr = text
     blob = data[raw_ptr:raw_ptr + size]
