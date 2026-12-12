@@ -106,6 +106,8 @@ check_odd() {
 check_odd "$CRT_LIB" mainCRTStartup
 check_odd "$CRT_LIB" __delayLoadHelper2
 check_odd "$BUILTINS_THUMB" __aeabi_idiv
+check_odd "$BUILTINS_THUMB" __aeabi_idivmod
+check_odd "$BUILTINS_THUMB" __aeabi_memcpy
 check_odd "$BUILTINS_THUMB" __emutls_get_address
 check_odd "$LIBUNWIND_THUMB" _Unwind_RaiseException
 check_odd "$LIBCXXABI_THUMB" __gxx_personality_v0
