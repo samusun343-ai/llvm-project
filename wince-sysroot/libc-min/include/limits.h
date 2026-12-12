@@ -12,7 +12,35 @@
 #ifndef _WINCE_LIBCMIN_LIMITS_H
 #define _WINCE_LIBCMIN_LIMITS_H
 
-#include_next <limits.h>
+#if defined(__has_include_next)
+# if __has_include_next(<limits.h>)
+#  include_next <limits.h>
+# endif
+#endif
+/* In the packaged sysroot this header sits after the compiler
+ * resource directory, so include_next finds nothing; provide the
+ * core C limits from the compiler's builtin macros then. */
+#ifndef CHAR_BIT
+#define CHAR_BIT __CHAR_BIT__
+#define SCHAR_MIN (-__SCHAR_MAX__ - 1)
+#define SCHAR_MAX __SCHAR_MAX__
+#define UCHAR_MAX (__SCHAR_MAX__ * 2 + 1)
+#define CHAR_MIN SCHAR_MIN
+#define CHAR_MAX SCHAR_MAX
+#define SHRT_MIN (-__SHRT_MAX__ - 1)
+#define SHRT_MAX __SHRT_MAX__
+#define USHRT_MAX (__SHRT_MAX__ * 2 + 1)
+#define INT_MIN (-__INT_MAX__ - 1)
+#define INT_MAX __INT_MAX__
+#define UINT_MAX (__INT_MAX__ * 2U + 1U)
+#define LONG_MIN (-__LONG_MAX__ - 1L)
+#define LONG_MAX __LONG_MAX__
+#define ULONG_MAX (__LONG_MAX__ * 2UL + 1UL)
+#define LLONG_MIN (-__LONG_LONG_MAX__ - 1LL)
+#define LLONG_MAX __LONG_LONG_MAX__
+#define ULLONG_MAX (__LONG_LONG_MAX__ * 2ULL + 1ULL)
+#define MB_LEN_MAX 4
+#endif
 
 /* ssize_t is intptr_t (sys/types.h), 32-bit on this target. */
 #ifndef SSIZE_MAX
