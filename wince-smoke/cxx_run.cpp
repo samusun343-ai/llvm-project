@@ -119,8 +119,13 @@ static bool check_map() {
   int sum = 0;
   for (const auto &kv : m)
     sum += kv.second;
-  if (sum != 6)
-    return false;
+  return sum == 6;
+}
+
+// Split from check_map so a hang report distinguishes the RB tree
+// from the hash table: unordered_map rehash is also the first
+// ceilf/FPCRT-adjacent path in the program (see libc-min math.c).
+static bool check_unordered_map() {
   std::unordered_map<int, std::string> um;
   for (int i = 0; i < 100; i++)
     um[i] = std::to_string(i * i);
@@ -278,6 +283,7 @@ int main() {
       {CHK_STRING, "string", check_string},
       {CHK_VECTOR, "vector", check_vector},
       {CHK_MAP, "map", check_map},
+      {CHK_MAP, "unordered_map", check_unordered_map},
       {CHK_SMART_PTR, "smart_ptr", check_smart_ptr},
       {CHK_OPTIONAL_VARIANT, "optional_variant", check_optional_variant},
       {CHK_EXCEPTION, "exception", check_exception},

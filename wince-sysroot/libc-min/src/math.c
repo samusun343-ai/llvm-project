@@ -5,8 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
  * coredll forwards the classic double functions to FPCRT (acos, sin,
- * exp, log, pow, sqrt, floor, ceil, fmod, frexp, ldexp, modf, fabs,
- * ...; see coredll.def).  This file implements the rest of the C99
+ * exp, log, pow, sqrt, fmod, frexp, ldexp, modf, ...; see
+ * coredll.def).  ceil/floor/fabs are implemented locally below by
+ * exact IEEE-754 bit operations instead of using the coredll
+ * forwarders: they need no library help, and this keeps
+ * std::unordered_map rehash (which reaches ceilf through
+ * __math::ceil(float) on its first insertion, before any explicit
+ * math use) off the not-yet-verified FPCRT calling convention.
+ * This file implements the rest of the C99
  * surface generally on top of those primitives and IEEE-754 bit
  * operations: classification helpers are header macros, float
  * variants wrap the double ones (correctly rounded in most cases,
@@ -31,6 +37,39 @@ static double dfrom(uint64_t u) {
   memcpy(&x, &u, sizeof x);
   return x;
 }
+
+double fabs(double x) { return dfrom(dbits(x) & ~(1ULL << 63)); }
+
+/* ceil/floor by masking off the fractional mantissa bits.  Exact for
+ * every finite input; NaN and infinities pass through unchanged,
+ * signed zero is preserved (ceil(-0.5) is -0, floor(0.5) is +0). */
+static double ceil_floor(double x, int is_ceil) {
+  uint64_t u = dbits(x);
+  int sign = (int)(u >> 63);
+  int exp_field = (int)((u >> 52) & 0x7ff);
+  if (exp_field == 0x7ff)
+    return x; /* NaN or infinity */
+  int exp = exp_field - 1023;
+  if (exp >= 52)
+    return x; /* already integral */
+  if (exp < 0) {
+    if (x == 0)
+      return x;
+    /* |x| < 1: result is 0 (with x's sign) or +-1. */
+    if (is_ceil != sign)
+      return sign ? -1.0 : 1.0;
+    return dfrom((uint64_t)sign << 63);
+  }
+  uint64_t frac_mask = (1ULL << (52 - exp)) - 1;
+  if ((u & frac_mask) == 0)
+    return x; /* already integral */
+  uint64_t truncated = u & ~frac_mask;
+  if (is_ceil != sign)
+    truncated += 1ULL << (52 - exp); /* round magnitude up */
+  return dfrom(truncated);
+}
+double ceil(double x) { return ceil_floor(x, 1); }
+double floor(double x) { return ceil_floor(x, 0); }
 
 double copysign(double x, double y) {
   return dfrom((dbits(x) & ~(1ULL << 63)) | (dbits(y) & (1ULL << 63)));
