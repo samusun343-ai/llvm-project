@@ -7,6 +7,8 @@ on:
       - "clang/**"
       - "lld/**"
       - "compiler-rt/**"
+      - "libunwind/**"
+      - "runtimes/**"
       - "cmake/**"
       - "third-party/**"
       - "wince-smoke/**"
@@ -43,6 +45,7 @@ jobs:
             cmake
             libc
             libunwind
+            runtimes
             third-party
             wince-smoke
             wince-sysroot
@@ -337,6 +340,55 @@ jobs:
             build-sysroot/hello.exe | tee hello-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello.exe
+      # Phase 1d-4: libunwind (ARM EHABI, baremetal) standalone with
+      # the just-built clang. __exidx_start/__exidx_end table lookup,
+      # static only, no threads, assertions off (plain abort()).
+      - name: Build libunwind (armv5te-unknown-wince, EHABI baremetal)
+        run: |
+          set -x
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          LIBC_INC="$GITHUB_WORKSPACE/wince-sysroot/libc-min/include"
+          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -funwind-tables -nostdlibinc -I$LIBC_INC -I$SYSROOT_INC"
+          cmake -S libunwind -B build-libunwind -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLIBUNWIND_IS_BAREMETAL=ON \
+            -DLIBUNWIND_ENABLE_SHARED=OFF \
+            -DLIBUNWIND_ENABLE_STATIC=ON \
+            -DLIBUNWIND_ENABLE_THREADS=OFF \
+            -DLIBUNWIND_USE_COMPILER_RT=ON \
+            -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
+            -DLIBUNWIND_HIDE_SYMBOLS=ON \
+            -DLIBUNWIND_INCLUDE_TESTS=OFF \
+            -DLIBUNWIND_INCLUDE_DOCS=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-libunwind --target unwind_static -j "$(nproc)"
+          find build-libunwind -name "libunwind.a" | tee libunwind-archive.txt
+          test -s libunwind-archive.txt
+      - name: Verify libunwind archive (EHABI personalities, minimal deps)
+        run: |
+          LIBUNWIND="$(head -1 libunwind-archive.txt)"
+          build/bin/llvm-nm "$LIBUNWIND" > libunwind-nm.txt
+          for sym in __aeabi_unwind_cpp_pr0 __aeabi_unwind_cpp_pr1 \
+                     __aeabi_unwind_cpp_pr2 _Unwind_RaiseException \
+                     _Unwind_Resume _Unwind_Backtrace __unw_getcontext; do
+            grep -Eq " T ${sym}$" libunwind-nm.txt || { echo "missing $sym"; exit 1; }
+          done
+          ! grep -Eq " U (pthread_|dladdr|dl_iterate_phdr|EnumProcessModules|_malloca)" libunwind-nm.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBUNWIND" > libunwind-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libunwind-dis.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -356,3 +408,4 @@ jobs:
             builtins-nm.txt
             build-sysroot/hello.exe
             hello-readobj.txt
+            libunwind-nm.txt
