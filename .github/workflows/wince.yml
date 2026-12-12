@@ -581,6 +581,28 @@ jobs:
           python3 wince-smoke/check_pe.py build-sysroot/posix-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/posix-run.exe
       # Phase 2c: socket layer over ws2.dll (loopback self-check).
+      # Locale + time zones: built-in C/en_US/ja_JP locales, POSIX
+      # TZ strings / tzfile / device zone, std::locale on top.
+      - name: Build locale-run (locale + tz)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-locale-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/locale-run.exe | tee locale-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" locale-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" locale-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" locale-run-readobj.txt
+          grep -Eq "Symbol: +\(27\)" locale-run-readobj.txt \
+            || { echo "locale-run missing GetTimeZoneInformation ordinal 27"; exit 1; }
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/locale-run.exe > locale-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" locale-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/locale-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/locale-run.exe
       - name: Build socket-run (BSD sockets over ws2)
         run: |
           set -x
@@ -805,6 +827,146 @@ jobs:
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" python-run-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" python-run-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/python-run.exe
+      # Whole-program -mthumb (T1/T2): rebuild builtins/libunwind/
+      # libc++abi with -mthumb, then hello-thumb + ehabi-thumb.
+      # Entry mode comes from the entry symbol LSB (driver no longer
+      # forces --thumb-entry); check_pe/check_ehabi --thumb and the
+      # object-level Thumb-2 check run inside build-thumb-run.sh.
+      - name: Build compiler-rt builtins (Thumb)
+        run: |
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          TARGET_FLAGS="-march=armv5te -mthumb -mfloat-abi=soft -nostdlibinc -I$SYSROOT_INC"
+          cmake -S compiler-rt/lib/builtins -B build-builtins-thumb -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_CMAKE_DIR="$GITHUB_WORKSPACE/build/lib/cmake/llvm" \
+            -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+            -DCOMPILER_RT_BAREMETAL_BUILD=OFF \
+            -DCOMPILER_RT_EXCLUDE_ATOMIC_BUILTIN=OFF \
+            -DCOMPILER_RT_ARM_OPTIMIZED_FP=OFF \
+            -DCOMPILER_RT_BUILTINS_ENABLE_PIC=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-builtins-thumb -j "$(nproc)"
+          find build-builtins-thumb -name "*clang_rt.builtins*" \( -name "*.a" -o -name "*.lib" \) | tee builtins-thumb-archive.txt
+          test -s builtins-thumb-archive.txt
+      - name: Build libunwind (Thumb)
+        run: |
+          set -x
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          LIBC_INC="$GITHUB_WORKSPACE/wince-sysroot/libc-min/include"
+          TARGET_FLAGS="-march=armv5te -mthumb -mfloat-abi=soft -funwind-tables -nostdlibinc -I$LIBC_INC -I$SYSROOT_INC"
+          cmake -S libunwind -B build-libunwind-thumb -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLIBUNWIND_IS_BAREMETAL=ON \
+            -DLIBUNWIND_ENABLE_SHARED=OFF \
+            -DLIBUNWIND_ENABLE_STATIC=ON \
+            -DLIBUNWIND_ENABLE_THREADS=ON \
+            -DLIBUNWIND_USE_COMPILER_RT=ON \
+            -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
+            -DLIBUNWIND_HIDE_SYMBOLS=ON \
+            -DLIBUNWIND_INCLUDE_TESTS=OFF \
+            -DLIBUNWIND_INCLUDE_DOCS=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-libunwind-thumb --target unwind_static -j "$(nproc)"
+          find build-libunwind-thumb -name "libunwind.a" | tee libunwind-thumb-archive.txt
+          test -s libunwind-thumb-archive.txt
+      - name: Build libc++abi (Thumb)
+        run: |
+          set -x
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          LIBC_INC="$GITHUB_WORKSPACE/wince-sysroot/libc-min/include"
+          TARGET_FLAGS="-march=armv5te -mthumb -mfloat-abi=soft -funwind-tables -nostdlibinc -I$LIBC_INC -I$SYSROOT_INC"
+          cmake -S runtimes -B build-runtimes-thumb -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_ENABLE_RUNTIMES="libunwind;libcxxabi;libcxx" \
+            -DLIBUNWIND_IS_BAREMETAL=ON \
+            -DLIBUNWIND_ENABLE_SHARED=OFF \
+            -DLIBUNWIND_ENABLE_THREADS=ON \
+            -DLIBUNWIND_USE_COMPILER_RT=ON \
+            -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
+            -DLIBCXXABI_BAREMETAL=ON \
+            -DLIBCXXABI_ENABLE_SHARED=OFF \
+            -DLIBCXXABI_ENABLE_STATIC=ON \
+            -DLIBCXXABI_ENABLE_EXCEPTIONS=ON \
+            -DLIBCXXABI_ENABLE_THREADS=ON \
+            -DLIBCXXABI_HAS_PTHREAD_API=ON \
+            -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+            -DLIBCXXABI_ENABLE_STATIC_UNWINDER=OFF \
+            -DLIBCXXABI_USE_COMPILER_RT=ON \
+            -DLIBCXXABI_ENABLE_ASSERTIONS=OFF \
+            -DLIBCXXABI_INCLUDE_TESTS=OFF \
+            -DLIBCXX_ENABLE_SHARED=OFF \
+            -DLIBCXX_ENABLE_STATIC=ON \
+            -DLIBCXX_ENABLE_EXCEPTIONS=ON \
+            -DLIBCXX_ENABLE_RTTI=ON \
+            -DLIBCXX_ENABLE_THREADS=ON \
+            -DLIBCXX_HAS_PTHREAD_API=ON \
+            -DLIBCXX_ENABLE_MONOTONIC_CLOCK=ON \
+            -DLIBCXX_ENABLE_FILESYSTEM=ON \
+            -DLIBCXX_ENABLE_RANDOM_DEVICE=ON \
+            -DLIBCXX_ENABLE_LOCALIZATION=ON \
+            -DLIBCXX_ENABLE_UNICODE=ON \
+            -DLIBCXX_ENABLE_WIDE_CHARACTERS=ON \
+            -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+            -DLIBCXX_INCLUDE_TESTS=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-runtimes-thumb --target cxxabi_static \
+            -j "$(nproc)"
+          find build-runtimes-thumb -name "libc++abi.a" | tee libcxxabi-thumb-archive.txt
+          test -s libcxxabi-thumb-archive.txt
+      - name: Build hello-thumb + ehabi-thumb (whole-program -mthumb)
+        run: |
+          set -x
+          BUILTINS_THUMB="$(head -1 builtins-thumb-archive.txt)" \
+          LIBUNWIND_THUMB="$(head -1 libunwind-thumb-archive.txt)" \
+          LIBCXXABI_THUMB="$(head -1 libcxxabi-thumb-archive.txt)" \
+            sh wince-smoke/build-thumb-run.sh
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot-thumb/hello-thumb.exe | tee hello-thumb-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[13579BDFbdf]$" \
+            hello-thumb-readobj.txt
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot-thumb/ehabi-thumb.exe | tee ehabi-thumb-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[13579BDFbdf]$" \
+            ehabi-thumb-readobj.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -855,4 +1017,10 @@ jobs:
             msvc-run-readobj.txt
             build-sysroot/python-run.exe
             python-run-readobj.txt
+            build-sysroot/locale-run.exe
+            locale-run-readobj.txt
+            build-sysroot-thumb/hello-thumb.exe
+            build-sysroot-thumb/ehabi-thumb.exe
+            hello-thumb-readobj.txt
+            ehabi-thumb-readobj.txt
             libcxx-nm.txt
