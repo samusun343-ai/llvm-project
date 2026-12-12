@@ -4,8 +4,14 @@
 Verifies the properties that made the first CI smoke.exe unrunnable
 despite passing header/import greps:
   * AddressOfEntryPoint is even (ARM-mode entry, no Thumb LSB).
-  * Every import thunk is the ARMv5-executable `ldr pc, [pc, #-4]`
-    form and its literal word points at an IAT slot.
+  * Every import thunk is the ARMv5-executable double-dereference
+    form (`ldr ip, [pc, #0]` / `ldr pc, [ip]`) and its literal word
+    points at an IAT slot.  The single-dereference form
+    (`ldr pc, [pc, #-4]` with an IAT-slot literal) jumps to the IAT
+    slot itself and wedged the first non-dllimport coredll call
+    (emutls startup); it is rejected explicitly.  That encoding is
+    still valid for range-extension thunks, whose literal is a code
+    address, not an IAT slot.
   * (Thumb-2 absence is checked by disassembly grep in CI, not by
     byte-pattern scan here: ARM instruction words and literal pools
     contain halfwords matching the movw/movt pattern, so a raw scan
@@ -70,15 +76,22 @@ def main(path):
     _name, vaddr, size, raw_ptr = text
     blob = data[raw_ptr:raw_ptr + size]
 
-    # Import thunks: ldr pc, [pc, #-4] ; .word <IAT slot VA>
-    thunk = struct.pack("<I", 0xE51FF004)
+    # Import thunks: ldr ip, [pc, #0] ; ldr pc, [ip] ; .word <IAT slot VA>
+    thunk = struct.pack("<II", 0xE59FC000, 0xE59CF000)
+    # Broken single-dereference form: ldr pc, [pc, #-4] ; .word <IAT slot VA>
+    broken = struct.pack("<I", 0xE51FF004)
     found = 0
     for i in range(0, len(blob) - 8, 4):
-        if blob[i:i + 4] == thunk:
-            target = struct.unpack_from("<I", blob, i + 4)[0]
+        if blob[i:i + 8] == thunk:
+            target = struct.unpack_from("<I", blob, i + 8)[0]
             assert target in iat_slots, \
                 f"thunk at {vaddr + i:#x} literal {target:#x} not an IAT slot"
             found += 1
+        elif blob[i:i + 4] == broken:
+            target = struct.unpack_from("<I", blob, i + 4)[0]
+            assert target not in iat_slots, \
+                f"single-dereference import thunk at {vaddr + i:#x} " \
+                f"jumps to IAT slot {target:#x} itself"
     assert found >= 1, "no ARM import thunk found in .text"
 
     print(f"{path}: OK entry={entry_rva:#x} thunks={found} "

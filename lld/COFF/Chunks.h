@@ -550,11 +550,16 @@ static const uint8_t importThunkARM[] = {
     0xdc, 0xf8, 0x00, 0xf0, // ldr.w pc, [ip]
 };
 
-// WinCE on ARMv5 has no Thumb-2, so the import thunk is ARM code:
-// load PC from the IAT slot address stored in the following word.
-// Loading PC interworks, so a Thumb target in the IAT still works.
+// WinCE on ARMv5 has no Thumb-2, so the import thunk is ARM code.
+// It must dereference twice: the stored word is the address of the
+// IAT slot (__imp_<name>), and the slot holds the function address.
+// A single `ldr pc, [pc, #-4]` would jump to the IAT slot itself
+// (non-executable .idata) -- that was the startup wedge on the first
+// non-dllimport coredll call (compiler-rt emutls).  Loading PC
+// interworks, so a Thumb target in the IAT still works.
 static const uint8_t importThunkWinCE[] = {
-    0x04, 0xf0, 0x1f, 0xe5, // ldr pc, [pc, #-4]
+    0x00, 0xc0, 0x9f, 0xe5, // ldr ip, [pc, #0]  ; ip = &__imp_<name>
+    0x00, 0xf0, 0x9c, 0xe5, // ldr pc, [ip]      ; pc = *__imp_<name>
     0x00, 0x00, 0x00, 0x00, // .word __imp_<name>
 };
 

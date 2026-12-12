@@ -874,7 +874,7 @@ bool ImportThunkChunkARM::isWinCE() const {
 
 void ImportThunkChunkARM::getBaserels(std::vector<Baserel> *res) {
   if (isWinCE())
-    res->emplace_back(getRVA() + 4, IMAGE_REL_BASED_HIGHLOW);
+    res->emplace_back(getRVA() + 8, IMAGE_REL_BASED_HIGHLOW);
   else
     res->emplace_back(getRVA(), IMAGE_REL_BASED_ARM_MOV32T);
 }
@@ -882,7 +882,7 @@ void ImportThunkChunkARM::getBaserels(std::vector<Baserel> *res) {
 void ImportThunkChunkARM::writeTo(uint8_t *buf) const {
   if (isWinCE()) {
     memcpy(buf, importThunkWinCE, sizeof(importThunkWinCE));
-    write32le(buf + 4, impSymbol->getRVA() + ctx.config.imageBase);
+    write32le(buf + 8, impSymbol->getRVA() + ctx.config.imageBase);
     return;
   }
   memcpy(buf, importThunkARM, sizeof(importThunkARM));

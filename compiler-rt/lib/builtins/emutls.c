@@ -87,14 +87,20 @@ typedef struct {
   _Alignas(8) unsigned char opaque[64];
 } wince_critical_section;
 
-void InitializeCriticalSection(void *section);
-void EnterCriticalSection(void *section);
-void LeaveCriticalSection(void *section);
-void DeleteCriticalSection(void *section);
-long InterlockedCompareExchange(volatile long *dest, long exchange,
-                                long comparand);
-long InterlockedExchange(volatile long *dest, long value);
-void Sleep(unsigned long milliseconds);
+// dllimport, like the sysroot's wince_api.h declarations: a plain
+// declaration would route these calls through the linker's import
+// thunk, and the WinCE ARM thunk once jumped to the IAT slot itself
+// instead of through it, wedging the first thread_local access.
+__declspec(dllimport) void InitializeCriticalSection(void *section);
+__declspec(dllimport) void EnterCriticalSection(void *section);
+__declspec(dllimport) void LeaveCriticalSection(void *section);
+__declspec(dllimport) void DeleteCriticalSection(void *section);
+__declspec(dllimport) long InterlockedCompareExchange(volatile long *dest,
+                                                       long exchange,
+                                                       long comparand);
+__declspec(dllimport) long InterlockedExchange(volatile long *dest,
+                                                long value);
+__declspec(dllimport) void Sleep(unsigned long milliseconds);
 
 typedef uintptr_t gcc_word;
 typedef void *gcc_pointer;

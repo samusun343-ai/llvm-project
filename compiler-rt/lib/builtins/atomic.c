@@ -121,13 +121,19 @@ static Lock locks[SPINLOCK_COUNT]; // initialized to OS_SPINLOCK_INIT which is 0
 // exact layout is the OS's business. 64 bytes is comfortably larger
 // than any known CRITICAL_SECTION; verify against the generated SDK
 // headers once the sysroot exists.
-void InitializeCriticalSection(void *section);
-void EnterCriticalSection(void *section);
-void LeaveCriticalSection(void *section);
-long InterlockedCompareExchange(volatile long *dest, long exchange,
-                                long comparand);
-long InterlockedExchange(volatile long *dest, long value);
-void Sleep(unsigned long milliseconds);
+// dllimport, like the sysroot's wince_api.h declarations: a plain
+// declaration would route these calls through the linker's import
+// thunk, and the WinCE ARM thunk once jumped to the IAT slot itself
+// instead of through it, wedging the first __atomic libcall.
+__declspec(dllimport) void InitializeCriticalSection(void *section);
+__declspec(dllimport) void EnterCriticalSection(void *section);
+__declspec(dllimport) void LeaveCriticalSection(void *section);
+__declspec(dllimport) long InterlockedCompareExchange(volatile long *dest,
+                                                       long exchange,
+                                                       long comparand);
+__declspec(dllimport) long InterlockedExchange(volatile long *dest,
+                                                long value);
+__declspec(dllimport) void Sleep(unsigned long milliseconds);
 
 typedef struct {
   volatile long state; // 0 = uninit, 1 = initializing, 2 = ready
