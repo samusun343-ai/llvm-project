@@ -147,6 +147,25 @@ WINCE_API void *VirtualAlloc(void *addr, size_t size, DWORD alloc_type,
 WINCE_API BOOL VirtualFree(void *addr, size_t size, DWORD free_type); /* @525 */
 WINCE_API BOOL VirtualProtect(void *addr, size_t size, DWORD new_protect,
                               DWORD *old_protect);         /* @526 */
+/* MEMORY_BASIC_INFORMATION (Win32 contract layout).  The pthread
+ * layer walks the allocation containing the current stack pointer
+ * to learn the thread's stack extent for emutls registration
+ * (design/pthread.md).  The layout is the long-standing Win32 one;
+ * whether WinCE fills every field identically is unmeasured, so the
+ * caller validates the result and falls back to a stack-size
+ * estimate when it looks implausible. */
+typedef struct _WINCE_MEMORY_BASIC_INFORMATION {
+  void *base_address;
+  void *allocation_base;
+  DWORD allocation_protect;
+  size_t region_size;
+  DWORD state;
+  DWORD protect;
+  DWORD type;
+} WINCE_MEMORY_BASIC_INFORMATION;
+WINCE_API size_t VirtualQuery(const void *addr,
+                              WINCE_MEMORY_BASIC_INFORMATION *info,
+                              size_t info_size);           /* @527 */
 WINCE_API HANDLE GetProcessHeap(void);                     /* @50  */
 WINCE_API void *HeapAlloc(HANDLE heap, DWORD flags, size_t size);   /* @46 */
 WINCE_API void *HeapReAlloc(HANDLE heap, DWORD flags, void *ptr,
@@ -182,6 +201,9 @@ WINCE_API void InitializeCriticalSection(WINCE_CRITICAL_SECTION *cs); /* @2 */
 WINCE_API void DeleteCriticalSection(WINCE_CRITICAL_SECTION *cs);     /* @3 */
 WINCE_API void EnterCriticalSection(WINCE_CRITICAL_SECTION *cs);      /* @4 */
 WINCE_API void LeaveCriticalSection(WINCE_CRITICAL_SECTION *cs);      /* @5 */
+WINCE_API BOOL TryEnterCriticalSection(WINCE_CRITICAL_SECTION *cs);   /* @1233 */
+WINCE_API int32_t InterlockedIncrement(volatile int32_t *target);     /* @10 */
+WINCE_API int32_t InterlockedDecrement(volatile int32_t *target);     /* @11 */
 WINCE_API int32_t InterlockedExchange(volatile int32_t *target,
                                       int32_t value);      /* @12  */
 WINCE_API int32_t InterlockedCompareExchange(volatile int32_t *target,

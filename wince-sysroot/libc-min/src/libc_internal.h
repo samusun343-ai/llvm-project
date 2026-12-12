@@ -45,4 +45,11 @@ uint16_t *__wince_path_to_utf16(const char *path_utf8);
 /* stdio.c */
 void __wince_stdio_fini(void);
 
+/* pthread.c: register the main thread's stack range with emutls so
+ * thread_local/errno are separate from unregistered threads, and
+ * pre-allocate the main thread's errno slot.  Called from
+ * __wince_libc_init through a weak reference, so programs that never
+ * use pthread do not pull pthread.o (and its coredll imports) in. */
+void __wince_pthread_init_main(void);
+
 #endif

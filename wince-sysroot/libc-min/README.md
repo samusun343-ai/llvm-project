@@ -32,14 +32,16 @@ LLVM libc fullbuild（`libc/config/wince`）へ置換する。
 | `src/stdio.c` | fopen/fread/fwrite/fseek、fputc/fputs/puts、printf系（%d%u%x%o%c%s%p、l/ll/z、幅・精度。%fは未対応を明示出力、scanf無し）。512B書込みバッファ |
 | `src/atexit.c` | atexit/__cxa_atexit同一リスト逆順実行（256件）、__dso_handle |
 | `src/exit.c` | exit/_Exit/abort。終了経路はcrt/README参照 |
-| `src/errno.c` | errno 1セル（TlsAlloc不在のため当面スレッド非安全）＋変換表 |
+| `src/errno.c` | errno thread_localセル（emutls経由、Phase 2bでスレッド毎化）＋変換表 |
+| `src/pthread.c` | pthread層（Phase 2b、design/pthread.md）。mutex/cond/rwlock/once/key/create/join、emutlsスタック範囲登録 |
 | `src/stdlib.c` | 環境変数表（初期空）、strtol系、atoi/abs系 |
 | `src/ctype.c` | Cロケール分類 |
 | `tests/host_test.c` | ホスト実行ロジックテスト（WinCE用ではない） |
+| `tests/host_pthread_test.c` | pthread層ホスト機能テスト（WinCEシム上、WinCE用ではない） |
 
 ## 既知の制限（意図的）
 
-- errnoスレッド非安全、atexit登録はロックなし（Phase 2b）。
+- atexit登録はロックなし。stdio/file層は無ロック（単一スレッド前提、Phase 2b後段）。
 - lseekは32bitオフセットのみ。`..`正規化なし（OSが解決するか未実測）。
 - printf %f未対応、scanf無し、ロケールはCのみ、時刻・数学関数無し。
 - fd表は固定64、atexit 256件上限（超過は失敗を返す）。

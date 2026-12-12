@@ -12,10 +12,12 @@
 extern "C" {
 #endif
 
-/* Phase 1b: errno is a single process-global cell (see src/errno.c for
- * why: no TlsAlloc on this device). The __errno_location() shape is
- * kept so per-thread storage can replace the cell in Phase 2b without
- * changing callers. */
+/* Phase 2b: errno is a thread_local cell (src/errno.c), which the
+ * WinCE target lowers to emutls.  Threads created with
+ * pthread_create register their stack range with emutls, so each
+ * gets its own errno; the main thread uses its registered range (or
+ * the default context) and unregistered CreateThread threads share
+ * the default context.  See design/pthread.md. */
 int *__errno_location(void);
 #define errno (*__errno_location())
 
@@ -55,10 +57,13 @@ int *__errno_location(void);
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define ELOOP 40
+#define EDEADLK 35
 #define EOVERFLOW 75
 #define EILSEQ 84
 #define ENOTSUP 95
 #define EOPNOTSUPP 95
+#define ETIMEDOUT 110
+#define ECANCELED 125
 
 #ifdef __cplusplus
 }

@@ -118,10 +118,13 @@ endif()
 # __exidx_start/__exidx_end table lookup, statically linked into the
 # executable.  It defines _WIN32, so without LIBUNWIND_IS_BAREMETAL it
 # would silently take the desktop-Windows DWARF/SEH paths in
-# src/config.h; a shared library and pthread/SRWLOCK threading are
-# likewise unsupported there.  Fail at configure time instead.
+# src/config.h; a shared library is likewise unsupported there.
+# Threading (Phase 2b) goes through the sysroot pthread layer:
+# RWMutex is a pthread_rwlock_t, not an SRWLOCK and not a no-op.
+# Fail at configure time instead of misbuilding.
 if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
-    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince")
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
   if (NOT LIBUNWIND_IS_BAREMETAL)
     message(FATAL_ERROR
       "libunwind for WinCE requires LIBUNWIND_IS_BAREMETAL=ON "
@@ -130,11 +133,6 @@ if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
   if (LIBUNWIND_ENABLE_SHARED)
     message(FATAL_ERROR
       "libunwind for WinCE is static-only; set LIBUNWIND_ENABLE_SHARED=OFF.")
-  endif()
-  if (LIBUNWIND_ENABLE_THREADS)
-    message(WARNING
-      "libunwind for WinCE has no threading support; RWMutex is a "
-      "no-op.  Set LIBUNWIND_ENABLE_THREADS=OFF to silence this.")
   endif()
 endif()
 

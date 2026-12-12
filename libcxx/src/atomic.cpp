@@ -58,7 +58,10 @@
 // OpenBSD has no indirect syscalls
 #  define _LIBCPP_FUTEX(...) futex(__VA_ARGS__)
 
-#elif defined(_WIN32)
+#elif defined(_WIN32) && !defined(__WINCE__)
+
+// WinCE defines _WIN32 but has no windows.h and no WaitOnAddress;
+// it falls through to the baseline timed-backoff implementation.
 
 #  include <memory>
 #  include <windows.h>
@@ -245,7 +248,7 @@ static void __platform_wake_by_address(void const* __ptr, bool __notify_one) {
   _umtx_op(const_cast<void*>(__ptr), UMTX_OP_WAKE, __notify_one ? 1 : INT_MAX, nullptr, nullptr);
 }
 
-#elif defined(_WIN32)
+#elif defined(_WIN32) && !defined(__WINCE__)
 
 static void* win32_get_synch_api_function(const char* function_name) {
   // Attempt to load the API set. Note that as per the Microsoft STL implementation, we assume this API is already

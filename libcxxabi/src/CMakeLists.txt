@@ -36,8 +36,21 @@ else()
   )
 endif()
 
-if (LIBCXXABI_ENABLE_THREADS AND (UNIX OR FUCHSIA) AND NOT (APPLE OR CYGWIN)
-    AND NOT ("${CMAKE_SYSTEM_NAME}" MATCHES "AIX"))
+# WinCE configures with CMAKE_SYSTEM_NAME=Windows (COFF) but threads
+# through the sysroot pthread layer, and its libc forwards
+# __cxa_thread_atexit to __cxa_thread_atexit_impl below, so the
+# thread_local destructor registry must be built there too.
+if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
+  set(LIBCXXABI_WINCE ON)
+else()
+  set(LIBCXXABI_WINCE OFF)
+endif()
+if (LIBCXXABI_ENABLE_THREADS AND
+    (LIBCXXABI_WINCE OR
+     ((UNIX OR FUCHSIA) AND NOT (APPLE OR CYGWIN)
+      AND NOT ("${CMAKE_SYSTEM_NAME}" MATCHES "AIX"))))
   list(APPEND LIBCXXABI_SOURCES
     cxa_thread_atexit.cpp
   )

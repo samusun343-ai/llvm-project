@@ -54,7 +54,9 @@ for sym in _ZNSt3__16localeC1EPKc _ZNSt3__113basic_ostreamIcNS_11char_traitsIcEE
   }
 done
 # No desktop-Windows dependencies may leak into libc++ either.
-if grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_|SRWLOCK|InitOnce)" \
+# pthread_* references are expected since Phase 2b (threads ON via
+# the sysroot pthread layer) and resolve against libc-min.
+if grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_|SRWLOCK|InitOnce)" \
      "$OUT_DIR/libcxx-nm.txt"; then
   echo "libc++ archive references desktop-only symbols" >&2
   exit 1

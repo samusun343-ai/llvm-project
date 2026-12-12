@@ -140,6 +140,21 @@ __inline static void unlock(Lock *l) { LeaveCriticalSection(l->section); }
 /// locks for atomic operations
 static Lock locks[SPINLOCK_COUNT];
 
+// ARMv5TE has no DMB, so clang lowers __sync_synchronize() /
+// seq_cst fences to a libcall, and the Thumb1 sync_synchronize.S in
+// this directory is Darwin-only.  Provide it here: a compiler
+// barrier plus a kernel interlocked operation on a dummy word,
+// which is a full barrier on the uniprocessor ARM926EJ-S target.
+// (User-mode CP15 write-buffer drain availability on WinCE is
+// unmeasured; the interlocked route does not depend on it.)
+#pragma redefine_extname __sync_synchronize_c __sync_synchronize
+void __sync_synchronize_c(void) {
+  static volatile long barrier_word;
+  __asm__ volatile("" ::: "memory");
+  InterlockedExchange(&barrier_word, barrier_word);
+  __asm__ volatile("" ::: "memory");
+}
+
 #else
 _Static_assert(__atomic_always_lock_free(sizeof(uintptr_t), 0),
                "Implementation assumes lock-free pointer-size cmpxchg");

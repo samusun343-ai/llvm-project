@@ -165,13 +165,16 @@ endif()
 # the linker's private TARGET2 relocation) and is static-only.  It
 # defines _WIN32, so without LIBCXXABI_BAREMETAL the personality would
 # silently take the GOT-relative TARGET2 path and misread every
-# typeinfo pointer.  Threading is not supported yet: there is no
-# Win32 thread API surface to select (see libcxx/include/__config)
-# and __cxa_eh_globals relies on the single-thread emutls premise
-# (compiler-rt emutls.c).  Fail at configure time instead.  RTTI is
-# always enabled in libc++abi; there is no option to turn it off.
+# typeinfo pointer.  Threading goes through the sysroot pthread
+# layer (Phase 2b, design/pthread.md): __cxa_eh_globals is a
+# thread_local lowered to emutls, and pthread_create registers each
+# thread's stack range with emutls, so eh_globals is per-thread.
+# The Win32 thread API does not exist here, so threads require the
+# pthread API explicitly.  RTTI is always enabled in libc++abi;
+# there is no option to turn it off.
 if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
-    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince")
+    "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
+    "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
   if (NOT LIBCXXABI_BAREMETAL)
     message(FATAL_ERROR
       "libc++abi for WinCE requires LIBCXXABI_BAREMETAL=ON "
@@ -182,10 +185,11 @@ if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
       "libc++abi for WinCE is static-only; set "
       "LIBCXXABI_ENABLE_SHARED=OFF.")
   endif()
-  if (LIBCXXABI_ENABLE_THREADS)
+  if (LIBCXXABI_ENABLE_THREADS AND NOT LIBCXXABI_HAS_PTHREAD_API)
     message(FATAL_ERROR
-      "libc++abi for WinCE has no threading support yet; set "
-      "LIBCXXABI_ENABLE_THREADS=OFF.")
+      "libc++abi for WinCE threads through the sysroot pthread "
+      "layer; set LIBCXXABI_HAS_PTHREAD_API=ON (or "
+      "LIBCXXABI_ENABLE_THREADS=OFF).")
   endif()
   if (NOT LIBCXXABI_ENABLE_EXCEPTIONS)
     message(WARNING

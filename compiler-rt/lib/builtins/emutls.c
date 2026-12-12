@@ -59,21 +59,24 @@ static void emutls_shutdown(emutls_address_array *array);
 //
 // Thread identity: there is no GetCurrentThreadId export either, so a
 // thread is identified by the stack range it registered with
-// __wince_emutls_register_thread() (the future CreateThread wrapper
-// in the crt registers [stack_low, stack_high) from its trampoline
-// and unregisters on thread exit, after thread_local destructors).
-// The current stack pointer selects the context.
+// __wince_emutls_register_thread().  Since Phase 2b the sysroot
+// pthread layer does this: pthread_create's trampoline determines
+// the stack extent (VirtualQuery allocation walk, stack-size
+// estimate as fallback), registers [stack_low, stack_high), and
+// unregisters on thread exit after key destructors (which run the
+// C++ thread_local destructors) -- see design/pthread.md.  The main
+// thread registers at libc init when its extent is trustworthy.
+// The current stack pointer selects the context, so
+// __cxa_eh_globals (a thread_local when threads are on), errno and
+// user thread_locals are per-thread for registered threads.
 //
-// Single-thread premise (current state, LIBCXXABI_ENABLE_THREADS=OFF
-// and no CreateThread wrapper yet): unregistered threads all share
-// the default context.  That is correct for a single-threaded
-// program -- including __cxa_eh_globals, which is a plain static when
-// threads are off and an emutls thread_local otherwise -- but if a
-// second unregistered thread touches a thread_local variable or
-// throws/catches concurrently, both threads share one storage array
-// (and one eh_globals), which corrupts exception state.  Registering
-// the thread's stack range is what removes that restriction; nothing
-// else in this file needs to change.
+// Remaining premise: a thread created directly with CreateThread
+// is unregistered and shares the default context with any other
+// unregistered thread.  If two such threads touch a thread_local
+// variable or throw/catch concurrently, both share one storage
+// array (and one eh_globals), which corrupts exception state.
+// Registering the thread's stack range is what removes that
+// restriction; nothing else in this file needs to change.
 //
 // Failure handling is abort only: there is no stderr to report to at
 // this layer.  The OS primitives used (critical sections, interlocked
@@ -183,8 +186,8 @@ static __inline emutls_address_array *emutls_getspecific(void) {
 // Register the calling thread's stack range so its emulated TLS
 // storage is separate from the default context.  Returns an opaque
 // handle for __wince_emutls_unregister_thread(), or NULL if the range
-// is empty or overlaps an already-registered range.  Intended for the
-// crt CreateThread wrapper; see the branch comment above.
+// is empty or overlaps an already-registered range.  Called by the
+// sysroot pthread layer; see the branch comment above.
 void *__wince_emutls_register_thread(void *stack_low, void *stack_high) {
   wince_emutls_context *ctx;
   uintptr_t low = (uintptr_t)stack_low;

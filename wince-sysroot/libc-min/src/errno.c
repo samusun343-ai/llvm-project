@@ -4,19 +4,29 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * Phase 1b limitation, stated plainly: errno is one process-global
- * cell, so it is not thread-safe. The device exports TlsGetValue /
- * TlsSetValue but no TlsAlloc/TlsFree and no GetCurrentThreadId, so
- * there is currently no verified way to obtain per-thread storage or a
- * stable thread key. Phase 2b (pthread layer) revisits this once the
- * TLS slot mechanism is measured on device; __errno_location() keeps
- * the call sites unchanged either way.
+ * Phase 2b: errno is a thread_local cell.  The WinCE target has no
+ * native TLS (no TlsAlloc on the device, no PE TLS directory support
+ * we can rely on), so clang lowers thread_local to emutls
+ * (__emutls_get_address, compiler-rt).  Per-thread separation
+ * therefore follows emutls registration: pthread_create's trampoline
+ * registers the new thread's stack range before user code runs, the
+ * main thread registers in __wince_libc_init, and a thread created
+ * directly with CreateThread shares the default emutls context (and
+ * thus one errno) with any other unregistered thread.  See
+ * design/pthread.md.
+ *
+ * The cell is touched eagerly at thread start (pthread trampoline /
+ * libc init) so its emutls slot is allocated while malloc still
+ * works: malloc sets errno on failure, and if that first errno
+ * access had to allocate the emutls slot through the failing malloc,
+ * __errno_location would recurse.  With the slot pre-allocated, the
+ * failure path is a plain array lookup.
  *
  *===----------------------------------------------------------------------===*/
 
 #include "libc_internal.h"
 
-static int errno_cell;
+static _Thread_local int errno_cell;
 
 int *__errno_location(void) { return &errno_cell; }
 

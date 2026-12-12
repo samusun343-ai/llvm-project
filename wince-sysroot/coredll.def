@@ -85,3 +85,14 @@ EXPORTS
   rand @1053 NONAME
   srand @1061 NONAME
   rand_s @2655 NONAME
+; Phase 2b: pthread layer (libc-min/src/pthread.c).  No SetEvent on
+; this device: EventModify with action 3 is the set operation.  No
+; TlsAlloc/TlsFree/GetCurrentThreadId either; thread identity is
+; the registered stack range (VirtualQuery extent, design/pthread.md).
+  InterlockedDecrement @11 NONAME
+  CreateThread @492 NONAME
+  EventModify @494 NONAME
+  CreateEventW @495 NONAME
+  WaitForSingleObject @497 NONAME
+  VirtualQuery @527 NONAME
+  TryEnterCriticalSection @1233 NONAME

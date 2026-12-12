@@ -15,10 +15,23 @@
 static int libc_initialised;
 static int libc_finalised;
 
+/* Weak: only present when pthread.o was pulled into the link by a
+ * real pthread reference.  A weak undefined reference does not
+ * extract an archive member, so thread-free programs stay free of
+ * the pthread layer and its coredll imports. */
+extern void __wince_pthread_init_main(void) __attribute__((weak));
+
 void __wince_libc_init(const char *module_path_utf8) {
   if (libc_initialised)
     return;
   libc_initialised = 1;
+  /* Register the main thread with emutls before any static
+   * initialiser can touch a thread_local (Phase 2b). */
+  if (__wince_pthread_init_main != NULL)
+    __wince_pthread_init_main();
+  /* Pre-allocate this thread's errno emutls slot while malloc works;
+   * see src/errno.c for the recursion this avoids. */
+  (void)*__errno_location();
   __wince_fd_init(module_path_utf8);
 }
 

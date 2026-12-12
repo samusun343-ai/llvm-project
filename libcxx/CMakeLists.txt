@@ -344,10 +344,13 @@ option(LIBCXX_HERMETIC_STATIC_LIBRARY
 #===============================================================================
 
 # WinCE (armv5te-unknown-wince) defines _WIN32 but has no desktop
-# Win32 thread API (no SRWLOCK/CONDITION_VARIABLE/INIT_ONCE/FlsAlloc)
-# and no pthread layer yet, so there is no thread API to select;
-# __config leaves _LIBCPP_WIN32API undefined for __WINCE__.  Fail at
-# configure time rather than with a header error.  Filesystem,
+# Win32 thread API (no SRWLOCK/CONDITION_VARIABLE/INIT_ONCE/FlsAlloc);
+# __config leaves _LIBCPP_WIN32API undefined for __WINCE__ and
+# selects the pthread API instead (Phase 2b: the sysroot libc
+# provides pthread.h on CreateThread/CRITICAL_SECTION/events, see
+# design/pthread.md).  Threads therefore require the pthread API to
+# be selected explicitly; anything else would fall into the Win32
+# support sources, which cannot compile here.  Filesystem,
 # localization and random_device are not forbidden here: they are
 # being brought up on the POSIX-shaped sysroot libc surface and fail
 # honestly at compile time until that surface is complete.
@@ -356,10 +359,10 @@ option(LIBCXX_HERMETIC_STATIC_LIBRARY
 if ("${CMAKE_C_COMPILER_TARGET}" MATCHES "wince" OR
     "${CMAKE_CXX_COMPILER_TARGET}" MATCHES "wince" OR
     "${CMAKE_CXX_FLAGS}" MATCHES "__WINCE__")
-  if (LIBCXX_ENABLE_THREADS)
+  if (LIBCXX_ENABLE_THREADS AND NOT LIBCXX_HAS_PTHREAD_API)
     message(FATAL_ERROR
-      "libc++ for WinCE has no threading support yet; set "
-      "LIBCXX_ENABLE_THREADS=OFF.")
+      "libc++ for WinCE threads through the sysroot pthread layer; "
+      "set LIBCXX_HAS_PTHREAD_API=ON (or LIBCXX_ENABLE_THREADS=OFF).")
   endif()
   if (LIBCXX_ENABLE_SHARED)
     message(FATAL_ERROR

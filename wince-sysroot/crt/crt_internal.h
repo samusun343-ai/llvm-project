@@ -68,11 +68,12 @@ extern char **environ;
 /* Emulated TLS thread registration, provided by compiler-rt builtins
  * (emutls.c, WinCE branch).  WinCE has no TlsAlloc/TlsFree and no
  * GetCurrentThreadId, so a thread is identified by its stack range:
- * the future CreateThread wrapper registers [stack_low, stack_high)
- * from its trampoline and unregisters on thread exit, after
- * thread_local destructors have run.  Until then, unregistered
- * threads share the default context (single-thread premise; see
- * emutls.c).  Referencing these pulls emutls.o from builtins. */
+ * the pthread layer (libc-min/src/pthread.c, Phase 2b) registers
+ * [stack_low, stack_high) from its CreateThread trampoline and
+ * unregisters on thread exit, after thread_local destructors have
+ * run.  Threads created directly with CreateThread stay
+ * unregistered and share the default context (see emutls.c).
+ * Referencing these pulls emutls.o from builtins. */
 void *__wince_emutls_register_thread(void *stack_low, void *stack_high);
 void __wince_emutls_unregister_thread(void *handle);
 
