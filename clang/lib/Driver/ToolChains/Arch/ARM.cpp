@@ -292,7 +292,9 @@ void arm::setArchNameInTriple(const Driver &D, const ArgList &Args,
                        Triple.isOSBinFormatMachO()) ||
                       // Thumb2 is the default for Fuchsia.
                       Triple.isOSFuchsia() ||
-                      // FIXME: this is invalid for WindowsCE
+                      // Desktop Windows on ARM is Thumb-only. WinCE is
+                      // not: ARM mode is the default there, Thumb is
+                      // opt-in via -mthumb.
                       Triple.isOSWindows();
 
   // Check if ARM ISA was explicitly selected (using -mno-thumb or -marm) for
@@ -340,8 +342,8 @@ void arm::setArchNameInTriple(const Driver &D, const ArgList &Args,
   }
 
   // Assembly files should start in ARM mode, unless arch is M-profile, or
-  // -mthumb has been passed explicitly to the assembler. Windows is always
-  // thumb.
+  // -mthumb has been passed explicitly to the assembler. Desktop Windows
+  // is always thumb; WinCE defaults to ARM mode.
   if (IsThumb || IsMProfile || Triple.isOSWindows()) {
     if (IsBigEndian)
       ArchName = "thumbeb";

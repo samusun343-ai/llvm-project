@@ -98,7 +98,9 @@ void tools::CrossWindows::Linker::ConstructJob(
     break;
   case llvm::Triple::arm:
   case llvm::Triple::thumb:
-    // FIXME: this is incorrect for WinCE
+    // The emulation name only selects the ARMNT machine type in LLD.
+    // WinCE semantics (ARM-mode entry/thunks) are keyed off the
+    // windowsce subsystem, passed below.
     CmdArgs.push_back("thumb2pe");
     break;
   case llvm::Triple::aarch64:
@@ -150,6 +152,20 @@ void tools::CrossWindows::Linker::ConstructJob(
     // FIXME: handle subsystem
   }
 
+  if (T.isOSWinCE()) {
+    // Default to the Windows CE subsystem; a user -Wl,--subsystem
+    // later on the command line overrides this (LLD takes the last).
+    CmdArgs.push_back("--subsystem");
+    CmdArgs.push_back("windowsce:6.0");
+    // ARM mode is the WinCE default; only a Thumb entry point needs
+    // the LSB set in AddressOfEntryPoint.
+    bool ThumbEntry = Args.hasFlag(options::OPT_mthumb,
+                                   options::OPT_mno_thumb,
+                                   TC.getArch() == llvm::Triple::thumb);
+    if (ThumbEntry)
+      CmdArgs.push_back("--thumb-entry");
+  }
+
   // NOTE: deal with multiple definitions on Windows (e.g. COMDAT)
   CmdArgs.push_back("--allow-multiple-definition");
 
@@ -181,7 +197,10 @@ void tools::CrossWindows::Linker::ConstructJob(
   if (!Args.hasArg(options::OPT_nostdlib)) {
     if (!Args.hasArg(options::OPT_nodefaultlibs)) {
       // TODO handle /MT[d] /MD[d]
-      CmdArgs.push_back("-lmsvcrt");
+      // WinCE has no msvcrt; its libc is statically linked from the
+      // sysroot and coredll is only the Win32 API layer.
+      if (!T.isOSWinCE())
+        CmdArgs.push_back("-lmsvcrt");
       AddRunTimeLibs(TC, D, CmdArgs, Args);
     }
   }
@@ -249,14 +268,20 @@ AddClangSystemIncludeArgs(const llvm::opt::ArgList &DriverArgs,
     return;
   }
 
-  addSystemInclude(DriverArgs, CC1Args, SysRoot + "/usr/local/include");
+  // Without a sysroot, SysRoot + "/usr/include" is the host's include
+  // directory. That is never right for WinCE (it would pick up glibc
+  // headers); only add sysroot paths when a sysroot was given.
+  bool HaveSysRoot = !SysRoot.empty() || !getTriple().isOSWinCE();
+  if (HaveSysRoot && !DriverArgs.hasArg(options::OPT_nostdlibinc))
+    addSystemInclude(DriverArgs, CC1Args, SysRoot + "/usr/local/include");
   if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
     SmallString<128> ResourceDir(D.ResourceDir);
     llvm::sys::path::append(ResourceDir, "include");
     addSystemInclude(DriverArgs, CC1Args, ResourceDir);
   }
   AddSystemAfterIncludes();
-  addExternCSystemInclude(DriverArgs, CC1Args, SysRoot + "/usr/include");
+  if (HaveSysRoot && !DriverArgs.hasArg(options::OPT_nostdlibinc))
+    addExternCSystemInclude(DriverArgs, CC1Args, SysRoot + "/usr/include");
 }
 
 void CrossWindowsToolChain::

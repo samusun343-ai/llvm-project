@@ -431,6 +431,9 @@ bool Writer::isInRange(uint16_t relType, uint64_t s, uint64_t p, int margin,
     case IMAGE_REL_ARM_BRANCH24T:
     case IMAGE_REL_ARM_BLX23T:
       return isInt<25>(diff);
+    case IMAGE_REL_ARM_BRANCH24:
+    case IMAGE_REL_ARM_BLX24:
+      return isInt<26>(diff);
     default:
       return true;
     }
@@ -1931,7 +1934,11 @@ template <typename PEHeaderTy> void Writer::writeHeader() {
     Defined *entry = cast<Defined>(symtab.entry);
     pe->AddressOfEntryPoint = entry->getRVA();
     // Pointer to thumb code must have the LSB set, so adjust it.
-    if (config->machine == ARMNT)
+    // Desktop Windows on ARM is Thumb-only; WinCE defaults to ARM-mode
+    // code and only sets the LSB for an explicit Thumb entry point.
+    if (config->machine == ARMNT &&
+        (config->subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI ||
+         config->thumbEntry))
       pe->AddressOfEntryPoint |= 1;
   }
   pe->SizeOfStackReserve = config->stackReserve;

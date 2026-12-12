@@ -1014,12 +1014,13 @@ void WinCOFFWriter::recordRelocation(const MCFragment &F, const MCFixup &Fixup,
     // for Windows CE).
     case COFF::IMAGE_REL_ARM_BRANCH24:
     case COFF::IMAGE_REL_ARM_BLX24:
+      // ARM-mode branches, used by Windows CE (desktop Windows on ARM is
+      // Thumb-only). The branch fixup encodes (value - 8) >> 2, so bias
+      // the fixed value by 8 to leave a zero addend in the instruction,
+      // matching the Thumb adjustment below.
+      FixedValue = FixedValue + 8;
+      break;
     case COFF::IMAGE_REL_ARM_MOV32A:
-      // IMAGE_REL_ARM_BRANCH24, IMAGE_REL_ARM_BLX24, IMAGE_REL_ARM_MOV32A are
-      // only used for ARM mode code, which is documented as being unsupported
-      // by Windows on ARM.  Empirical proof indicates that masm is able to
-      // generate the relocations however the rest of the MSVC toolchain is
-      // unable to handle it.
       llvm_unreachable("unsupported relocation");
       break;
     case COFF::IMAGE_REL_ARM_MOV32T:

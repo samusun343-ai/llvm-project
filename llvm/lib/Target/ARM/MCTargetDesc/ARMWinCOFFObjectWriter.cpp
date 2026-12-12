@@ -88,6 +88,14 @@ unsigned ARMWinCOFFObjectWriter::getRelocType(MCContext &Ctx,
   case ARM::fixup_t2_movw_lo16:
   case ARM::fixup_t2_movt_hi16:
     return COFF::IMAGE_REL_ARM_MOV32T;
+  // ARM-mode branches (WinCE; desktop Windows on ARM is Thumb-only).
+  case ARM::fixup_arm_condbranch:
+  case ARM::fixup_arm_uncondbranch:
+  case ARM::fixup_arm_uncondbl:
+  case ARM::fixup_arm_condbl:
+    return COFF::IMAGE_REL_ARM_BRANCH24;
+  case ARM::fixup_arm_blx:
+    return COFF::IMAGE_REL_ARM_BLX24;
   }
 }
 

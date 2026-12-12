@@ -216,12 +216,28 @@ void applyBranch24T(uint8_t *off, int32_t v) {
   write16le(off + 2, (read16le(off + 2) & 0xd000) | (j1 << 13) | (j2 << 11) | ((v >> 1) & 0x7ff));
 }
 
+static void applyBranch24A(uint8_t *off, int32_t v, bool blx) {
+  // v is target - (instruction + 8). ARM branches encode v >> 2 in the
+  // low 24 bits; BLX additionally encodes bit 1 of v in bit 24 (H).
+  if (!isInt<26>(v))
+    error("relocation out of range");
+  uint32_t imm = (uint32_t(v) >> 2) & 0xffffff;
+  uint32_t h = blx ? ((uint32_t(v) >> 1) & 1) << 24 : 0;
+  uint32_t mask = blx ? 0x01ffffff : 0x00ffffff;
+  write32le(off, (read32le(off) & ~mask) | h | imm);
+}
+
 void SectionChunk::applyRelARM(uint8_t *off, uint16_t type, OutputSection *os,
                                uint64_t s, uint64_t p,
                                uint64_t imageBase) const {
-  // Pointer to thumb code must have the LSB set.
+  // Pointer to thumb code must have the LSB set. Desktop Windows on ARM
+  // is Thumb-only; WinCE defaults to ARM-mode code, so do not force the
+  // LSB there (function pointers to ARM code must stay even).
   uint64_t sx = s;
-  if (os && (os->header.Characteristics & IMAGE_SCN_MEM_EXECUTE))
+  bool isWinCE = file->symtab.ctx.config.subsystem ==
+                 IMAGE_SUBSYSTEM_WINDOWS_CE_GUI;
+  if (!isWinCE && os &&
+      (os->header.Characteristics & IMAGE_SCN_MEM_EXECUTE))
     sx |= 1;
   switch (type) {
   case IMAGE_REL_ARM_ADDR32:
@@ -234,6 +250,8 @@ void SectionChunk::applyRelARM(uint8_t *off, uint16_t type, OutputSection *os,
   case IMAGE_REL_ARM_BRANCH20T: applyBranch20T(off, sx - p - 4); break;
   case IMAGE_REL_ARM_BRANCH24T: applyBranch24T(off, sx - p - 4); break;
   case IMAGE_REL_ARM_BLX23T:    applyBranch24T(off, sx - p - 4); break;
+  case IMAGE_REL_ARM_BRANCH24:  applyBranch24A(off, s - p - 8, false); break;
+  case IMAGE_REL_ARM_BLX24:     applyBranch24A(off, s - p - 8, true); break;
   case IMAGE_REL_ARM_SECTION:
     applySecIdx(off, os, file->symtab.ctx.outputSections.size());
     break;
@@ -825,11 +843,23 @@ void ImportThunkChunkX86::writeTo(uint8_t *buf) const {
   write32le(buf + 2, impSymbol->getRVA() + ctx.config.imageBase);
 }
 
+bool ImportThunkChunkARM::isWinCE() const {
+  return ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI;
+}
+
 void ImportThunkChunkARM::getBaserels(std::vector<Baserel> *res) {
-  res->emplace_back(getRVA(), IMAGE_REL_BASED_ARM_MOV32T);
+  if (isWinCE())
+    res->emplace_back(getRVA() + 4, IMAGE_REL_BASED_HIGHLOW);
+  else
+    res->emplace_back(getRVA(), IMAGE_REL_BASED_ARM_MOV32T);
 }
 
 void ImportThunkChunkARM::writeTo(uint8_t *buf) const {
+  if (isWinCE()) {
+    memcpy(buf, importThunkWinCE, sizeof(importThunkWinCE));
+    write32le(buf + 4, impSymbol->getRVA() + ctx.config.imageBase);
+    return;
+  }
   memcpy(buf, importThunkARM, sizeof(importThunkARM));
   // Fix mov.w and mov.t operands.
   applyMOV32T(buf, impSymbol->getRVA() + ctx.config.imageBase);
@@ -849,14 +879,36 @@ const uint8_t armThunk[] = {
     0xe7, 0x44,             // L1: add  pc, ip
 };
 
+// WinCE range extension thunk: ARM code, no Thumb-2. The target
+// address is stored in the following word. Note: COFF symbols do not
+// record ARM vs Thumb mode, so this assumes an ARM-mode target (the
+// WinCE default); a Thumb target reached through a range thunk would
+// need its LSB in the stored word, which we cannot know here.
+const uint8_t armThunkWinCE[] = {
+    0x04, 0xf0, 0x1f, 0xe5, // ldr pc, [pc, #-4]
+    0x00, 0x00, 0x00, 0x00, // .word target
+};
+
 size_t RangeExtensionThunkARM::getSize() const {
   assert(ctx.config.machine == ARMNT);
-  (void)&ctx;
+  if (ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI)
+    return sizeof(armThunkWinCE);
   return sizeof(armThunk);
+}
+
+void RangeExtensionThunkARM::getBaserels(std::vector<Baserel> *res) {
+  // The WinCE thunk stores an absolute target address.
+  if (ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI)
+    res->emplace_back(getRVA() + 4, IMAGE_REL_BASED_HIGHLOW);
 }
 
 void RangeExtensionThunkARM::writeTo(uint8_t *buf) const {
   assert(ctx.config.machine == ARMNT);
+  if (ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI) {
+    memcpy(buf, armThunkWinCE, sizeof(armThunkWinCE));
+    write32le(buf + 4, target->getRVA() + ctx.config.imageBase);
+    return;
+  }
   uint64_t offset = target->getRVA() - rva - 12;
   memcpy(buf, armThunk, sizeof(armThunk));
   applyMOV32T(buf, uint32_t(offset));

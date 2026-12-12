@@ -51,6 +51,8 @@ namespace ARMCP {
     TPOFF,       /// Thread Pointer Offset
     SECREL,      /// Section Relative (Windows TLS)
     SBREL,       /// Static Base Relative (RWPI)
+    DLLIMPORT,   /// COFF __imp_ symbol (dllimport)
+    COFFSTUB,    /// COFF .refptr. symbol
   };
 
 } // end namespace ARMCP

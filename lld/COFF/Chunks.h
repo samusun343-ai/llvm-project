@@ -550,6 +550,14 @@ static const uint8_t importThunkARM[] = {
     0xdc, 0xf8, 0x00, 0xf0, // ldr.w pc, [ip]
 };
 
+// WinCE on ARMv5 has no Thumb-2, so the import thunk is ARM code:
+// load PC from the IAT slot address stored in the following word.
+// Loading PC interworks, so a Thumb target in the IAT still works.
+static const uint8_t importThunkWinCE[] = {
+    0x04, 0xf0, 0x1f, 0xe5, // ldr pc, [pc, #-4]
+    0x00, 0x00, 0x00, 0x00, // .word __imp_<name>
+};
+
 static const uint8_t importThunkARM64[] = {
     0x10, 0x00, 0x00, 0x90, // adrp x16, #0
     0x10, 0x02, 0x40, 0xf9, // ldr  x16, [x16]
@@ -603,9 +611,12 @@ class ImportThunkChunkARM : public ImportThunkChunk {
 public:
   explicit ImportThunkChunkARM(COFFLinkerContext &ctx, Defined *s)
       : ImportThunkChunk(ctx, s) {
-    setAlignment(2);
+    setAlignment(isWinCE() ? 4 : 2);
   }
-  size_t getSize() const override { return sizeof(importThunkARM); }
+  bool isWinCE() const;
+  size_t getSize() const override {
+    return isWinCE() ? sizeof(importThunkWinCE) : sizeof(importThunkARM);
+  }
   void getBaserels(std::vector<Baserel> *res) override;
   void writeTo(uint8_t *buf) const override;
   MachineTypes getMachine() const override { return ARMNT; }
@@ -650,10 +661,11 @@ class RangeExtensionThunkARM : public NonSectionCodeChunk {
 public:
   explicit RangeExtensionThunkARM(COFFLinkerContext &ctx, Defined *t)
       : target(t), ctx(ctx) {
-    setAlignment(2);
+    setAlignment(4);
   }
   size_t getSize() const override;
   void writeTo(uint8_t *buf) const override;
+  void getBaserels(std::vector<Baserel> *res) override;
   MachineTypes getMachine() const override { return ARMNT; }
 
   Defined *target;

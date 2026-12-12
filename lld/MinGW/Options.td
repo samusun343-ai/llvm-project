@@ -134,6 +134,8 @@ defm reloc_section: B_enable_disable<"reloc-section",
 defm section_alignment: Eq<"section-alignment", "Set section alignment">;
 def shared: F<"shared">, HelpText<"Build a shared object">;
 defm subs: Eq<"subsystem", "Specify subsystem">;
+def thumb_entry: F<"thumb-entry">,
+    HelpText<"WinCE: entry point is Thumb code (set LSB of entry RVA)">;
 defm stack: Eq<"stack", "Set size of the initial stack">;
 def strip_all: F<"strip-all">,
     HelpText<"Omit all symbol information from the output binary">;

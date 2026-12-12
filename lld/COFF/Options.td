@@ -113,6 +113,8 @@ def sectionlayout : P<"sectionlayout", "Specifies the layout strategy for output
 def stack   : P<"stack", "Size of the stack">;
 def stub    : P<"stub", "Specify DOS stub file">;
 def subsystem : P<"subsystem", "Specify subsystem">;
+def thumb_entry : F<"thumb-entry">,
+    HelpText<"WinCE: entry point is Thumb code (set LSB of entry RVA)">;
 def timestamp : P<"timestamp", "Specify the PE header timestamp">;
 def vctoolsdir : P<"vctoolsdir", "Set the location of the VC tools">;
 def vctoolsversion : P<"vctoolsversion",

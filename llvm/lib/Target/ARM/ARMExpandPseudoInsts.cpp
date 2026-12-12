@@ -2729,17 +2729,27 @@ bool ARMExpandPseudo::ExpandMI(MachineBasicBlock &MBB,
       unsigned ARMPCLabelIndex = 0;
       MachineConstantPoolValue *CPV;
 
+      // COFF dllimport/coffstub references must materialize the address of
+      // the __imp_/.refptr. symbol, not of the function/data symbol itself;
+      // the load that follows dereferences it. Carry that through the
+      // constant pool entry (this is the only address materialization
+      // available on ARMv5, which has no movw/movt).
+      auto COFFModifier = (Flags & ARMII::MO_DLLIMPORT)
+                              ? ARMCP::DLLIMPORT
+                              : (Flags & ARMII::MO_COFFSTUB)
+                                    ? ARMCP::COFFSTUB
+                                    : ARMCP::no_modifier;
       if (IsPIC) {
         unsigned PCAdj = IsARM ? 8 : 4;
         auto Modifier = (Flags & ARMII::MO_GOT)
                             ? ARMCP::GOT_PREL
-                            : ARMCP::no_modifier;
+                            : COFFModifier;
         ARMPCLabelIndex = AFI->createPICLabelUId();
         CPV = ARMConstantPoolConstant::Create(
             GV, ARMPCLabelIndex, ARMCP::CPValue, PCAdj, Modifier,
             /*AddCurrentAddr*/ Modifier == ARMCP::GOT_PREL);
       } else
-        CPV = ARMConstantPoolConstant::Create(GV, ARMCP::no_modifier);
+        CPV = ARMConstantPoolConstant::Create(GV, COFFModifier);
 
       MachineInstrBuilder MIB =
           BuildMI(MBB, MBBI, MI.getDebugLoc(), TII->get(LDRLITOpc), DstReg)

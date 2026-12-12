@@ -1,0 +1,19 @@
+; coredll ordinal imports for smoke2.c (proposal; new file, does not
+; replace coredll.def). Ordinals confirmed against the device-derived
+; generated def (brain-sdk-generator, read-only reference; only the
+; numbers are reproduced here):
+;   remeasure/kit-run/kit/def/coredll.def
+;   remeasure/infer90/continue/kit-run32/kit/def/coredll.def
+; Both agree on every entry below.
+;
+; NOTE: GetTickCount is @535, not @1 (coredll.def/smoke.c/CI were
+; corrected to match).
+LIBRARY coredll.dll
+EXPORTS
+  CreateFileW @168 NONAME
+  WriteFile @171 NONAME
+  FlushFileBuffers @175 NONAME
+  Sleep @496 NONAME
+  GetLastError @516 NONAME
+  GetTickCount @535 NONAME
+  CloseHandle @553 NONAME

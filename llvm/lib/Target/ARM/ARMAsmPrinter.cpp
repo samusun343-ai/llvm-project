@@ -913,6 +913,10 @@ static uint8_t getModifierSpecifier(ARMCP::ARMCPModifier Modifier) {
     return ARM::S_GOT_PREL;
   case ARMCP::SECREL:
     return ARM::S_COFF_SECREL;
+  case ARMCP::DLLIMPORT:
+  case ARMCP::COFFSTUB:
+    // Encoded in the symbol name (__imp_/.refptr.), not a specifier.
+    return ARM::S_None;
   }
   llvm_unreachable("Invalid ARMCPModifier!");
 }
@@ -940,7 +944,8 @@ MCSymbol *ARMAsmPrinter::GetARMGVSymbol(const GlobalValue *GV,
                                                    !GV->hasInternalLinkage());
     return MCSym;
   } else if (TT.isOSBinFormatCOFF()) {
-    assert(TT.isOSWindows() && "Windows is the only supported COFF target");
+    assert((TT.isOSWindows() || TT.isOSWinCE()) &&
+           "Windows/WinCE are the only supported COFF targets");
 
     bool IsIndirect =
         (TargetFlags & (ARMII::MO_DLLIMPORT | ARMII::MO_COFFSTUB));
@@ -1015,6 +1020,10 @@ void ARMAsmPrinter::emitMachineConstantPoolValue(
     // flag the global as MO_NONLAZY.
     unsigned char TF =
         TM.getTargetTriple().isOSBinFormatMachO() ? ARMII::MO_NONLAZY : 0;
+    if (ACPV->getModifier() == ARMCP::DLLIMPORT)
+      TF = ARMII::MO_DLLIMPORT;
+    else if (ACPV->getModifier() == ARMCP::COFFSTUB)
+      TF = ARMII::MO_COFFSTUB;
     MCSym = GetARMGVSymbol(GV, TF);
 
     // For dso_local weak symbols in ELF PIC mode, the assembler would eagerly

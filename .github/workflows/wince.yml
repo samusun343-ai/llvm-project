@@ -124,7 +124,7 @@ jobs:
       - name: Build compiler-rt builtins (armv5te-unknown-wince)
         run: |
           SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
-          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -nostdlibinc -isystem $SYSROOT_INC"
+          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -nostdlibinc -I$SYSROOT_INC"
           cmake -S compiler-rt/lib/builtins -B build-builtins -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME=Windows \
@@ -192,12 +192,70 @@ jobs:
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
           grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" readobj.txt
           grep -Eq "Symbol: +\(496\)" readobj.txt
-          grep -Eq "Symbol: +\(1\)" readobj.txt
+          grep -Eq "Symbol: +\(535\)" readobj.txt
+          # ARM mode is the WinCE default: entry RVA must be even (no
+          # Thumb LSB), and no Thumb-2 may appear anywhere (ARMv5TEJ
+          # cannot execute it). Import thunks must be the ARM
+          # ldr pc,[pc,#-4] form.
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" readobj.txt
+          ../build/bin/llvm-objdump -d --triple=armv5te-unknown-wince smoke.exe | tee smoke-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" smoke-dis.txt
+          python3 check_pe.py smoke.exe
+          # smoke v2: writes \Storage Card\RESULT-SMOKE.TXT on device;
+          # here we only build and statically verify it. QEMU boot is
+          # done separately with the uploaded artifact.
+          ../build/bin/llvm-dlltool -m arm -d coredll2.def -l coredll2.lib
+          ../build/bin/clang -target armv5te-unknown-wince -nostdlib -nostartfiles \
+            -fuse-ld=lld -o smoke2.exe smoke2.c libcalls.o stubs.o "$BUILTINS" coredll2.lib \
+            -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
+          ../build/bin/llvm-readobj --file-headers --coff-imports smoke2.exe | tee readobj2.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj2.txt
+          for ord in 168 171 175 496 516 535 553; do
+            grep -Eq "Symbol: +\(${ord}\)" readobj2.txt || { echo "smoke2 missing ordinal $ord"; exit 1; }
+          done
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" readobj2.txt
+          ../build/bin/llvm-objdump -d --triple=armv5te-unknown-wince smoke2.exe | tee smoke2-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" smoke2-dis.txt
+          python3 check_pe.py smoke2.exe
+      # Phase 1b: crt0 + minimal libc must at least compile and archive
+      # with the real target. Linking a hello program needs a coredll
+      # import library covering every API they use; that comes with
+      # the sysroot packaging step.
+      - name: Build crt0 + minimal libc (compile check)
+        run: |
+          mkdir -p build-sysroot
+          for src in wince-sysroot/crt/*.c wince-sysroot/libc-min/src/*.c; do
+            obj="build-sysroot/$(basename "$src" .c).o"
+            build/bin/clang -target armv5te-unknown-wince -mfloat-abi=soft \
+              -nostdlibinc -fno-builtin -Wall -Wextra \
+              -I wince-sysroot/libc-min/include -I wince-sysroot/include \
+              -I wince-sysroot/crt -c "$src" -o "$obj"
+          done
+          build/bin/llvm-ar rcs build-sysroot/libwince-crt.a \
+            build-sysroot/crt0.o build-sysroot/crt0_main.o \
+            build-sysroot/crt0_winmain.o build-sysroot/argv.o \
+            build-sysroot/utfconv.o
+          build/bin/llvm-ar rcs build-sysroot/libwince-libc-min.a \
+            build-sysroot/atexit.o build-sysroot/ctype.o \
+            build-sysroot/errno.o build-sysroot/exit.o \
+            build-sysroot/file.o build-sysroot/init.o \
+            build-sysroot/malloc.o build-sysroot/stdio.o \
+            build-sysroot/stdlib.o build-sysroot/string.o
+          build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
+          grep -Eq " T mainCRTStartup$" crt-nm.txt
+          grep -Eq " T WinMainCRTStartup$" crt-nm.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/crt0.o | tee crt0-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w)\b" crt0-dis.txt
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
           path: |
             wince-smoke/smoke.exe
+            wince-smoke/smoke2.exe
             wince-smoke/readobj.txt
+            wince-smoke/readobj2.txt
+            wince-smoke/smoke-dis.txt
+            wince-smoke/smoke2-dis.txt
             wince-smoke/libcalls-undef.txt
             builtins-nm.txt

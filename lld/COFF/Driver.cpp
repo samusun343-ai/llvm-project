@@ -1982,6 +1982,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     parseVersion(arg->getValue(), &config->majorImageVersion,
                  &config->minorImageVersion);
 
+  config->thumbEntry = args.hasArg(OPT_thumb_entry);
+
   // Handle /subsystem
   if (auto *arg = args.getLastArg(OPT_subsystem))
     parseSubsystem(arg->getValue(), &config->subsystem,

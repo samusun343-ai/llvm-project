@@ -368,6 +368,8 @@ bool link(ArrayRef<const char *> argsArr, llvm::raw_ostream &stdoutOS,
   else if (args.hasArg(OPT_disable_stdcall_fixup))
     add("-stdcall-fixup:no");
 
+  if (args.hasArg(OPT_thumb_entry))
+    add("-thumb-entry");
   if (args.hasArg(OPT_shared))
     add("-dll");
   if (args.hasArg(OPT_verbose))

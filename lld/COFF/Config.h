@@ -123,6 +123,10 @@ struct Configuration {
   bool verbose = false;
   WindowsSubsystem subsystem = llvm::COFF::IMAGE_SUBSYSTEM_UNKNOWN;
   bool noEntry = false;
+  // WinCE only: the entry point is Thumb code, so AddressOfEntryPoint
+  // needs the LSB set. WinCE defaults to ARM-mode code (unlike desktop
+  // Windows on ARM, which is Thumb-only), so this is opt-in.
+  bool thumbEntry = false;
   std::string outputFile;
   std::string importName;
   bool demangle = true;

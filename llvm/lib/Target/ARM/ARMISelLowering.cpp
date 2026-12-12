@@ -2505,8 +2505,9 @@ ARMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
             MachineMemOperand::MODereferenceable |
                 MachineMemOperand::MOInvariant);
       } else if (Subtarget->isTargetCOFF()) {
-        assert(Subtarget->isTargetWindows() &&
-               "Windows is the only supported COFF target");
+        assert((Subtarget->isTargetWindows() ||
+                Subtarget->getTargetTriple().isOSWinCE()) &&
+               "Windows/WinCE are the only supported COFF targets");
         unsigned TargetFlags = ARMII::MO_NO_FLAG;
         if (GVal->hasDLLImportStorageClass())
           TargetFlags = ARMII::MO_DLLIMPORT;
@@ -3732,9 +3733,13 @@ SDValue ARMTargetLowering::LowerGlobalAddressDarwin(SDValue Op,
 
 SDValue ARMTargetLowering::LowerGlobalAddressWindows(SDValue Op,
                                                      SelectionDAG &DAG) const {
-  assert(getTargetMachine().getTargetTriple().isOSWindows() &&
-         "non-Windows COFF is not supported");
-  assert(Subtarget->useMovt() &&
+  assert((getTargetMachine().getTargetTriple().isOSWindows() ||
+          getTargetMachine().getTargetTriple().isOSWinCE()) &&
+         "non-Windows/WinCE COFF is not supported");
+  // Desktop Windows on ARM expects movw/movt; WinCE on ARMv5 has neither
+  // and materializes addresses through the literal pool instead.
+  assert((Subtarget->useMovt() ||
+          getTargetMachine().getTargetTriple().isOSWinCE()) &&
          "Windows on ARM expects to use movw/movt");
   assert(!Subtarget->isROPI() && !Subtarget->isRWPI() &&
          "ROPI/RWPI not currently supported for Windows");
