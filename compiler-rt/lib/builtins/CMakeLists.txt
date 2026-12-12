@@ -871,6 +871,12 @@ set(amdgcn_SOURCES ${GENERIC_SOURCES})
 
 set(armv4t_SOURCES ${arm_min_SOURCES})
 set(armv5te_SOURCES ${arm_min_SOURCES})
+if(WINCE AND (CMAKE_C_FLAGS MATCHES "-mthumb" OR
+              CMAKE_ASM_FLAGS MATCHES "-mthumb"))
+  # Whole-program -mthumb WinCE build (see the WINCE branch above):
+  # the arm_or_thumb2 assembly is not Thumb-1 encodable.
+  set(armv5te_SOURCES ${thumb1_SOURCES})
+endif()
 set(armv6_SOURCES ${arm_min_SOURCES})
 set(armhf_SOURCES ${arm_SOURCES})
 set(armv7_SOURCES ${arm_SOURCES})
