@@ -99,7 +99,7 @@ check_odd() {
   "$NM" "$archive" > "$OUT_DIR/nm-check.txt"
   grep -Eq "[13579bdf] T ${sym}\$" "$OUT_DIR/nm-check.txt" || {
     echo "$archive: $sym is missing or its value is even (not Thumb)" >&2
-    grep -E " T ${sym}\$" "$OUT_DIR/nm-check.txt" >&2 || true
+    grep -E " ${sym}\$" "$OUT_DIR/nm-check.txt" >&2 || true
     exit 1
   }
 }
