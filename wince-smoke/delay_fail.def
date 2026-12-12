@@ -1,0 +1,10 @@
+; Import library for delay-fail-run.exe (delay_run.cpp built with
+; -DDELAY_FAIL_MODE): one ordinal from a DLL that does not exist on
+; the device, delay-loaded so the failure happens in the crt helper
+; at first call, not in the loader at startup.  If the CE loader
+; binds the delay directory eagerly, this program dies before main
+; and writes no result file -- that absence is the measurement.
+; Generate with: llvm-dlltool -m arm -d delay_fail.def -l delay_fail.lib
+LIBRARY wince_no_such.dll
+EXPORTS
+  __wince_no_such_fn @1 NONAME
