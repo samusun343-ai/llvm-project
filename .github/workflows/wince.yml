@@ -442,6 +442,14 @@ jobs:
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l2-llvm-readobj.txt
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l2-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l2-llvm.exe
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-smoke/build-libc-l3-llvm.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/libc-l3-llvm.exe | tee libc-l3-llvm-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l3-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l3-llvm-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/libc-l3-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
@@ -1075,6 +1083,8 @@ jobs:
             llvm-libc-nm.txt
             build-sysroot/libc-l2-llvm.exe
             libc-l2-llvm-readobj.txt
+            build-sysroot/libc-l3-llvm.exe
+            libc-l3-llvm-readobj.txt
             llvm-libm-nm.txt
             libunwind-nm.txt
             libcxxabi-nm.txt
