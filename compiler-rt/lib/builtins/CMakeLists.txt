@@ -874,8 +874,14 @@ set(armv5te_SOURCES ${arm_min_SOURCES})
 if(WINCE AND (CMAKE_C_FLAGS MATCHES "-mthumb" OR
               CMAKE_ASM_FLAGS MATCHES "-mthumb"))
   # Whole-program -mthumb WinCE build (see the WINCE branch above):
-  # the arm_or_thumb2 assembly is not Thumb-1 encodable.
-  set(armv5te_SOURCES ${thumb1_SOURCES})
+  # the arm_or_thumb2 assembly is not Thumb-1 encodable.  Spell the
+  # set out instead of using thumb1_SOURCES: CMake also sets MINGW
+  # for this configure, and the MINGW branch's thumb1_SOURCES omits
+  # the EABI sources.
+  set(armv5te_SOURCES
+    ${thumb1_base_SOURCES}
+    ${arm_EABI_SOURCES}
+  )
 endif()
 set(armv6_SOURCES ${arm_min_SOURCES})
 set(armhf_SOURCES ${arm_SOURCES})
