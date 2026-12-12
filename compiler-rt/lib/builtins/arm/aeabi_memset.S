@@ -17,9 +17,17 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_memset)
 #if defined(__ARM_FEATURE_BTI_DEFAULT)
         bti
 #endif
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        // No flag-preserving low-register mov in Thumb-1 before
+        // ARMv6; flags are dead at function entry.
+        movs    r3, r1
+        movs    r1, r2
+        movs    r2, r3
+#else
         mov     r3, r1
         mov     r1, r2
         mov     r2, r3
+#endif
 #ifdef USE_THUMB_1
         push    {r7, lr}
         bl      memset
@@ -37,7 +45,11 @@ DEFINE_COMPILERRT_FUNCTION(__aeabi_memclr)
 #if defined(__ARM_FEATURE_BTI_DEFAULT)
         bti
 #endif
+#if defined(USE_THUMB_1) && __ARM_ARCH < 6
+        movs    r2, r1
+#else
         mov     r2, r1
+#endif
         movs    r1, #0
 #ifdef USE_THUMB_1
         push    {r7, lr}
