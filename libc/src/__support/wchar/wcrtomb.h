@@ -28,7 +28,14 @@ LIBC_INLINE ErrorOr<size_t> wcrtomb(char *__restrict dest_ptr, wchar_t wc,
                                     mbstate *__restrict ps) {
   LIBC_CRASH_ON_NULLPTR(dest_ptr);
   LIBC_CRASH_ON_NULLPTR(ps);
+#ifdef __WINCE__
+  // WinCE wchar_t is 2 bytes (UTF-16).  BMP values convert through
+  // the same path; surrogate pairs split across calls are not yet
+  // handled (migration stage L2, design/libc-migration.md).
+  static_assert(sizeof(wchar_t) == 2);
+#else
   static_assert(sizeof(wchar_t) == 4);
+#endif
 
   CharacterConverter cr(ps);
 
