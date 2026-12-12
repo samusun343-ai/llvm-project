@@ -34,6 +34,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "crt_internal.h"
+#define WINCE_UNWIND_HUB_IMPLEMENTATION
+#include "unwind_hub.h"
 #include "wince_api.h"
 
 #include <stddef.h>
@@ -112,6 +114,206 @@ static void check_exidx(void) {
   }
 }
 
+/* --- Cross-image unwind hub (stage D2, unwind_hub.h) ---
+ * The exe owns the registry of .text/.exidx ranges for itself and
+ * every self-built DLL in the process.  The table is plain .data:
+ * zero-initialised by the loader, no libc, no constructor, so a
+ * statically imported DLL registering from PROCESS_ATTACH -- before
+ * this crt0 has run at all -- works, and lookup during unwinding
+ * never allocates or blocks.  Slots are claimed/published/retired
+ * with Interlocked operations; a lookup that races registration
+ * either sees the whole published entry or none of it, and a
+ * lookup that races unregistration revalidates the slot state
+ * after reading the fields.  Unloading a DLL while another thread
+ * unwinds through it remains unsafe for the usual reason (the
+ * frames themselves are in the unloading image), registry or not.
+ *
+ * __wince_unwind_hub_v1 is dllexport'ed from the exe so DLLs can
+ * find it with GetModuleHandleW(NULL) + GetProcAddressA.  That is
+ * the only new export an exe gains; user code does not call it. */
+
+extern const char __wince_text_start[] __attribute__((weak));
+extern const char __wince_text_end[] __attribute__((weak));
+
+#define WINCE_UNWIND_REGISTRY_SLOTS 64
+#define WINCE_SLOT_EMPTY 0
+#define WINCE_SLOT_CLAIMED 1
+#define WINCE_SLOT_PUBLISHED 2
+#define WINCE_SLOT_RETIRING 3
+
+typedef struct unwind_slot {
+  volatile int32_t state;
+  __wince_unwind_entry entry;
+} unwind_slot;
+
+static unwind_slot unwind_registry[WINCE_UNWIND_REGISTRY_SLOTS];
+
+static int entry_valid(const __wince_unwind_entry *entry) {
+  return entry != NULL && entry->text_start < entry->text_end &&
+         entry->exidx_start < entry->exidx_end &&
+         ((entry->exidx_end - entry->exidx_start) % 8) == 0;
+}
+
+static int hub_register_image(const __wince_unwind_entry *entry) {
+  if (!entry_valid(entry))
+    return 0;
+  for (int i = 0; i < WINCE_UNWIND_REGISTRY_SLOTS; ++i) {
+    unwind_slot *slot = &unwind_registry[i];
+    if (slot->state == WINCE_SLOT_PUBLISHED &&
+        slot->entry.text_start == entry->text_start &&
+        slot->entry.text_end == entry->text_end &&
+        slot->entry.exidx_start == entry->exidx_start &&
+        slot->entry.exidx_end == entry->exidx_end)
+      return 1; /* identical re-registration (reload at same base) */
+  }
+  for (int i = 0; i < WINCE_UNWIND_REGISTRY_SLOTS; ++i) {
+    unwind_slot *slot = &unwind_registry[i];
+    if (InterlockedCompareExchange(&slot->state, WINCE_SLOT_CLAIMED,
+                                   WINCE_SLOT_EMPTY) != WINCE_SLOT_EMPTY)
+      continue;
+    slot->entry = *entry;
+    __sync_synchronize(); /* fields visible before the publish */
+    InterlockedExchange(&slot->state, WINCE_SLOT_PUBLISHED);
+    return 1;
+  }
+  return 0; /* table full */
+}
+
+static void hub_unregister_image(const __wince_unwind_entry *entry) {
+  if (entry == NULL)
+    return;
+  for (int i = 0; i < WINCE_UNWIND_REGISTRY_SLOTS; ++i) {
+    unwind_slot *slot = &unwind_registry[i];
+    if (slot->state != WINCE_SLOT_PUBLISHED ||
+        slot->entry.text_start != entry->text_start)
+      continue;
+    if (InterlockedCompareExchange(&slot->state, WINCE_SLOT_RETIRING,
+                                   WINCE_SLOT_PUBLISHED) !=
+        WINCE_SLOT_PUBLISHED)
+      continue;
+    __sync_synchronize();
+    slot->entry.text_start = slot->entry.text_end = 0;
+    slot->entry.exidx_start = slot->entry.exidx_end = 0;
+    __sync_synchronize();
+    InterlockedExchange(&slot->state, WINCE_SLOT_EMPTY);
+  }
+}
+
+int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
+                          uintptr_t *exidx_end) {
+  for (int i = 0; i < WINCE_UNWIND_REGISTRY_SLOTS; ++i) {
+    unwind_slot *slot = &unwind_registry[i];
+    if (slot->state != WINCE_SLOT_PUBLISHED)
+      continue;
+    __wince_unwind_entry entry = slot->entry;
+    __sync_synchronize();
+    if (slot->state != WINCE_SLOT_PUBLISHED ||
+        slot->entry.text_start != entry.text_start)
+      continue; /* retired/reused while reading */
+    if (pc >= entry.text_start && pc < entry.text_end) {
+      if (exidx_start != NULL)
+        *exidx_start = entry.exidx_start;
+      if (exidx_end != NULL)
+        *exidx_end = entry.exidx_end;
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The exe registers itself lazily: a statically imported DLL's
+ * PROCESS_ATTACH (and any throw from its initialisers that reaches
+ * exe frames) happens before __wince_crt_startup, so self
+ * registration cannot wait for crt0.  Every hub entry point calls
+ * this first; the CAS makes it once-only. */
+static volatile int32_t hub_self_registered;
+
+static void hub_ensure_self_registered(void) {
+  if (hub_self_registered != 0)
+    return;
+  if (InterlockedCompareExchange(&hub_self_registered, 1, 0) != 0)
+    return;
+  if (__wince_text_start == NULL || __exidx_start == NULL)
+    return; /* no unwind table in this exe; DLLs still register */
+  __wince_unwind_entry self;
+  self.text_start = (uintptr_t)__wince_text_start;
+  self.text_end = (uintptr_t)__wince_text_end;
+  self.exidx_start = (uintptr_t)__exidx_start;
+  self.exidx_end = (uintptr_t)__exidx_end;
+  (void)hub_register_image(&self);
+}
+
+static int hub_register_and_ensure(const __wince_unwind_entry *entry) {
+  hub_ensure_self_registered();
+  return hub_register_image(entry);
+}
+
+static int hub_lookup_and_ensure(uintptr_t pc, uintptr_t *exidx_start,
+                                 uintptr_t *exidx_end) {
+  hub_ensure_self_registered();
+  return __wince_unwind_lookup(pc, exidx_start, exidx_end);
+}
+
+/* libc++abi delegation targets.  Weak: a C-only exe has no
+ * libc++abi, the hub then reports no HAS_CXXABI flag and DLLs keep
+ * their own eh_globals/allocator (D1 semantics) instead of
+ * delegating into wrappers that cannot work. */
+extern void *__cxa_get_globals(void) __attribute__((weak));
+extern void *__cxa_allocate_exception(size_t thrown_size)
+    __attribute__((weak));
+extern void __cxa_free_exception(void *thrown_object)
+    __attribute__((weak));
+extern void *__cxa_allocate_dependent_exception(void)
+    __attribute__((weak));
+extern void __cxa_free_dependent_exception(void *dependent_exception)
+    __attribute__((weak));
+
+static void *hub_get_eh_globals(void) {
+  return __cxa_get_globals != NULL ? __cxa_get_globals() : NULL;
+}
+static void *hub_allocate_exception(size_t thrown_size) {
+  return __cxa_allocate_exception != NULL
+             ? __cxa_allocate_exception(thrown_size)
+             : NULL;
+}
+static void hub_free_exception(void *thrown_object) {
+  if (__cxa_free_exception != NULL)
+    __cxa_free_exception(thrown_object);
+}
+static void *hub_allocate_dependent_exception(void) {
+  return __cxa_allocate_dependent_exception != NULL
+             ? __cxa_allocate_dependent_exception()
+             : NULL;
+}
+static void hub_free_dependent_exception(void *dependent_exception) {
+  if (__cxa_free_dependent_exception != NULL)
+    __cxa_free_dependent_exception(dependent_exception);
+}
+
+static __wince_unwind_hub unwind_hub = {
+    1, /* version */
+    sizeof(__wince_unwind_hub),
+    0, /* flags, computed on first hub call */
+    hub_register_and_ensure,
+    hub_unregister_image,
+    hub_lookup_and_ensure,
+    hub_get_eh_globals,
+    hub_allocate_exception,
+    hub_free_exception,
+    hub_allocate_dependent_exception,
+    hub_free_dependent_exception,
+};
+
+const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
+  hub_ensure_self_registered();
+  if (__cxa_get_globals != NULL && __cxa_allocate_exception != NULL &&
+      __cxa_free_exception != NULL &&
+      __cxa_allocate_dependent_exception != NULL &&
+      __cxa_free_dependent_exception != NULL)
+    unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_CXXABI;
+  return &unwind_hub;
+}
+
 /* User entry points. Both are weak: a program defines exactly one
  * of them, and the other must resolve to NULL instead of failing
  * the link. Verified with host clang/lld on COFF-ARM: an undefined
@@ -127,6 +329,12 @@ extern int WinMain(HINSTANCE instance, HINSTANCE prev_instance,
 
 int __wince_crt_startup(int winmain_mode) {
   check_exidx();
+  /* Register this image's .exidx with the unwind hub before any
+   * initialiser can throw across a DLL boundary (D2).  Statically
+   * imported DLLs may already have registered themselves -- and
+   * triggered this same lazy self-registration -- during their
+   * PROCESS_ATTACH, which precedes crt0. */
+  hub_ensure_self_registered();
 
   /* argv first: __wince_build_argv needs malloc (which needs no libc
    * init beyond its own lazy arena), and libc init wants the module

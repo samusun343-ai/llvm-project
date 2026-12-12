@@ -35,7 +35,20 @@ EXPECTED_NAME_EXPORTS = {
     "wince_dll_hinstance",
     "wince_dll_throw_catch",
     "wince_dll_alloc_checksum",
+    # Stage D2 cross-boundary exports.
+    "wince_dll_hub_state",
+    "wince_dll_dtor_count",
+    "wince_dll_uncaught",
+    "wince_dll_throw_cross",
+    "wince_dll_call_thrower",
+    "wince_dll_catch_rethrow",
 }
+
+# The exe is the D2 unwind hub: crt0.c dllexport's this one symbol
+# from every exe so DLLs can find the registry with
+# GetModuleHandleW(NULL) + GetProcAddressA.  --hub-exe mode checks
+# an exe image for exactly that (no IMAGE_FILE_DLL requirement).
+HUB_EXPORT = "__wince_unwind_hub_v1"
 ORDINAL_ONLY = 7
 ORDINAL_ONLY_NAME = "wince_dll_ordinal_fn"
 
@@ -47,7 +60,7 @@ def prel31(word, rva):
     return rva + off
 
 
-def main(path):
+def main(path, hub_exe=False):
     data = open(path, "rb").read()
     assert data[:2] == b"MZ", "not a PE file"
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
@@ -55,7 +68,10 @@ def main(path):
     machine, nsections = struct.unpack_from("<HH", data, pe_off + 4)
     assert machine == 0x1C2, f"machine {machine:#x} != THUMB 0x1c2"
     characteristics = struct.unpack_from("<H", data, pe_off + 22)[0]
-    assert characteristics & 0x2000, "IMAGE_FILE_DLL not set"
+    if hub_exe:
+        assert not characteristics & 0x2000, "IMAGE_FILE_DLL set on exe"
+    else:
+        assert characteristics & 0x2000, "IMAGE_FILE_DLL not set"
     opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
     opt = pe_off + 24
     entry_rva = struct.unpack_from("<I", data, opt + 16)[0]
@@ -68,7 +84,8 @@ def main(path):
     export_rva, export_size = struct.unpack_from("<II", data, opt + 96)
     reloc_rva, reloc_size = struct.unpack_from("<II", data, opt + 96 + 5 * 8)
     assert export_rva and export_size, "no export directory"
-    assert reloc_rva and reloc_size, "no base relocation directory"
+    if not hub_exe:
+        assert reloc_rva and reloc_size, "no base relocation directory"
 
     sections = []
     sec_off = opt + opt_size
@@ -122,12 +139,16 @@ def main(path):
             "<H", data, rva_to_off(addr_ordinals + 2 * i))[0]
         name_to_ordinal[name] = base + idx
 
-    missing = EXPECTED_NAME_EXPORTS - set(name_to_ordinal)
-    assert not missing, f"missing name exports: {sorted(missing)}"
-    assert ORDINAL_ONLY_NAME not in name_to_ordinal, \
-        f"{ORDINAL_ONLY_NAME} exported by name despite NONAME"
-    assert base <= ORDINAL_ONLY < base + nfuncs, \
-        f"ordinal {ORDINAL_ONLY} outside export range base={base} n={nfuncs}"
+    if hub_exe:
+        assert HUB_EXPORT in name_to_ordinal, \
+            f"hub export {HUB_EXPORT} missing; exports={sorted(name_to_ordinal)}"
+    else:
+        missing = EXPECTED_NAME_EXPORTS - set(name_to_ordinal)
+        assert not missing, f"missing name exports: {sorted(missing)}"
+        assert ORDINAL_ONLY_NAME not in name_to_ordinal, \
+            f"{ORDINAL_ONLY_NAME} exported by name despite NONAME"
+        assert base <= ORDINAL_ONLY < base + nfuncs, \
+            f"ordinal {ORDINAL_ONLY} outside export range base={base} n={nfuncs}"
 
     for ordinal in range(base, base + nfuncs):
         rva = func_rvas[ordinal - base]
@@ -137,8 +158,9 @@ def main(path):
             f"export ordinal {ordinal} RVA {rva:#x} odd (Thumb LSB on ARM)"
         assert text_va <= rva < text_va + text_size, \
             f"export ordinal {ordinal} RVA {rva:#x} outside .text"
-    assert func_rvas[ORDINAL_ONLY - base] != 0, \
-        f"ordinal {ORDINAL_ONLY} has no function"
+    if not hub_exe:
+        assert func_rvas[ORDINAL_ONLY - base] != 0, \
+            f"ordinal {ORDINAL_ONLY} has no function"
 
     # .exidx sortedness (miniature of check_ehabi.py).
     _n, exidx_va, exidx_size, exidx_ptr = section(".exidx")
@@ -168,5 +190,7 @@ def main(path):
 
 
 if __name__ == "__main__":
-    for p in sys.argv[1:]:
-        main(p)
+    args = sys.argv[1:]
+    hub_exe = "--hub-exe" in args
+    for p in [a for a in args if a != "--hub-exe"]:
+        main(p, hub_exe=hub_exe)

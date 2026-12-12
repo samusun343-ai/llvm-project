@@ -1,0 +1,7 @@
+; Export definition for the second self-built DLL sample
+; (dll_run.cpp, -DDLL_BUILD -DDLL2_BUILD, stage D2 DLL->DLL
+; cross-boundary exceptions).  Same shape as wince_dll.def: name
+; exports from __declspec(dllexport), one ordinal-only @7 NONAME.
+LIBRARY wince_dll_test2.dll
+EXPORTS
+    wince_dll_ordinal_fn @7 NONAME

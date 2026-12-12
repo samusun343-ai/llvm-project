@@ -14,13 +14,49 @@
 
 #include <__thread/support.h>
 
+#if defined(__WINCE__)
+// Cross-image exceptions (stage D2, wince-sysroot/crt/unwind_hub.h):
+// when this libc++abi copy is linked into a DLL registered with the
+// exe unwind hub, __cxa_eh_globals must be the exe's instance, or
+// caught/propagating stacks, rethrow and uncaught_exceptions()
+// split per image.  crt0_dll.c defines the weak bridge; in the exe
+// (and in a DLL with no hub) it is absent or reports no delegation
+// and the per-image storage below is used unchanged.  Delegating
+// __cxa_get_globals_fast may materialise the exe's thread_local
+// globals earlier than the fast contract promises; every caller
+// already handles a globals block whose caughtExceptions is null,
+// so this is observable only as "not null sooner".
+extern "C" __attribute__((weak)) int
+__wince_eh_globals_delegate(void **out);
+namespace {
+__cxxabiv1::__cxa_eh_globals *wince_delegated_globals() {
+    void *out = nullptr;
+    if (__wince_eh_globals_delegate != nullptr &&
+        __wince_eh_globals_delegate(&out))
+        return static_cast<__cxxabiv1::__cxa_eh_globals *>(out);
+    return nullptr;
+}
+} // namespace
+#define WINCE_EH_GLOBALS_DELEGATE()                                            \
+    if (__cxxabiv1::__cxa_eh_globals *delegated = wince_delegated_globals())               \
+        return delegated
+#else
+#define WINCE_EH_GLOBALS_DELEGATE() ((void)0)
+#endif
+
 #if defined(_LIBCXXABI_HAS_NO_THREADS)
 
 namespace __cxxabiv1 {
 extern "C" {
     static __cxa_eh_globals eh_globals;
-    __cxa_eh_globals *__cxa_get_globals() { return &eh_globals; }
-    __cxa_eh_globals *__cxa_get_globals_fast() { return &eh_globals; }
+    __cxa_eh_globals *__cxa_get_globals() {
+        WINCE_EH_GLOBALS_DELEGATE();
+        return &eh_globals;
+    }
+    __cxa_eh_globals *__cxa_get_globals_fast() {
+        WINCE_EH_GLOBALS_DELEGATE();
+        return &eh_globals;
+    }
 } // extern "C"
 } // namespace __cxxabiv1
 
@@ -35,8 +71,14 @@ namespace {
 } // namespace
 
 extern "C" {
-    __cxa_eh_globals *__cxa_get_globals() { return __globals(); }
-    __cxa_eh_globals *__cxa_get_globals_fast() { return __globals(); }
+    __cxa_eh_globals *__cxa_get_globals() {
+        WINCE_EH_GLOBALS_DELEGATE();
+        return __globals();
+    }
+    __cxa_eh_globals *__cxa_get_globals_fast() {
+        WINCE_EH_GLOBALS_DELEGATE();
+        return __globals();
+    }
 } // extern "C"
 } // namespace __cxxabiv1
 
@@ -72,6 +114,7 @@ namespace {
 
 extern "C" {
     __cxa_eh_globals *__cxa_get_globals() {
+        WINCE_EH_GLOBALS_DELEGATE();
         // Try to get the globals for this thread
         __cxa_eh_globals *retVal = __cxa_get_globals_fast();
 
@@ -92,6 +135,7 @@ extern "C" {
     // to the Itanium ABI and is taken advantage of in several places in
     // libc++abi.
     __cxa_eh_globals *__cxa_get_globals_fast() {
+        WINCE_EH_GLOBALS_DELEGATE();
         // First time through, create the key.
         if (0 != std::__libcpp_execute_once(&flag_, construct_))
             __abort_message("execute once failure in __cxa_get_globals_fast()");

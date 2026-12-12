@@ -47,14 +47,25 @@
 // synthesised/sorted by LLD under the windowsce subsystem gate,
 // which does not distinguish exe from DLL -- Driver.cpp/Writer.cpp),
 // malloc/free pairs inside the DLL, global constructors/destructors,
-// atexit.  What is NOT supported until D2/D3 (design/dll.md):
-// an exception escaping an exported function into the exe (the exe
-// unwinder cannot find this image's .exidx), freeing in one image
-// what another allocated, sharing FILE*/fd/errno state, and
-// typeinfo/vtable pointer identity across the boundary (name-based
-// type comparison still works).  Exported functions must catch
-// everything and return error codes, the same contract as the
-// coredll callback boundary.
+// atexit.
+//
+// Stage D2 (unwind_hub.h, design/dll.md) bridges exceptions across
+// images through the exe hub: at PROCESS_ATTACH, before libc init
+// and initialisers, this crt looks up __wince_unwind_hub_v1 in the
+// exe module and registers this image's .text/.exidx ranges, so
+// every image's unwinder can find every registered image's table
+// (exe throw -> DLL catch, DLL throw -> exe catch, DLL -> DLL).
+// When the exe links libc++abi, __cxa_eh_globals and exception
+// allocation/free also delegate to the exe, making caught/
+// propagating stacks, rethrow and uncaught_exceptions() coherent
+// and exception-object frees same-arena.  Catch matching relies on
+// name-based COFF RTTI comparison, not typeinfo pointer identity.
+// With no hub (foreign exe, -nostartfiles exe) the D1 contract
+// applies unchanged: exported functions must catch everything and
+// return error codes, the same contract as the coredll callback
+// boundary.  Still NOT shared in D2 (D3, undecided): general
+// malloc/free, FILE*/fd/errno/emutls state, atexit registries,
+// terminate/unexpected handlers, typeinfo/vtable identity.
 //
 // Loader-context constraints, same status as delay-load's
 // (design/delayload.md): initialisers and DllMain run in loader
@@ -78,6 +89,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "crt_internal.h"
+#include "unwind_hub.h"
 #include "utfconv.h"
 #include "wince_api.h"
 
@@ -152,6 +164,128 @@ static void check_exidx(void) {
   }
 }
 
+/* --- Cross-image unwind hub client (stage D2, unwind_hub.h) ---
+ * Discovery runs at PROCESS_ATTACH before libc init: it needs only
+ * coredll module APIs, and registration must precede initialisers
+ * so a throw from an initialiser can already unwind through exe
+ * and sibling-DLL frames.  The hub pointer and entry are kept for
+ * detach-time unregistration and for the libunwind/libc++abi weak
+ * bridges below.  All of this is plain .data in this image; the
+ * registry itself lives in the exe. */
+
+extern const char __wince_text_start[] __attribute__((weak));
+extern const char __wince_text_end[] __attribute__((weak));
+
+/* 0 = no hub, 1 = registered, 2 = registered + libc++abi
+ * delegation active.  Read by tests/diagnostics; written only by
+ * the attach/detach path in this file. */
+volatile int __wince_unwind_hub_state;
+
+static const __wince_unwind_hub *unwind_hub;
+static __wince_unwind_entry unwind_self_entry;
+static int unwind_registered;
+
+typedef const __wince_unwind_hub *(*hub_fn)(void);
+
+static void unwind_hub_attach(void) {
+  unwind_hub = NULL;
+  unwind_registered = 0;
+  __wince_unwind_hub_state = 0;
+  if (__wince_text_start == NULL || __exidx_start == NULL ||
+      __exidx_end <= __exidx_start)
+    return; /* no unwind table to register */
+  HMODULE exe = GetModuleHandleW(NULL);
+  if (exe == NULL)
+    return;
+  hub_fn get_hub = (hub_fn)GetProcAddressA(exe, "__wince_unwind_hub_v1");
+  if (get_hub == NULL)
+    return; /* foreign exe: D1 image-local contract */
+  const __wince_unwind_hub *hub = get_hub();
+  if (hub == NULL || hub->version < 1 ||
+      hub->size < sizeof(__wince_unwind_hub) ||
+      hub->register_image == NULL || hub->unregister_image == NULL ||
+      hub->lookup == NULL)
+    return;
+  unwind_self_entry.text_start = (uintptr_t)__wince_text_start;
+  unwind_self_entry.text_end = (uintptr_t)__wince_text_end;
+  unwind_self_entry.exidx_start = (uintptr_t)__exidx_start;
+  unwind_self_entry.exidx_end = (uintptr_t)__exidx_end;
+  if (!hub->register_image(&unwind_self_entry))
+    return; /* registry full: D1 contract, load still succeeds */
+  unwind_hub = hub;
+  unwind_registered = 1;
+  __wince_unwind_hub_state =
+      (hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) ? 2 : 1;
+}
+
+static void unwind_hub_detach(void) {
+  if (unwind_registered && unwind_hub != NULL)
+    unwind_hub->unregister_image(&unwind_self_entry);
+  unwind_hub = NULL;
+  unwind_registered = 0;
+  __wince_unwind_hub_state = 0;
+}
+
+/* libunwind bridge: foreign-PC .exidx discovery for this image's
+ * unwinder.  Also covers sibling DLLs, because the hub registry
+ * holds every registered image, not just the exe. */
+int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
+                          uintptr_t *exidx_end) {
+  if (unwind_hub == NULL)
+    return 0;
+  return unwind_hub->lookup(pc, exidx_start, exidx_end);
+}
+
+/* libc++abi bridges.  Delegation is active only when the exe
+ * links libc++abi (hub flag); otherwise these return 0 and this
+ * image's libc++abi uses its own eh_globals/allocator, exactly as
+ * in D1.  Note the exe's __cxa_eh_globals is thread_local in the
+ * exe image (emutls): a thread registered with the exe's emutls
+ * (created through the exe's pthread layer, or the main thread)
+ * gets its own globals; a thread created by this DLL's pthread
+ * layer is unknown to the exe's emutls and shares its default
+ * context, the same pre-existing limitation as foreign threads
+ * calling into the exe (see the header comment). */
+static int eh_delegation_active(void) {
+  return unwind_hub != NULL &&
+         (unwind_hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) != 0;
+}
+
+int __wince_eh_globals_delegate(void **out) {
+  if (!eh_delegation_active() || unwind_hub->get_eh_globals == NULL)
+    return 0;
+  *out = unwind_hub->get_eh_globals();
+  return *out != NULL;
+}
+
+int __wince_eh_allocate_delegate(int kind, size_t thrown_size, void **out) {
+  if (!eh_delegation_active())
+    return 0;
+  if (kind == 0 && unwind_hub->allocate_exception != NULL) {
+    *out = unwind_hub->allocate_exception(thrown_size);
+    return 1; /* NULL out = allocation failure; caller terminates */
+  }
+  if (kind == 1 && unwind_hub->allocate_dependent_exception != NULL) {
+    *out = unwind_hub->allocate_dependent_exception();
+    return 1;
+  }
+  return 0;
+}
+
+int __wince_eh_free_delegate(int kind, void *object) {
+  if (!eh_delegation_active())
+    return 0;
+  if (kind == 0 && unwind_hub->free_exception != NULL) {
+    unwind_hub->free_exception(object);
+    return 1;
+  }
+  if (kind == 1 && unwind_hub->free_dependent_exception != NULL) {
+    unwind_hub->free_dependent_exception(object);
+    return 1;
+  }
+  return 0;
+}
+
 /* User DllMain, weak: a DLL that does not define one gets TRUE for
  * every reason.  Signature follows the Win32 contract with plain C
  * types (no windows.h in this sysroot). */
@@ -211,6 +345,10 @@ BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
     dll_state = DLL_INITIALISING;
 
     check_exidx();
+    /* D2: register with the exe unwind hub before libc init and
+     * initialisers, so throws from initialisers can already cross
+     * image boundaries.  No hub is not a load failure (D1). */
+    unwind_hub_attach();
 
     char module_path[1024];
     module_path_utf8(instance, module_path, sizeof(module_path));
@@ -223,6 +361,7 @@ BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
        * any atexit registrations the XI range made). */
       __wince_libc_fini();
       __wince_libc_reset_after_fini();
+      unwind_hub_detach();
       dll_state = DLL_UNINITIALISED;
       return 0;
     }
@@ -232,6 +371,7 @@ BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
       /* User DllMain vetoed the load: full unwind, no DETACH will
        * follow. */
       run_terminators();
+      unwind_hub_detach();
       dll_state = DLL_UNINITIALISED;
       return 0;
     }
@@ -254,6 +394,11 @@ BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
     if (DllMain != NULL)
       (void)DllMain(instance, reason, reserved);
     run_terminators();
+    /* Unregister last: terminators/atexit handlers may still throw
+     * and catch across images while they run.  After this returns
+     * the image may be unmapped, so the registry must not keep
+     * pointing at its .exidx. */
+    unwind_hub_detach();
 
     dll_state = DLL_UNINITIALISED;
     return 1;

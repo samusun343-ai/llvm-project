@@ -1,0 +1,166 @@
+//===-- unwind_hub.h - Cross-image unwind registry (stage D2) -----*- C -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The exe is the hub for cross-DLL exceptions (design/dll.md, stage
+// D2).  Every image still statically links its own libc/libc++abi/
+// libunwind (the D1 contract), so no image's unwinder can see another
+// image's .exidx table, and each image has its own __cxa_eh_globals
+// and exception-object allocator.  D2 bridges exactly those three
+// things through the exe, without a shared runtime DLL (stage D3,
+// undecided):
+//
+//   * crt0.c (exe) owns a fixed registry table in .data and exports
+//     __wince_unwind_hub_v1() via __declspec(dllexport).  The table
+//     needs no libc and no initialisation -- it is zero-initialised
+//     by the loader -- so a statically imported DLL can register
+//     from its PROCESS_ATTACH, which runs before the exe's crt0.
+//     The exe registers itself lazily on the first hub call for the
+//     same reason.
+//   * crt0_dll.c (DLL) discovers the hub at PROCESS_ATTACH with
+//     GetModuleHandleW(NULL) + GetProcAddressA, registers its own
+//     .text/.exidx ranges, and unregisters at PROCESS_DETACH after
+//     its terminators have run.  If there is no hub (foreign exe,
+//     -nostartfiles exe), the DLL keeps the D1 behaviour: exceptions
+//     are image-local only.
+//   * libunwind's findUnwindSections(), on a PC outside its own
+//     .text, asks the weak symbol __wince_unwind_lookup() -- the
+//     registry scan in the exe, a hub call in a DLL -- for the
+//     owning image's .exidx range.  That is what lets phase 1/2
+//     walk frames in other images; each frame's personality and
+//     LSDA still come from that frame's own image (prel31/TARGET2
+//     relative references are position independent).
+//   * libc++abi delegates __cxa_get_globals and exception-object
+//     allocation/free to the hub when one is present (weak symbols
+//     defined by crt0_dll.c, absent in the exe).  Sharing
+//     __cxa_eh_globals is what makes caught/propagating stacks,
+//     rethrow (throw;) and uncaught_exceptions() coherent across
+//     the boundary; allocating exception objects from the exe's
+//     arena is what makes the catcher's __cxa_free_exception a
+//     same-arena free instead of a cross-arena one.  Delegation is
+//     only enabled when the exe itself links libc++abi (hub flags),
+//     so a C-only exe hosting a C++ DLL keeps D1 semantics instead
+//     of failing every throw.
+//
+// What D2 deliberately does not share (design/dll.md): malloc/free
+// in general, fd/FILE/errno/emutls state, atexit registries,
+// terminate/unexpected handlers (the thrower's handlers are stored
+// in the exception header), and typeinfo/vtable pointer identity.
+// Catch matching across images works because COFF RTTI comparison
+// is name-based (_LIBCPP_TYPEINFO_COMPARISON_IMPLEMENTATION 2,
+// __non_unique_impl in libc++/typeinfo); &typeid(a) == &typeid(b)
+// across images remains false.
+//
+// All hub functions are callable in loader context and during
+// unwinding: no allocation, no locks that can block (the registry
+// is a fixed table claimed/published with Interlocked operations),
+// no libc calls.  Registration lifetime is the registrant's
+// responsibility: unregistering while another thread unwinds
+// through the image is as unsafe as unloading it in that state.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef _WINCE_CRT_UNWIND_HUB_H
+#define _WINCE_CRT_UNWIND_HUB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* One registered image: the PC range its .exidx table covers and
+ * the table itself.  All absolute addresses in the registering
+ * process; the registry is per-process because it lives in the
+ * exe's .data. */
+typedef struct __wince_unwind_entry {
+  uintptr_t text_start;
+  uintptr_t text_end;
+  uintptr_t exidx_start;
+  uintptr_t exidx_end;
+} __wince_unwind_entry;
+
+/* Hub capability flags. */
+#define WINCE_UNWIND_HUB_HAS_CXXABI 0x1u /* exe links libc++abi:
+                                            eh_globals + exception
+                                            allocation delegation
+                                            are available */
+
+/* The hub interface, version 1.  Function pointers, not a vtable:
+ * the struct is filled in by crt0.c and never mutated after the
+ * flags word is computed on first use.  Callers must check version
+ * and size before using fields beyond the ones they know. */
+typedef struct __wince_unwind_hub {
+  uint32_t version; /* 1 */
+  uint32_t size;    /* sizeof(struct __wince_unwind_hub) as built */
+  uint32_t flags;   /* WINCE_UNWIND_HUB_* */
+
+  /* Register/unregister an image.  register returns 1 on success
+   * (including "already registered with identical ranges"), 0 if
+   * the table is full or the entry is invalid.  unregister matches
+   * on text_start and is a no-op if not present. */
+  int (*register_image)(const __wince_unwind_entry *entry);
+  void (*unregister_image)(const __wince_unwind_entry *entry);
+
+  /* Find the .exidx range owning pc.  Returns 1 and fills the
+   * out parameters, or 0 if no registered image owns pc (foreign
+   * frame: coredll, loader, unregistered DLL). */
+  int (*lookup)(uintptr_t pc, uintptr_t *exidx_start, uintptr_t *exidx_end);
+
+  /* libc++abi delegation targets; valid only with
+   * WINCE_UNWIND_HUB_HAS_CXXABI.  These call the exe's own
+   * __cxa_get_globals / __cxa_allocate_exception /
+   * __cxa_free_exception / dependent variants. */
+  void *(*get_eh_globals)(void);
+  void *(*allocate_exception)(size_t thrown_size);
+  void (*free_exception)(void *thrown_object);
+  void *(*allocate_dependent_exception)(void);
+  void (*free_dependent_exception)(void *dependent_exception);
+} __wince_unwind_hub;
+
+/* Exported by the exe (crt0.c, __declspec(dllexport)); discovered
+ * by DLLs through GetProcAddressA.  Also declared here so the exe
+ * side and host tests can call it directly.  The dllexport
+ * attribute goes on this declaration only in the implementing TU
+ * (crt0.c defines WINCE_UNWIND_HUB_IMPLEMENTATION before including
+ * this header); putting it on the definition instead would be a
+ * redeclaration warning, and putting it here unconditionally
+ * would mark the symbol for export in DLLs that merely include
+ * the header. */
+#if defined(__WINCE__) && defined(WINCE_UNWIND_HUB_IMPLEMENTATION)
+__declspec(dllexport)
+#endif
+const __wince_unwind_hub *__wince_unwind_hub_v1(void);
+
+/* Weak-symbol bridge used by libunwind: defined by crt0.c (scan
+ * the registry) and by crt0_dll.c (forward to the hub, if any).
+ * Returns 1 and fills the out parameters when a registered image
+ * owns pc. */
+int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
+                          uintptr_t *exidx_end);
+
+/* Weak-symbol bridges used by libc++abi: defined only by
+ * crt0_dll.c.  Each returns 1 when the operation was delegated to
+ * the hub (result in *out where applicable), 0 when there is no
+ * hub delegation and the caller must use its own image's runtime.
+ * kind: 0 = primary exception, 1 = dependent exception. */
+int __wince_eh_globals_delegate(void **out);
+int __wince_eh_allocate_delegate(int kind, size_t thrown_size, void **out);
+int __wince_eh_free_delegate(int kind, void *object);
+
+/* Registration state of this image, for diagnostics/tests:
+ * defined by crt0_dll.c (0 = no hub, 1 = registered with hub,
+ * 2 = registered and libc++abi delegation active); the exe does
+ * not define it. */
+extern volatile int __wince_unwind_hub_state;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _WINCE_CRT_UNWIND_HUB_H */

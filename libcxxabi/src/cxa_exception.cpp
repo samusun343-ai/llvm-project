@@ -23,6 +23,21 @@
 #include <sanitizer/asan_interface.h>
 #endif
 
+#if defined(__WINCE__)
+// Cross-image exceptions (stage D2, wince-sysroot/crt/unwind_hub.h):
+// exception objects are allocated in the thrower's image but freed
+// by the catcher's __cxa_end_catch, which is a cross-arena free
+// when each image has its own malloc.  When this copy is linked
+// into a DLL registered with the exe unwind hub, allocation and
+// free (primary and dependent) delegate to the exe's libc++abi so
+// both sides use the exe arena.  crt0_dll.c defines the weak
+// bridges; absent/no-hub means per-image allocation as before.
+extern "C" __attribute__((weak)) int
+__wince_eh_allocate_delegate(int kind, size_t thrown_size, void **out);
+extern "C" __attribute__((weak)) int
+__wince_eh_free_delegate(int kind, void *object);
+#endif
+
 // +---------------------------+-----------------------------+---------------+
 // | __cxa_exception           | _Unwind_Exception CLNGC++\0 | thrown object |
 // +---------------------------+-----------------------------+---------------+
@@ -181,6 +196,16 @@ extern "C" {
 //  std::terminate. Return a pointer to the memory to be used for the
 //  user's exception object.
 void *__cxa_allocate_exception(size_t thrown_size) throw() {
+#if defined(__WINCE__)
+    if (__wince_eh_allocate_delegate != nullptr) {
+        void *delegated = nullptr;
+        if (__wince_eh_allocate_delegate(0, thrown_size, &delegated)) {
+            if (NULL == delegated)
+                std::terminate();
+            return delegated;
+        }
+    }
+#endif
     size_t actual_size = cxa_exception_size_from_exception_thrown_size(thrown_size);
 
     // Allocate extra space before the __cxa_exception header to ensure the
@@ -201,6 +226,11 @@ void *__cxa_allocate_exception(size_t thrown_size) throw() {
 
 //  Free a __cxa_exception object allocated with __cxa_allocate_exception.
 void __cxa_free_exception(void *thrown_object) throw() {
+#if defined(__WINCE__)
+    if (__wince_eh_free_delegate != nullptr &&
+        __wince_eh_free_delegate(0, thrown_object))
+        return;
+#endif
     // Compute the size of the padding before the header.
     size_t header_offset = get_cxa_exception_offset();
     char *raw_buffer =
@@ -231,6 +261,16 @@ __cxa_exception* __cxa_init_primary_exception(void* object, std::type_info* tinf
 //  return a pointer to it. (Really to the object, not past its end).
 //  Otherwise, it will work like __cxa_allocate_exception.
 void * __cxa_allocate_dependent_exception () {
+#if defined(__WINCE__)
+    if (__wince_eh_allocate_delegate != nullptr) {
+        void *delegated = nullptr;
+        if (__wince_eh_allocate_delegate(1, 0, &delegated)) {
+            if (NULL == delegated)
+                std::terminate();
+            return delegated;
+        }
+    }
+#endif
     size_t actual_size = sizeof(__cxa_dependent_exception);
     void *ptr = __aligned_malloc_with_fallback(actual_size);
     if (NULL == ptr)
@@ -243,6 +283,11 @@ void * __cxa_allocate_dependent_exception () {
 //  This function shall free a dependent_exception.
 //  It does not affect the reference count of the primary exception.
 void __cxa_free_dependent_exception (void * dependent_exception) {
+#if defined(__WINCE__)
+    if (__wince_eh_free_delegate != nullptr &&
+        __wince_eh_free_delegate(1, dependent_exception))
+        return;
+#endif
     __aligned_free_with_fallback(dependent_exception);
 }
 

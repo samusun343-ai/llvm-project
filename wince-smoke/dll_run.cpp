@@ -49,6 +49,22 @@
 //         (ctor count advances or image is fresh), exports work,
 //         second unload runs atexit again
 //
+// Stage D2 cross-boundary exceptions (design/dll.md; the exe is
+// the unwind hub, crt/unwind_hub.h).  A second DLL image
+// (wince_dll_test2.dll, same source with -DDLL2_BUILD) is loaded
+// for the DLL->DLL cases.  WinceCrossError is defined identically
+// in every image; catch matching is by mangled name (COFF
+// non-unique RTTI), not typeinfo pointer identity.
+//   0x200 DLL throw -> exe catch (typed, DLL Guard dtor ran,
+//         hub state 2 = registered + eh delegation, uncaught
+//         count back to 0 on both sides)
+//   0x400 exe throw -> DLL catch (exe callback throws, DLL export
+//         catches it, exe Guard dtor ran)
+//   0x800 DLL2 throw -> DLL1 catch and DLL1 throw -> DLL2 catch,
+//         DLL2 hub state 2, DLL2 unloads cleanly
+//   0x1000 DLL catch + rethrow (throw;) -> exe catch, then
+//         std::current_exception/rethrow_exception in the exe
+//
 // Verdict in \Storage Card\RESULT-DLL.TXT, last line authoritative:
 //   DLL DONE pass=<0|1> fail_mask=0x<hex>
 // The DLL's atexit handler appends to RESULT-DLL-ATEXIT.TXT; the exe
@@ -61,15 +77,24 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <cstring>
 
 #include "wince_api.h" /* coredll declarations, plain C types */
 
+/* Thrown across image boundaries in the D2 checks.  Identical
+ * definition (hence identical mangled name) in exe, DLL1 and DLL2;
+ * that name equality is what catch matching uses. */
+struct WinceCrossError {
+  int code;
+};
+
 #ifdef DLL_BUILD
 
 extern "C" char __ImageBase;
 extern "C" int __wince_exidx_state; /* crt0_dll.c */
+extern "C" volatile int __wince_unwind_hub_state; /* crt0_dll.c */
 
 namespace {
 
@@ -219,6 +244,48 @@ extern "C" DLL_EXPORT int wince_dll_alloc_checksum(int n) {
   return (int)(sum + sum2);
 }
 
+/* --- Stage D2 cross-boundary exports --- */
+
+extern "C" DLL_EXPORT int wince_dll_hub_state() {
+  return __wince_unwind_hub_state;
+}
+
+extern "C" DLL_EXPORT int wince_dll_dtor_count() { return dtor_log_count; }
+
+extern "C" DLL_EXPORT int wince_dll_uncaught() {
+  return std::uncaught_exceptions();
+}
+
+/* Throw out of the DLL: no catch in this image.  The Guard
+ * destructor must run during the cross-boundary unwind. */
+extern "C" DLL_EXPORT int wince_dll_throw_cross(int x) {
+  Guard g;
+  throw WinceCrossError{x};
+}
+
+/* Call a foreign function (exe callback or sibling DLL export)
+ * and catch its WinceCrossError here.  +2000 marks "caught in
+ * this DLL" so the exe can tell where the catch happened. */
+extern "C" DLL_EXPORT int wince_dll_call_thrower(int (*fn)(int), int x) {
+  try {
+    return fn(x);
+  } catch (const WinceCrossError &e) {
+    return e.code + 2000;
+  } catch (...) {
+    return -777777;
+  }
+}
+
+/* Catch in this DLL and rethrow with throw; -- exercises the
+ * shared __cxa_eh_globals caught stack across the boundary. */
+extern "C" DLL_EXPORT int wince_dll_catch_rethrow(int (*fn)(int), int x) {
+  try {
+    return fn(x);
+  } catch (const WinceCrossError &) {
+    throw;
+  }
+}
+
 #else /* exe side */
 
 static const char result_path[] = "\\Storage Card\\RESULT-DLL.TXT";
@@ -249,6 +316,18 @@ typedef int (*add_fn)(int, int);
 typedef int (*one_fn)(int);
 typedef unsigned (*state_fn)();
 typedef int (*zero_fn)();
+typedef int (*call_thrower_fn)(int (*)(int), int);
+
+/* exe-side thrower for the 0x400 check: the DLL export calls this
+ * back and must catch WinceCrossError in the DLL image. */
+static int exe_dtor_count;
+struct ExeGuard {
+  ~ExeGuard() { ++exe_dtor_count; }
+};
+static int exe_thrower(int x) {
+  ExeGuard g;
+  throw WinceCrossError{x};
+}
 
 static void stage(const char *name) {
   std::fprintf(out, "DLL stage %s\n", name);
@@ -410,6 +489,154 @@ int main() {
   std::fflush(out);
   if (got_sum != expected)
     fail_mask |= 0x020;
+
+  /* --- Stage D2 cross-boundary exceptions (0x200..0x1000) --- */
+  zero_fn hub_state_fn =
+      (zero_fn)GetProcAddressA(mod, "wince_dll_hub_state");
+  zero_fn dtor_count_fn =
+      (zero_fn)GetProcAddressA(mod, "wince_dll_dtor_count");
+  zero_fn dll_uncaught_fn =
+      (zero_fn)GetProcAddressA(mod, "wince_dll_uncaught");
+  one_fn throw_cross =
+      (one_fn)GetProcAddressA(mod, "wince_dll_throw_cross");
+  call_thrower_fn call_thrower =
+      (call_thrower_fn)GetProcAddressA(mod, "wince_dll_call_thrower");
+  call_thrower_fn catch_rethrow =
+      (call_thrower_fn)GetProcAddressA(mod, "wince_dll_catch_rethrow");
+  int hub_state = hub_state_fn ? hub_state_fn() : -1;
+  std::fprintf(out, "DLL info hub_state=%d throw_cross=%p\n", hub_state,
+               (void *)(std::uintptr_t)throw_cross);
+  std::fflush(out);
+
+  /* 0x200: DLL throw -> exe catch. */
+  stage("cross-dll-to-exe");
+  {
+    int dtor_before = dtor_count_fn ? dtor_count_fn() : -1;
+    int caught = -1;
+    try {
+      if (throw_cross)
+        throw_cross(31);
+    } catch (const WinceCrossError &e) {
+      caught = e.code;
+    } catch (...) {
+      caught = -2;
+    }
+    int dtor_after = dtor_count_fn ? dtor_count_fn() : -1;
+    int dll_uncaught = dll_uncaught_fn ? dll_uncaught_fn() : -1;
+    std::fprintf(out,
+                 "DLL info cross dll->exe caught=%d dtor %d->%d "
+                 "uncaught exe=%d dll=%d\n",
+                 caught, dtor_before, dtor_after,
+                 std::uncaught_exceptions(), dll_uncaught);
+    std::fflush(out);
+    if (hub_state != 2 || caught != 31 || dtor_after != dtor_before + 1 ||
+        std::uncaught_exceptions() != 0 || dll_uncaught != 0)
+      fail_mask |= 0x200;
+  }
+
+  /* 0x400: exe throw -> DLL catch (callback into the exe). */
+  stage("cross-exe-to-dll");
+  {
+    int dtor_before = exe_dtor_count;
+    int rc = call_thrower ? call_thrower(exe_thrower, 41) : -1;
+    std::fprintf(out, "DLL info cross exe->dll rc=%d dtor %d->%d\n", rc,
+                 dtor_before, exe_dtor_count);
+    std::fflush(out);
+    if (rc != 2041 || exe_dtor_count != dtor_before + 1 ||
+        std::uncaught_exceptions() != 0)
+      fail_mask |= 0x400;
+  }
+
+  /* 0x800: DLL -> DLL, both directions, via a second DLL image
+   * sitting next to the exe like the first. */
+  stage("cross-dll-to-dll-load");
+  static WCHAR dll2_path[512];
+  static const WCHAR bare_name2[] = {'w', 'i', 'n', 'c', 'e', '_', 'd', 'l',
+                                     'l', '_', 't', 'e', 's', 't', '2', '.',
+                                     'd', 'l', 'l', 0};
+  int dll2_path_ok = 0;
+  if (dll_path_ok) {
+    int last_sep = -1;
+    for (int i = 0; exe_path[i]; ++i)
+      if (exe_path[i] == '\\' || exe_path[i] == '/')
+        last_sep = i;
+    int j = 0;
+    for (int i = 0; i <= last_sep; ++i)
+      dll2_path[j++] = exe_path[i];
+    for (int i = 0; bare_name2[i]; ++i)
+      dll2_path[j++] = bare_name2[i];
+    dll2_path[j] = 0;
+    dll2_path_ok = last_sep >= 0;
+  }
+  HMODULE mod_dll2 = dll2_path_ok ? LoadLibraryW(dll2_path) : nullptr;
+  std::fprintf(out, "DLL info dll2 load mod=%p err=%lu\n",
+               (void *)mod_dll2, (unsigned long)GetLastError());
+  std::fflush(out);
+  if (mod_dll2 == nullptr) {
+    fail_mask |= 0x800;
+    fail_mask |= 0x1000;
+  } else {
+    zero_fn hub_state2_fn =
+        (zero_fn)GetProcAddressA(mod_dll2, "wince_dll_hub_state");
+    one_fn throw_cross2 =
+        (one_fn)GetProcAddressA(mod_dll2, "wince_dll_throw_cross");
+    call_thrower_fn call_thrower2 =
+        (call_thrower_fn)GetProcAddressA(mod_dll2, "wince_dll_call_thrower");
+    int hub_state2 = hub_state2_fn ? hub_state2_fn() : -1;
+    stage("cross-dll2-to-dll1");
+    int rc_a = (call_thrower && throw_cross2)
+                   ? call_thrower(throw_cross2, 52)
+                   : -1;
+    stage("cross-dll1-to-dll2");
+    int rc_b = (call_thrower2 && throw_cross)
+                   ? call_thrower2(throw_cross, 53)
+                   : -1;
+    std::fprintf(out,
+                 "DLL info cross dll2->dll1 rc=%d dll1->dll2 rc=%d "
+                 "hub_state2=%d uncaught=%d\n",
+                 rc_a, rc_b, hub_state2, std::uncaught_exceptions());
+    std::fflush(out);
+    if (hub_state2 != 2 || rc_a != 2052 || rc_b != 2053 ||
+        std::uncaught_exceptions() != 0)
+      fail_mask |= 0x800;
+
+    /* 0x1000: DLL1 catches DLL2's throw and rethrows (throw;);
+     * the exe catches it, then current_exception/rethrow. */
+    stage("cross-rethrow");
+    int caught = -1;
+    std::exception_ptr saved;
+    try {
+      if (catch_rethrow && throw_cross2)
+        catch_rethrow(throw_cross2, 64);
+    } catch (const WinceCrossError &e) {
+      caught = e.code;
+      saved = std::current_exception();
+    } catch (...) {
+      caught = -2;
+    }
+    int recaught = -1;
+    try {
+      if (saved)
+        std::rethrow_exception(saved);
+    } catch (const WinceCrossError &e) {
+      recaught = e.code;
+    } catch (...) {
+      recaught = -2;
+    }
+    std::fprintf(out, "DLL info cross rethrow caught=%d recaught=%d\n",
+                 caught, recaught);
+    std::fflush(out);
+    if (caught != 64 || recaught != 64 ||
+        std::uncaught_exceptions() != 0)
+      fail_mask |= 0x1000;
+
+    stage("cross-dll2-unload");
+    int frees_dll2 = unload_fully(mod_dll2, bare_name2);
+    std::fprintf(out, "DLL info dll2 frees=%d\n", frees_dll2);
+    std::fflush(out);
+    if (frees_dll2 < 1)
+      fail_mask |= 0x800;
+  }
 
   /* 0x040: delay-load name import, first call.  The module is
    * already loaded by full path; the helper LoadLibraryW's it by

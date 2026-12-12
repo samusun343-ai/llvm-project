@@ -119,6 +119,16 @@ extern char __exidx_end;
 // entry that range is unbounded in the table itself.
 extern char __wince_text_start;
 extern char __wince_text_end;
+
+// Cross-image unwind registry (stage D2, wince-sysroot/crt/
+// unwind_hub.h): defined by the crt of whichever image this
+// libunwind copy is linked into -- the exe scans its registry of
+// registered images, a DLL forwards to the exe hub.  Weak so a
+// libunwind linked without our crt keeps the single-image
+// behaviour below.
+extern "C" __attribute__((weak)) int
+__wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
+                      uintptr_t *exidx_end);
 #endif
 
 #elif defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND) && defined(_WIN32) && \
@@ -575,8 +585,25 @@ inline bool LocalAddressSpace::findUnwindSections(
   // the cursor mark the frame _unwindInfoMissing, which is the
   // normal end-of-stack condition for every caller.
   if (targetAddr < (uintptr_t)(&__wince_text_start) ||
-      targetAddr >= (uintptr_t)(&__wince_text_end))
+      targetAddr >= (uintptr_t)(&__wince_text_end)) {
+    // Stage D2: the PC may belong to another registered image
+    // (the exe, a sibling DLL) whose .exidx the exe hub registry
+    // knows.  Returning that table lets exception propagation and
+    // _Unwind_Backtrace cross image boundaries; each frame's
+    // personality/LSDA are still read from its own image through
+    // prel31/TARGET2 relative references.  Unregistered PCs
+    // (coredll, loader) keep the end-of-stack behaviour above.
+    uintptr_t foreign_start = 0, foreign_end = 0;
+    if (__wince_unwind_lookup != nullptr &&
+        __wince_unwind_lookup((uintptr_t)targetAddr, &foreign_start,
+                              &foreign_end) &&
+        foreign_start != 0 && foreign_end > foreign_start) {
+      info.arm_section = foreign_start;
+      info.arm_section_length = (size_t)(foreign_end - foreign_start);
+      return true;
+    }
     return false;
+  }
 #endif
   // Bare metal is statically linked, so no need to ask the dynamic loader
   info.arm_section =        (uintptr_t)(&__exidx_start);

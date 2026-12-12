@@ -1,5 +1,8 @@
 #!/bin/sh
-# Build wince_dll_test.dll + dll-run.exe: dll_run.cpp in both modes
+# Build wince_dll_test.dll + wince_dll_test2.dll + dll-run.exe:
+# dll_run.cpp in both modes (DLL2 is the same DLL source with
+# -DDLL2_BUILD, for the stage D2 DLL->DLL cross-boundary exception
+# checks; the exe loads both by full path)
 # (design/compiler-gaps.md chapter 4 stage D1, design/dll.md).
 #
 # The DLL link exercises the driver -shared path as far as the
@@ -122,6 +125,23 @@ test -e "$OUT_DIR/wince_dll_test.lib" || {
   exit 1
 }
 
+# DLL2: same source, second image.  No import library is used (the
+# exe resolves everything with GetProcAddressA), but -shared still
+# produces one; the .def LIBRARY name must match the output name.
+# shellcheck disable=SC2086
+"$CLANG" $TARGET $INCLUDES -std=c++20 -funwind-tables -Wall -Wextra \
+  -DDLL_BUILD -DDLL2_BUILD \
+  -c "$SCRIPT_DIR/dll_run.cpp" -o "$OUT_DIR/dll_test2.o"
+# shellcheck disable=SC2086
+"$CLANG" $TARGET -shared -nostdlib -nostartfiles -fuse-ld=lld \
+  -o "$OUT_DIR/wince_dll_test2.dll" \
+  "$OUT_DIR/dll_test2.o" "$SCRIPT_DIR/wince_dll2.def" $CRT0_DLL_OBJ \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
+  "$CRT_LIB" "$LIBC_LIB" \
+  "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
+  -Wl,--entry,DllMainCRTStartup
+
 # Exe: delay-load name import from the self-built DLL.
 # shellcheck disable=SC2086
 "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
@@ -138,6 +158,10 @@ test -e "$OUT_DIR/wince_dll_test.lib" || {
 # Static shape: DLL header/exports/reloc/exidx, exe delay directory
 # naming the self-built DLL.
 python3 "$SCRIPT_DIR/check_dll_pe.py" "$OUT_DIR/wince_dll_test.dll"
+python3 "$SCRIPT_DIR/check_dll_pe.py" "$OUT_DIR/wince_dll_test2.dll"
+# The exe must export the D2 unwind hub (crt0.c dllexport) or DLLs
+# cannot register; check that statically here.
+python3 "$SCRIPT_DIR/check_dll_pe.py" --hub-exe "$OUT_DIR/dll-run.exe"
 python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/dll-run.exe" \
   wince_dll_test.dll
 
@@ -167,4 +191,4 @@ else
        "archive has no crt0_dll.o yet; see design/dll.md)"
 fi
 
-echo "built $OUT_DIR/wince_dll_test.dll $OUT_DIR/dll-run.exe"
+echo "built $OUT_DIR/wince_dll_test.dll $OUT_DIR/wince_dll_test2.dll $OUT_DIR/dll-run.exe"
