@@ -124,7 +124,8 @@ wint_t towctrans(wint_t c, wctrans_t desc) {
   return c;
 }
 
-/* *_l variants: C locale only (see locale.h). */
+/* *_l variants: classification is the same in every built-in
+ * locale (see locale.h). */
 #define WCTYPE_L(name)                                                         \
   int name##_l(wint_t c, locale_t locale) {                                    \
     (void)locale;                                                              \

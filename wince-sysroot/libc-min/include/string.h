@@ -38,7 +38,8 @@ int strerror_r(int errnum, char *buf, size_t buflen);
 char *strtok(char *__restrict__ str, const char *__restrict__ delim);
 char *strtok_r(char *__restrict__ str, const char *__restrict__ delim,
                char **__restrict__ saveptr);
-/* C locale only: collation is byte order. */
+/* Collation is byte/code-point order in every built-in locale
+ * (no UCA tailoring; see locale.h). */
 int strcoll(const char *s1, const char *s2);
 size_t strxfrm(char *__restrict__ dest, const char *__restrict__ src,
                size_t n);

@@ -33,6 +33,7 @@ void Sleep(unsigned ms){(void)ms;}
 unsigned GetTickCount(void){return 123456;}
 int QueryPerformanceCounter(long long*c){*c=123456789;return 1;}
 int QueryPerformanceFrequency(long long*f){*f=1000000;return 1;}
+unsigned GetTimeZoneInformation(void*info){(void)info;return 0xFFFFFFFFu;} /* no device zone: UTC */
 void GetSystemTimeAsFileTime(void*ft){ /* 2026-12-12 00:00:00 UTC = unix 1797033600 */
   unsigned long long ticks=(1797033600ULL+11644473600ULL)*10000000ULL;
   ((unsigned*)ft)[0]=(unsigned)ticks; ((unsigned*)ft)[1]=(unsigned)(ticks>>32); }

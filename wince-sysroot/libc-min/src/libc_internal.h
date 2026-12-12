@@ -87,6 +87,43 @@ int __wince_unlink_resolved(const char *resolved);
 int __wince_move_file_resolved(const char *old_resolved,
                                const char *new_resolved);
 
+/* locale.c: built-in locale data (C/POSIX, en_US, ja_JP; UTF-8).
+ * One row per supported locale; a locale_t picks a row per category.
+ * time.c (strftime) and locale.c (localeconv/nl_langinfo) read the
+ * row for their category through __wince_locale_data_for: loc NULL
+ * means the calling thread's locale (uselocale) or the global one
+ * when no thread locale is set; LC_GLOBAL_LOCALE always means the
+ * global locale (setlocale). */
+#include <locale.h>
+struct __wince_locale_data {
+  const char *name; /* canonical: "C", "en_US.UTF-8", "ja_JP.UTF-8" */
+  const char *decimal_point;
+  const char *thousands_sep;
+  const char *grouping;
+  const char *int_curr_symbol;
+  const char *currency_symbol;
+  const char *mon_decimal_point;
+  const char *mon_thousands_sep;
+  const char *mon_grouping;
+  const char *positive_sign;
+  const char *negative_sign;
+  char int_frac_digits, frac_digits;
+  char p_cs_precedes, p_sep_by_space, n_cs_precedes, n_sep_by_space;
+  char p_sign_posn, n_sign_posn;
+  char int_p_cs_precedes, int_p_sep_by_space;
+  char int_n_cs_precedes, int_n_sep_by_space;
+  char int_p_sign_posn, int_n_sign_posn;
+  const char *day[7];    /* Sunday first */
+  const char *abday[7];
+  const char *mon[12];
+  const char *abmon[12];
+  const char *am_str, *pm_str;
+  const char *d_t_fmt, *d_fmt, *t_fmt, *t_fmt_ampm;
+  const char *yesexpr, *noexpr, *crncystr;
+};
+const struct __wince_locale_data *__wince_locale_data_for(locale_t loc,
+                                                          int category);
+
 /* stdio.c */
 void __wince_stdio_fini(void);
 

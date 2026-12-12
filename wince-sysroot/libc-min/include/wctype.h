@@ -4,13 +4,13 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * Wide classification for the C locale plus the Unicode ranges that
- * are unambiguous without a locale database: ASCII classes, and
- * iswalpha/iswprint covering non-ASCII letters by excluding the
- * known non-printing blocks (controls, surrogates, unassigned planes
- * are not modelled).  towlower/towupper handle ASCII and Latin-1.
- * Full Unicode tables arrive with a real locale/unicode phase; the
- * limits here are documented rather than hidden.
+ * Wide classification, the same for every built-in locale
+ * (C/en_US/ja_JP): ASCII classes, and iswalpha/iswprint covering
+ * non-ASCII letters by block range (kana/kanji/hangul included;
+ * controls and surrogates excluded, unassigned planes not
+ * modelled).  towlower/towupper handle ASCII and Latin-1.  This
+ * is a range approximation, not a full Unicode table; the limits
+ * are documented rather than hidden.
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_WCTYPE_H

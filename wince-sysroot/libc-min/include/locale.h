@@ -4,15 +4,17 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * C/POSIX locale only: coredll exports no setlocale/localeconv
- * (checked against the device-generated def, read-only) and there is
- * no locale database on the device.  setlocale() accepts "C", "POSIX"
- * and "" (which resolves to "C" -- there is no environment locale to
- * inherit) and rejects everything else with NULL, so callers that
- * require a real locale fail visibly instead of formatting wrongly.
- * The POSIX *_l / newlocale surface that libc++ localization needs
- * is a later phase (see design/libcxx.md); it is not declared here
- * until it is implemented.
+ * Built-in locales, no database files: "C"/"POSIX", "en_US" and
+ * "ja_JP", all UTF-8 (a ".UTF-8"/".utf8" suffix is accepted; any
+ * other name or codeset is rejected with NULL so callers fail
+ * visibly instead of silently formatting as C).  "" resolves
+ * through LC_ALL / LC_<category> / LANG (setenv is the only source;
+ * WinCE has no environment block), defaulting to "C".  coredll
+ * exports no setlocale/localeconv (checked against the
+ * device-generated def, read-only), so this is all in src/locale.c.
+ * LC_CTYPE classification and collation (code-point order) are the
+ * same for every built-in locale; LC_MESSAGES is YESEXPR/NOEXPR
+ * only.  See design/locale.md.
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_LOCALE_H
@@ -60,10 +62,10 @@ struct lconv {
 char *setlocale(int category, const char *locale);
 struct lconv *localeconv(void);
 
-/* POSIX locale objects (Phase 3a): only the C/POSIX locale exists,
- * so every locale_t is that locale; newlocale rejects other names
- * with NULL/EINVAL instead of silently substituting.  This is the
- * surface libc++ localization is built on. */
+/* POSIX locale objects: one built-in locale row per category.
+ * newlocale rejects unknown names with NULL/ENOENT instead of
+ * silently substituting.  This is the surface libc++ localization
+ * is built on. */
 typedef struct __wince_locale *locale_t;
 #define LC_COLLATE_MASK (1 << LC_COLLATE)
 #define LC_CTYPE_MASK (1 << LC_CTYPE)

@@ -33,6 +33,10 @@ Assemble a sysroot from build outputs with `package-sysroot.sh`
     libclang_rt.builtins.a       compiler-rt builtins (AEABI, emutls, atomics)
     libm.a libpthread.a libdl.a librt.a
                                  empty stubs; merged into libc.a
+  share/zoneinfo/                public: tzfile database (optional;
+                                 copy to \Storage Card\zoneinfo on
+                                 device, or point TZDIR at it --
+                                 see design/locale.md)
   device/                        DEVICE-SPECIFIC, not in the public package
     include/                     generated SDK headers for one device
     lib/coredll.lib  lib/ws2.lib ordinal import libraries for one device

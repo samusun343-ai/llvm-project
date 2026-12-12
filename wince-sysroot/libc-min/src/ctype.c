@@ -30,7 +30,8 @@ int isblank(int c) { return c == ' ' || c == '\t'; }
 int toupper(int c) { return islower(c) ? c - 'a' + 'A' : c; }
 int tolower(int c) { return isupper(c) ? c - 'A' + 'a' : c; }
 
-/* *_l variants: C locale only (see locale.h). */
+/* *_l variants: classification is the same in every built-in
+ * locale (see locale.h). */
 #define CTYPE_L(name)                                                          \
   int name##_l(int c, locale_t locale) {                                       \
     (void)locale;                                                              \

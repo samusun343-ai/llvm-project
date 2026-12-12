@@ -8,10 +8,17 @@
  * device-generated def, read-only), so this surface is implemented in
  * src/time.c on top of GetSystemTimeAsFileTime (wall clock),
  * QueryPerformanceCounter/Frequency (monotonic) and GetTickCount
- * (fallback).  There is no time-zone database on the device yet:
- * localtime() is UTC and tzname is {"UTC","UTC"}; that limitation is
- * deliberate and documented rather than silently wrong offsets.
- * time_t is 64-bit so the 2038 boundary does not apply.
+ * (fallback).  time_t is 64-bit so the 2038 boundary does not apply.
+ *
+ * Time zones: tzset() reads the TZ environment variable -- a POSIX
+ * TZ string ("JST-9", "EST5EDT,M3.2.0/2,M11.1.0/2"), or a tzfile
+ * (zoneinfo) name looked up under TZDIR, \Storage Card\zoneinfo,
+ * then \zoneinfo (a leading ':' is stripped; an absolute path is
+ * read as-is).  With TZ unset the device zone comes from
+ * GetTimeZoneInformation @27; TZ="" or an unparseable value means
+ * UTC.  localtime/mktime/ctime/strftime %Z/%z and
+ * tzname/timezone/daylight all follow the selected zone.
+ * strftime names/formats follow LC_TIME (see locale.h).
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_TIME_H
@@ -89,8 +96,8 @@ size_t strftime_l(char *__restrict__ s, size_t maxsize,
                   const char *__restrict__ format,
                   const struct tm *__restrict__ tm, locale_t locale);
 
-/* MSVC CRT names (design/msvc.md).  localtime is UTC here, so
- * _timezone/_daylight stay 0 and _tzname is {"UTC","UTC"}. */
+/* MSVC CRT names (design/msvc.md); mirrors of the POSIX variables,
+ * updated by tzset. */
 extern long _timezone;
 extern int _daylight;
 extern char *_tzname[2];

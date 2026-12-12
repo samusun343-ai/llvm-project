@@ -4,7 +4,9 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * C locale only. Locale-aware classification arrives with LLVM libc.
+ * ASCII classification; the same for every built-in locale
+ * (C/en_US/ja_JP, see locale.h).  Wide classification is in
+ * wctype.h.
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_CTYPE_H

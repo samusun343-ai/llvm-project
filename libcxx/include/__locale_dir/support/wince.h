@@ -30,12 +30,12 @@
 #endif
 
 // WinCE locale support: the sysroot libc implements the POSIX
-// locale_t surface (newlocale/uselocale/*_l, langinfo) with the
-// C/POSIX locale only -- there is no locale database on the device
-// and coredll exports no setlocale.  Names other than "C"/"POSIX"/""
-// are rejected by newlocale/setlocale, so std::locale("...") for a
-// real locale throws instead of silently formatting as C.  The
-// internal encoding is UTF-8, wchar_t is UTF-16.
+// locale_t surface (newlocale/uselocale/*_l, langinfo) with
+// built-in C/POSIX, en_US and ja_JP locales (all UTF-8; no database
+// files, coredll exports no setlocale).  Any other name is rejected
+// by newlocale/setlocale, so std::locale("...") for an unsupported
+// locale throws instead of silently formatting as C.  The internal
+// encoding is UTF-8, wchar_t is UTF-16.
 
 _LIBCPP_BEGIN_NAMESPACE_STD
 namespace __locale {

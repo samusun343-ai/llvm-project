@@ -160,6 +160,29 @@ typedef struct _WINCE_FILETIME {
 WINCE_API void GetSystemTimeAsFileTime(WINCE_FILETIME *ft); /* @2536 */
 WINCE_API BOOL QueryPerformanceCounter(int64_t *count);     /* @538  */
 WINCE_API BOOL QueryPerformanceFrequency(int64_t *freq);    /* @539  */
+/* Device time zone (libc-min/src/time.c tzset fallback when TZ is
+ * unset).  SYSTEMTIME / TIME_ZONE_INFORMATION use the standard Win32
+ * contract layout (same basis as WIN32_FIND_DATAW below): Bias and
+ * the Standard/Daylight biases are minutes added to local time to
+ * get UTC; StandardDate/DaylightDate wDay is the occurrence within
+ * the month (1..5, 5 = last), wMonth 0 means no DST.  The return
+ * value is TIME_ZONE_ID_UNKNOWN/STANDARD/DAYLIGHT (0/1/2) or
+ * 0xFFFFFFFF on failure.  Field layout is QEMU-unverified. */
+typedef struct _WINCE_SYSTEMTIME {
+  uint16_t year, month, day_of_week, day;
+  uint16_t hour, minute, second, milliseconds;
+} WINCE_SYSTEMTIME;
+typedef struct _WINCE_TIME_ZONE_INFORMATION {
+  int32_t bias;
+  uint16_t standard_name[32];
+  WINCE_SYSTEMTIME standard_date;
+  int32_t standard_bias;
+  uint16_t daylight_name[32];
+  WINCE_SYSTEMTIME daylight_date;
+  int32_t daylight_bias;
+} WINCE_TIME_ZONE_INFORMATION;
+WINCE_API DWORD GetTimeZoneInformation(
+    WINCE_TIME_ZONE_INFORMATION *info); /* @27 */
 WINCE_API void OutputDebugStringW(const WCHAR *str);      /* @541  */
 
 /* --- errors --- */

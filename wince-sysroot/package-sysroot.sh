@@ -47,7 +47,13 @@ LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
 
 LIB_DIR="$OUT/lib/$TRIPLE"
 mkdir -p "$OUT/include/c++/v1" "$LIB_DIR" \
-         "$OUT/device/include" "$OUT/device/lib" "$OUT/device/def"
+         "$OUT/device/include" "$OUT/device/lib" "$OUT/device/def" \
+         "$OUT/share/zoneinfo"
+# share/zoneinfo is the public tzfile database location (IANA data,
+# not device data).  It ships empty here; whoever packages a
+# release drops tzfiles in, and on device they are copied to
+# \Storage Card\zoneinfo (or TZDIR points at them).  POSIX TZ
+# strings and the device zone work without any files.
 
 # Headers: the bootstrap headers in include/ first (assert.h,
 # inttypes.h, stdint.h only exist there), then the real libc

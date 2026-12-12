@@ -140,6 +140,7 @@ EXPORTS
   LocalFileTimeToFileTime @22 NONAME
   GetLocalTime @23 NONAME
   GetSystemTime @25 NONAME
+  GetTimeZoneInformation @27 NONAME
   HeapCreate @44 NONAME
   HeapDestroy @45 NONAME
   HeapValidate @51 NONAME

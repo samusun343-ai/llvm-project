@@ -4,8 +4,9 @@
  * See https://llvm.org/LICENSE.txt for license information.
  * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
  *
- * C-locale langinfo: CODESET is "UTF-8" (the internal encoding),
- * day/month names and formats match strftime in src/time.c.
+ * langinfo for the built-in locales (src/locale.c): CODESET is
+ * "UTF-8" (the internal encoding); day/month names and formats are
+ * the LC_TIME row's, matching strftime in src/time.c.
  *
  *===----------------------------------------------------------------------===*/
 #ifndef _WINCE_LIBCMIN_LANGINFO_H
