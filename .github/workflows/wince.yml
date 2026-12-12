@@ -320,7 +320,8 @@ jobs:
             build-sysroot/locale.o build-sysroot/math.o \
             build-sysroot/scanf.o build-sysroot/time.o \
             build-sysroot/wctype.o \
-            build-sysroot/pthread.o build-sysroot/posix.o
+            build-sysroot/pthread.o build-sysroot/posix.o \
+            build-sysroot/socket.o
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -576,6 +577,31 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" posix-run-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/posix-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/posix-run.exe
+      # Phase 2c: socket layer over ws2.dll (loopback self-check).
+      - name: Build socket-run (BSD sockets over ws2)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-socket-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/socket-run.exe | tee socket-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" socket-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" socket-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" socket-run-readobj.txt
+          grep -q "Name: ws2.dll" socket-run-readobj.txt
+          for ord in 8 17 38 47 48 49 50 51 52 55 56 57 62 63 70 71 \
+                     74 75 76 77 78 80 81 82; do
+            grep -Eq "Symbol: +\(${ord}\)" socket-run-readobj.txt \
+              || { echo "socket-run missing ws2 ordinal $ord"; exit 1; }
+          done
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/socket-run.exe > socket-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" socket-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/socket-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/socket-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -601,4 +627,5 @@ jobs:
             build-sysroot/cxx-run.exe
             build-sysroot/pthread-run.exe
             build-sysroot/posix-run.exe
+            build-sysroot/socket-run.exe
             libcxx-nm.txt
