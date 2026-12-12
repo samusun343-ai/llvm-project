@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build delay-run.exe + delay-fail-run.exe: delay_run.cpp (ws2.dll
 # delay-loaded; DELAY_FAIL_MODE variant imports from a nonexistent
-# DLL) + crt0 + libc-min (socket layer over ws2.dll) + libc++ +
+# DLL) + crt0 + libc (libc-min by default, LLVM libc with
+# LIBC_FLAVOR=llvm; socket layer over ws2.dll either way) + libc++ +
 # libc++abi + libunwind + compiler-rt builtins + coredll/ws2 import
 # libraries.  Delay-load sample; see design/delayload.md.
 #
@@ -30,6 +31,21 @@
 #   CRT_LIB   libwince-crt.a      (default: build-sysroot/libwince-crt.a)
 #   LIBC_LIB  libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   OUT_DIR   output directory    (default: build-sysroot)
+#   LIBC_FLAVOR libc-min (default) | llvm -- which C library to
+#             compile against and link (design/libc-migration.md
+#             section 15).  llvm uses the generated headers plus
+#             the WinCE extension headers (ext-include, then
+#             libc-min/include for windows.h/io.h/... only, the
+#             packaged-sysroot order) and links libc.a + libm.a;
+#             libc-min is exactly the historical link.
+#   LLVM_LIBC_A   LLVM libc archive (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/lib/libc.a)
+#   LLVM_LIBM_A   LLVM libm archive (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/lib/libm.a)
+#   LLVM_LIBC_INC generated LLVM libc headers (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/include)
+#   OUT_SUFFIX  appended to the output exe name(s), e.g. -llvm
+#             for the parallel LLVM libc build (default: empty)
 #
 # __delayLoadHelper2 lives in wince-sysroot/crt/delayimp.c.  The crt
 # archive member list is explicit in CI, so until delayimp.o is
@@ -48,6 +64,35 @@ CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
 OUT_DIR=${OUT_DIR:-build-sysroot}
+
+# C library flavor (see header): LIBC_LIBS / LIBC_INC_FLAGS are
+# the only places the two flavors differ on compile/link lines.
+LIBC_FLAVOR=${LIBC_FLAVOR:-libc-min}
+LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
+LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
+LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
+OUT_SUFFIX=${OUT_SUFFIX:-}
+case "$LIBC_FLAVOR" in
+  libc-min)
+    LIBC_LIBS="$LIBC_LIB"
+    LIBC_INC_FLAGS="-I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include"
+    WS2_LIBS=""
+    DELAY_WS2_FLAG=""
+    ;;
+  llvm)
+    [ -f "$LLVM_LIBC_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_A: $LLVM_LIBC_A" >&2; exit 1; }
+    [ -f "$LLVM_LIBM_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBM_A: $LLVM_LIBM_A" >&2; exit 1; }
+    [ -d "$LLVM_LIBC_INC" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_INC: $LLVM_LIBC_INC" >&2; exit 1; }
+    LIBC_LIBS="$LLVM_LIBC_A $LLVM_LIBM_A"
+    LIBC_INC_FLAGS="-I$LLVM_LIBC_INC -I$SYSROOT_DIR/ext-include -I$SYSROOT_DIR/libc-min/include"
+    # Same for delay-fail: if a pulled LLVM libc member imports
+    # ws2, it must delay-load like delay-run's, not bind eagerly
+    # (and not fail the link for a missing ws2.lib).
+    WS2_LIBS="$OUT_DIR/ws2.lib"
+    DELAY_WS2_FLAG="-Wl,--delayload=ws2.dll"
+    ;;
+  *) echo "LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
+esac
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
 : "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
 : "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
@@ -56,7 +101,7 @@ OUT_DIR=${OUT_DIR:-build-sysroot}
 mkdir -p "$OUT_DIR"
 
 TARGET="-target armv5te-unknown-wince -mfloat-abi=soft"
-INCLUDES="-nostdlibinc -nostdinc++ -I$LIBCXX_INC -I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include -I$SYSROOT_DIR/crt"
+INCLUDES="-nostdlibinc -nostdinc++ -I$LIBCXX_INC $LIBC_INC_FLAGS -I$SYSROOT_DIR/crt"
 
 # Where does __delayLoadHelper2 come from?
 "$NM" "$CRT_LIB" > "$OUT_DIR/crt-nm.txt"
@@ -97,30 +142,30 @@ fi
 
 # shellcheck disable=SC2086
 "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
-  -o "$OUT_DIR/delay-run.exe" \
+  -o "$OUT_DIR/delay-run$OUT_SUFFIX.exe" \
   "$OUT_DIR/delay_run.o" $DELAYIMP_OBJ \
-  "$CRT_LIB" "$LIBC_LIB" \
+  "$CRT_LIB" $LIBC_LIBS \
   "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
-  "$CRT_LIB" "$LIBC_LIB" \
+  "$CRT_LIB" $LIBC_LIBS \
   "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
   -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0 \
   -Wl,--delayload=ws2.dll
 
 # shellcheck disable=SC2086
 "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
-  -o "$OUT_DIR/delay-fail-run.exe" \
+  -o "$OUT_DIR/delay-fail-run$OUT_SUFFIX.exe" \
   "$OUT_DIR/delay_fail_run.o" $DELAYIMP_OBJ \
-  "$CRT_LIB" "$LIBC_LIB" \
+  "$CRT_LIB" $LIBC_LIBS \
   "$LIBCXX" "$LIBCXXABI" "$LIBUNWIND" \
-  "$CRT_LIB" "$LIBC_LIB" \
-  "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/delay_fail.lib" \
+  "$CRT_LIB" $LIBC_LIBS \
+  "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/delay_fail.lib" $WS2_LIBS \
   -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0 \
-  -Wl,--delayload=wince_no_such.dll
+  -Wl,--delayload=wince_no_such.dll $DELAY_WS2_FLAG
 
 # Static shape: delay directory, ARM thunk/tail-merge bytes, even
 # IAT initial values, delay DLL absent from normal imports.
-python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/delay-run.exe" ws2.dll
-python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/delay-fail-run.exe" \
+python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/delay-run$OUT_SUFFIX.exe" ws2.dll
+python3 "$SCRIPT_DIR/check_delay_pe.py" "$OUT_DIR/delay-fail-run$OUT_SUFFIX.exe" \
   wince_no_such.dll
 
-echo "built $OUT_DIR/delay-run.exe $OUT_DIR/delay-fail-run.exe"
+echo "built $OUT_DIR/delay-run$OUT_SUFFIX.exe $OUT_DIR/delay-fail-run$OUT_SUFFIX.exe"

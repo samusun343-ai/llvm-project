@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build python-run.exe: unmodified CPython 3.13.9 (core + minimal
 # builtin modules) + the python_run.c embedded self-check, linked
-# against crt0 + libc-min + compiler-rt builtins + coredll/ws2.
+# against crt0 + libc (libc-min by default, LLVM libc with
+# LIBC_FLAVOR=llvm) + compiler-rt builtins + coredll/ws2.
 # See design/python.md for provenance, licence, the hand-written
 # pyconfig.h/config.c in wince-smoke/python/, and the CI plan.
 #
@@ -24,6 +25,24 @@
 #   CRT_LIB   libwince-crt.a      (default: build-sysroot/libwince-crt.a)
 #   LIBC_LIB  libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   OUT_DIR   output directory    (default: build-sysroot)
+#   LIBC_FLAVOR libc-min (default) | llvm -- which C library to
+#             compile against and link (design/libc-migration.md
+#             section 15).  llvm uses the generated headers plus
+#             the WinCE extension headers (ext-include, then
+#             libc-min/include for windows.h/io.h/... only, the
+#             packaged-sysroot order) and links libc.a + libm.a;
+#             libc-min is exactly the historical link.
+#   LLVM_LIBC_A   LLVM libc archive (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/lib/libc.a)
+#   LLVM_LIBM_A   LLVM libm archive (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/lib/libm.a)
+#   LLVM_LIBC_INC generated LLVM libc headers (LIBC_FLAVOR=llvm;
+#             default: build-llvm-libc/libc/include)
+#   OUT_SUFFIX  appended to the output exe name(s), e.g. -llvm
+#             for the parallel LLVM libc build (default: empty)
+#             Objects land in OUT_DIR/python-obj either way, so
+#             a parallel flavor build recompiles CPython; use a
+#             separate OUT_DIR to keep both object sets.
 #
 # Configuration: POSIX route.  -U_WIN32 keeps CPython out of its
 # MS_WINDOWS path (desktop-width windows.h, nt/_winapi modules,
@@ -40,6 +59,28 @@ DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 OUT_DIR=${OUT_DIR:-build-sysroot}
+
+# C library flavor (see header): LIBC_LIBS / LIBC_INC_FLAGS are
+# the only places the two flavors differ on compile/link lines.
+LIBC_FLAVOR=${LIBC_FLAVOR:-libc-min}
+LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
+LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
+LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
+OUT_SUFFIX=${OUT_SUFFIX:-}
+case "$LIBC_FLAVOR" in
+  libc-min)
+    LIBC_LIBS="$LIBC_LIB"
+    LIBC_INC_FLAGS="-I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include"
+    ;;
+  llvm)
+    [ -f "$LLVM_LIBC_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_A: $LLVM_LIBC_A" >&2; exit 1; }
+    [ -f "$LLVM_LIBM_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBM_A: $LLVM_LIBM_A" >&2; exit 1; }
+    [ -d "$LLVM_LIBC_INC" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_INC: $LLVM_LIBC_INC" >&2; exit 1; }
+    LIBC_LIBS="$LLVM_LIBC_A $LLVM_LIBM_A"
+    LIBC_INC_FLAGS="-I$LLVM_LIBC_INC -I$SYSROOT_DIR/ext-include -I$SYSROOT_DIR/libc-min/include"
+    ;;
+  *) echo "LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
+esac
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
 : "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
 : "${PYTHON_DIR:?set PYTHON_DIR to the extracted Python-3.13.9 tree}"
@@ -94,7 +135,7 @@ freeze encodings.latin_1 "$LIB/encodings/latin_1.py" "$FE/encodings.latin_1.h"
 TARGET="-target armv5te-unknown-wince -mfloat-abi=soft"
 INCLUDES="-nostdlibinc -I$SCRIPT_DIR/python -I$FROZEN_DIR \
   -I$PYTHON_DIR/Include -I$PYTHON_DIR/Include/internal \
-  -I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include"
+  $LIBC_INC_FLAGS"
 DEFINES="-U_WIN32 -DPy_BUILD_CORE -DPy_BUILD_CORE_BUILTIN"
 
 # shellcheck disable=SC2086
@@ -194,9 +235,9 @@ compile "$SCRIPT_DIR/python_run.c" "$OBJ_DIR/python_run.o"
 
 # shellcheck disable=SC2086
 "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
-  -o "$OUT_DIR/python-run.exe" \
+  -o "$OUT_DIR/python-run$OUT_SUFFIX.exe" \
   "$OBJ_DIR/python_run.o" "$OBJ_DIR/config.o" $OBJS \
-  "$CRT_LIB" "$LIBC_LIB" "$LIBUNWIND" "$CRT_LIB" "$LIBC_LIB" \
+  "$CRT_LIB" $LIBC_LIBS "$LIBUNWIND" "$CRT_LIB" $LIBC_LIBS \
   "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
   -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0
-echo "built $OUT_DIR/python-run.exe"
+echo "built $OUT_DIR/python-run$OUT_SUFFIX.exe"

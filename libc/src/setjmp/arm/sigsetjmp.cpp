@@ -14,13 +14,22 @@
 #include "src/setjmp/sigsetjmp_epilogue.h"
 
 namespace LIBC_NAMESPACE_DECL {
+// Thumb-1 carries the explicit target attribute like
+// setjmp/longjmp in this directory (whole-program Thumb build,
+// design/libc-migration.md section 15).
+#if defined(__thumb__) && __ARM_ARCH_ISA_THUMB == 1
+[[gnu::naked, gnu::target("thumb")]]
+#else
 [[gnu::naked]]
+#endif
 LLVM_LIBC_FUNCTION(int, sigsetjmp,
                    ([[maybe_unused]] sigjmp_buf buf,
                     [[maybe_unused]] int savesigs)) {
 #if defined(__thumb__) && __ARM_ARCH_ISA_THUMB == 1
   // Thumb1 does not support the high registers > r7 in stmia, so move them
-  // into lower GPRs first.
+  // into lower GPRs first.  Low-to-low register moves use adds
+  // (the pre-ARMv6 Thumb encoding of mov between low registers is
+  // not assemblable); the flags are dead at each of those points.
   asm(R"(
       tst r1, r1
       bne .Ldosave
@@ -29,10 +38,10 @@ LLVM_LIBC_FUNCTION(int, sigsetjmp,
       str r4, [r0, #%c[extra]]
       mov r4, lr
       str r4, [r0, #%c[retaddr]]
-      mov r4, r0
+      adds r4, r0, #0
       bl %c[setjmp]
-      mov r1, r0
-      mov r0, r4
+      adds r1, r0, #0
+      adds r0, r4, #0
       ldr r4, [r0, #%c[retaddr]]
       mov lr, r4
       ldr r4, [r0, #%c[extra]]
