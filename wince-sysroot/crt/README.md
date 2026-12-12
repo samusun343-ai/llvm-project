@@ -12,6 +12,7 @@
 | `crt0.c` | 共通起動：exidx順序検証→argv構築→libc初期化→`.CRT$XIA..XIZ`→`.CRT$XCA..XCZ`→main/WinMain→`.CRT$XPA..XPZ`→atexit/stdio→`.CRT$XTA..XTZ`→終了コードをローダへ返す |
 | `crt0_main.c` / `crt0_winmain.c` | `mainCRTStartup` / `WinMainCRTStartup`。別オブジェクト＋crt0.cのmain/WinMain weak参照で、mainのみ／WinMainのみのプログラムで他方を要求しない。driverがentryを選ぶ |
 | `argv.c` | argv[0]=GetModuleFileNameW、以降=GetCommandLineWをWindows引用規則で分割しUTF-8化 |
+| `delayimp.c` | delay-load helper `__delayLoadHelper2`（descriptor/INT解釈、ordinal/名前解決、スピンロック、失敗はweakフック`__wince_delay_load_failure`→abort、例外を投げない）。delay-loadを使わないプログラムには引き込まれない。設計は `design/delayload.md` |
 | `utfconv.c/.h` | UTF-16⇔UTF-8自前変換（サロゲート対応、不正はU+FFFD）。libc全体の境界変換に共用 |
 | `ehabi_personality_stub.c` | 暫定。`__aeabi_unwind_cpp_pr0/1/2`→abort。crt archiveには入れず、`../build-hello.sh` が明示リンク。libunwind（Phase 1d-4）着地で外す |
 
