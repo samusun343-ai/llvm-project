@@ -44,6 +44,10 @@ int access(const char *path, int mode);
 char *getcwd(char *buf, size_t size);
 int chdir(const char *path);
 int isatty(int fd);
+/* POSIX _exit (same as _Exit) and pause (sleeps forever: no
+ * asynchronous signal delivery exists to wake it; see signal.h). */
+__attribute__((noreturn)) void _exit(int status);
+int pause(void);
 
 /* Phase 2c POSIX layer (src/posix.c, src/file.c).  Paths are UTF-8
  * with '/' separators; getcwd returns the '/'-separated form. */

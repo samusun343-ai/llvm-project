@@ -349,6 +349,149 @@ int mkstemp(char *templ) {
   return -1;
 }
 
+/* --- Entropy (sys/random.h) ---
+ * rand_s is the device CSPRNG entry point (coredll @2655); each
+ * call yields 32 fresh bits.  There is no fallback: if rand_s
+ * fails, entropy is unavailable and callers must hear about it
+ * (silently substituting rand() would weaken hash seeds and keys
+ * without any signal). */
+static int fill_random(unsigned char *buf, size_t len) {
+  while (len > 0) {
+    unsigned int r = 0;
+    if (rand_s(&r) != 0)
+      return -1;
+    size_t chunk = len < sizeof(r) ? len : sizeof(r);
+    memcpy(buf, &r, chunk);
+    buf += chunk;
+    len -= chunk;
+  }
+  return 0;
+}
+
+int getentropy(void *buf, size_t buflen) {
+  if (buf == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  if (buflen > 256) {
+    errno = EIO;
+    return -1;
+  }
+  if (fill_random((unsigned char *)buf, buflen) != 0) {
+    errno = EIO;
+    return -1;
+  }
+  return 0;
+}
+
+ssize_t getrandom(void *buf, size_t buflen, unsigned int flags) {
+  if (flags & ~(unsigned int)(0x0001 /*GRND_NONBLOCK*/ | 0x0002 /*GRND_RANDOM*/ |
+                              0x0004 /*GRND_INSECURE*/)) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (buf == NULL && buflen > 0) {
+    errno = EFAULT;
+    return -1;
+  }
+  if (fill_random((unsigned char *)buf, buflen) != 0) {
+    errno = EIO;
+    return -1;
+  }
+  return (ssize_t)buflen;
+}
+
+/* --- UUIDs (uuid/uuid.h): version 4 from getentropy --- */
+
+typedef unsigned char uuid_t[16];
+
+int uuid_generate_time_safe(uuid_t out) {
+  if (getentropy(out, 16) != 0) {
+    memset(out, 0, 16);
+    return -1;
+  }
+  out[6] = (unsigned char)((out[6] & 0x0f) | 0x40); /* version 4 */
+  out[8] = (unsigned char)((out[8] & 0x3f) | 0x80); /* variant 10xx */
+  return 0;
+}
+
+void uuid_generate(uuid_t out) { (void)uuid_generate_time_safe(out); }
+void uuid_generate_random(uuid_t out) { (void)uuid_generate_time_safe(out); }
+void uuid_generate_time(uuid_t out) { (void)uuid_generate_time_safe(out); }
+
+void uuid_clear(uuid_t uu) { memset(uu, 0, 16); }
+
+int uuid_is_null(const uuid_t uu) {
+  for (int i = 0; i < 16; ++i)
+    if (uu[i] != 0)
+      return 0;
+  return 1;
+}
+
+int uuid_compare(const uuid_t uu1, const uuid_t uu2) {
+  return memcmp(uu1, uu2, 16);
+}
+
+void uuid_copy(uuid_t dst, const uuid_t src) { memcpy(dst, src, 16); }
+
+static void uuid_unparse_case(const uuid_t uu, char *out, int upper) {
+  static const char lo[] = "0123456789abcdef";
+  static const char hi[] = "0123456789ABCDEF";
+  const char *digits = upper ? hi : lo;
+  int pos = 0;
+  for (int i = 0; i < 16; ++i) {
+    if (i == 4 || i == 6 || i == 8 || i == 10)
+      out[pos++] = '-';
+    out[pos++] = digits[uu[i] >> 4];
+    out[pos++] = digits[uu[i] & 0x0f];
+  }
+  out[pos] = '\0';
+}
+
+void uuid_unparse(const uuid_t uu, char *out) {
+  uuid_unparse_case(uu, out, 0);
+}
+void uuid_unparse_lower(const uuid_t uu, char *out) {
+  uuid_unparse_case(uu, out, 0);
+}
+void uuid_unparse_upper(const uuid_t uu, char *out) {
+  uuid_unparse_case(uu, out, 1);
+}
+
+int uuid_parse(const char *in, uuid_t uu) {
+  if (in == NULL || strlen(in) != 36)
+    return -1;
+  int byte = 0;
+  for (int i = 0; i < 36;) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (in[i] != '-')
+        return -1;
+      ++i;
+      continue;
+    }
+    int hi = -1, lo = -1;
+    for (int k = 0; k < 2; ++k) {
+      char c = in[i + k];
+      int v;
+      if (c >= '0' && c <= '9')
+        v = c - '0';
+      else if (c >= 'a' && c <= 'f')
+        v = c - 'a' + 10;
+      else if (c >= 'A' && c <= 'F')
+        v = c - 'A' + 10;
+      else
+        return -1;
+      if (k == 0)
+        hi = v;
+      else
+        lo = v;
+    }
+    uu[byte++] = (unsigned char)((hi << 4) | lo);
+    i += 2;
+  }
+  return byte == 16 ? 0 : -1;
+}
+
 /* --- MSVC CRT names (design/msvc.md) --- */
 
 static char *u64_to_str(unsigned long long value, char *buf, int radix,

@@ -17,6 +17,7 @@
 
 #include <stddef.h>
 #include <time.h> /* struct timespec for ppoll */
+#include <sys/select.h> /* FD_SETSIZE/fd_set: poll is built on select */
 
 #ifdef __cplusplus
 extern "C" {

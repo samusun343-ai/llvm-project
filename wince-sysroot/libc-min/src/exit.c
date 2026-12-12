@@ -48,6 +48,21 @@ __attribute__((noreturn)) void _Exit(int status) {
   __wince_exit_process(status);
 }
 
+/* POSIX spelling of _Exit (unistd.h). */
+__attribute__((noreturn)) void _exit(int status) {
+  __wince_exit_process(status);
+}
+
+/* pause(): wait for a signal.  No signal is ever delivered
+ * asynchronously here (signal.h), so this sleeps until the process
+ * is terminated from outside; it never returns EINTR.  Programs
+ * that install a handler and pause() expecting delivery will hang
+ * rather than spin -- the honest failure mode for this platform. */
+int pause(void) {
+  for (;;)
+    Sleep(0xFFFFFFFFu);
+}
+
 __attribute__((noreturn)) void abort(void) {
   /* No SIGABRT delivery on WinCE; flush stdio so diagnostics survive,
    * then terminate with a distinctive code. */

@@ -143,6 +143,31 @@ clock_t clock(void) {
   return (clock_t)((ns - origin_ns) / 1000);
 }
 
+/* sys/times.h: no per-process CPU accounting and no children, so
+ * tms_utime is monotonic elapsed milliseconds (the
+ * _SC_CLK_TCK == 1000 tick) and the rest are zero. */
+struct tms {
+  clock_t tms_utime;
+  clock_t tms_stime;
+  clock_t tms_cutime;
+  clock_t tms_cstime;
+};
+
+clock_t times(struct tms *buf) {
+  static int64_t origin_ns = -1;
+  int64_t ns = monotonic_ns();
+  if (origin_ns < 0)
+    origin_ns = ns;
+  clock_t elapsed_ms = (clock_t)((ns - origin_ns) / 1000000);
+  if (buf) {
+    buf->tms_utime = elapsed_ms;
+    buf->tms_stime = 0;
+    buf->tms_cutime = 0;
+    buf->tms_cstime = 0;
+  }
+  return elapsed_ms;
+}
+
 int nanosleep(const struct timespec *req, struct timespec *rem) {
   if (!req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000L) {
     errno = EINVAL;
