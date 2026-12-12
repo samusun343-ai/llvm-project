@@ -835,7 +835,10 @@ jobs:
       - name: Build compiler-rt builtins (Thumb)
         run: |
           SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
-          TARGET_FLAGS="-march=armv5te -mthumb -mfloat-abi=soft -nostdlibinc -I$SYSROOT_INC"
+          # -U__ARM_FEATURE_CLZ: CLZ exists in ARM state on ARMv5TE
+          # but not in Thumb-1; the divsi3/udivsi3 asm must take its
+          # no-CLZ Thumb-1 path.
+          TARGET_FLAGS="-march=armv5te -mthumb -mfloat-abi=soft -U__ARM_FEATURE_CLZ -nostdlibinc -I$SYSROOT_INC"
           cmake -S compiler-rt/lib/builtins -B build-builtins-thumb -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME=Windows \
