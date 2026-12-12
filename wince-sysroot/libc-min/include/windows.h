@@ -372,10 +372,10 @@ WINCE_WINAPI void GetLocalTime(SYSTEMTIME *time);       /* @23 */
 WINCE_WINAPI BOOL SystemTimeToFileTime(const SYSTEMTIME *time,
                                        FILETIME *file_time); /* @19 */
 WINCE_WINAPI BOOL FileTimeToSystemTime(const FILETIME *file_time,
-                                       SYSTEMTIME *time); /* @20 */
+                                       SYSTEMTIME *system_time); /* @20 */
 WINCE_WINAPI BOOL FileTimeToLocalFileTime(const FILETIME *file_time,
-                                          FILETIME *local); /* @21 */
-WINCE_WINAPI BOOL LocalFileTimeToFileTime(const FILETIME *local,
+                                          FILETIME *local_time); /* @21 */
+WINCE_WINAPI BOOL LocalFileTimeToFileTime(const FILETIME *local_time,
                                           FILETIME *file_time); /* @22 */
 
 /* Generic names map to the Unicode entry points (CE is
