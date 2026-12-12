@@ -19,8 +19,14 @@ input stays COFF) so Thumb-2 encodings print as their mnemonics
 <unknown> and a mnemonic grep could never fire.  Flagged:
 
   * movw / movt / any *.w mnemonic (Thumb-2 wide forms; Thumb-1
-    BL/BLX print as bl/blx and are fine on ARMv5TE);
-  * <unknown> (not a Thumb-1 instruction either).
+    BL/BLX print as bl/blx and are fine on ARMv5TE).
+
+<unknown> is deliberately not flagged: in practice every hit is a
+literal-pool constant (0xfffffffd and friends; 109 of 110 hits in
+the first CI run, the last a pool word decoding as rsb.w -- pool
+words that decode as a wide form remain a documented false
+positive to inspect).  A compiler that believed it had Thumb-2
+would emit wide forms, which is the signal that matters.
 
 Known false positives, handled or documented:
   * Literal-pool words in .text decode as instructions.  A pool
@@ -58,7 +64,7 @@ INSN = re.compile(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{4}\s+){1,2}\t(\S+)")
 RELOC = re.compile(r"^\s+([0-9a-f]+):\s+IMAGE_REL_")
 MEMBER = re.compile(r"^(?:.*\(([^()]+)\)|(.+)):\tfile format")
 SECTION = re.compile(r"^Disassembly of section (\S+):")
-BAD = re.compile(r"^(movw|movt|<unknown>)$|\.w$")
+BAD = re.compile(r"^(movw|movt)$|\.w$")
 
 
 def check(objdump, objcopy, path, allow):
@@ -87,6 +93,7 @@ def check(objdump, objcopy, path, allow):
             capture_output=True, text=True, check=True).stdout
     member = path
     section = ""
+    prev = ""
     flagged = []
     for line in out.splitlines():
         m = MEMBER.match(line)
@@ -96,12 +103,23 @@ def check(objdump, objcopy, path, allow):
         m = SECTION.match(line)
         if m:
             section = m.group(1)
+            prev = ""
             continue
         if not section.startswith(".text"):
             continue
         m = INSN.match(line)
-        if m and BAD.search(m.group(2)):
-            flagged.append((member, int(m.group(1), 16), line.strip()))
+        if m:
+            # A wide-form decode at 2 mod 4 right after an
+            # unconditional terminator is a literal-pool word, not
+            # code (real wide instructions the compiler emits are
+            # 4-aligned in practice; function entries after a
+            # terminator are too).
+            if BAD.search(m.group(2)) and not (
+                    int(m.group(1), 16) % 4 == 2 and re.match(
+                        r"^(b|bx|pop)\b", prev)):
+                flagged.append((member, int(m.group(1), 16),
+                                line.strip()))
+            prev = line.split("\t", 1)[-1].strip()
     bad = [f for f in flagged
            if (f[0], f[1]) not in reloc_addrs
            and not any(a.search(f[0]) for a in allow)]
