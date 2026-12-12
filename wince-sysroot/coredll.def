@@ -116,3 +116,44 @@ EXPORTS
   FreeLibrary @529 NONAME
   GetProcAddressA @1230 NONAME
   GetProcAddressW @530 NONAME
+; OSS surface (design/oss.md): entry points declared by the
+; clean-room <windows.h> floor in libc-min/include, so portable
+; code including it links.  Ordinals confirmed 2026-12-12 against
+; the generated def (read-only reference).
+  InterlockedIncrement @10 NONAME
+  TlsGetValue @15 NONAME
+  TlsSetValue @16 NONAME
+  LocalFree @36 NONAME
+  HeapAlloc @46 NONAME
+  HeapReAlloc @47 NONAME
+  HeapSize @48 NONAME
+  HeapFree @49 NONAME
+  GetProcessHeap @50 NONAME
+  FormatMessageW @234 NONAME
+  SetLastError @517 NONAME
+  GetExitCodeProcess @519 NONAME
+  CreateSemaphoreW @1238 NONAME
+  ReleaseSemaphore @1239 NONAME
+  SystemTimeToFileTime @19 NONAME
+  FileTimeToSystemTime @20 NONAME
+  FileTimeToLocalFileTime @21 NONAME
+  LocalFileTimeToFileTime @22 NONAME
+  GetLocalTime @23 NONAME
+  GetSystemTime @25 NONAME
+  HeapCreate @44 NONAME
+  HeapDestroy @45 NONAME
+  HeapValidate @51 NONAME
+  GetTempPathW @162 NONAME
+  MultiByteToWideChar @196 NONAME
+  WideCharToMultiByte @197 NONAME
+  CharLowerW @221 NONAME
+  CharUpperW @224 NONAME
+  WaitForMultipleObjects @498 NONAME
+  CreateFileMappingW @548 NONAME
+  MapViewOfFile @549 NONAME
+  UnmapViewOfFile @550 NONAME
+  FlushViewOfFile @551 NONAME
+  CreateMutexW @555 NONAME
+  ReleaseMutex @556 NONAME
+  GetFileAttributesExW @1237 NONAME
+  DuplicateHandle @1535 NONAME

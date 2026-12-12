@@ -54,6 +54,7 @@ int *__errno_location(void);
 #define EDOM 33
 #define ERANGE 34
 #define ENAMETOOLONG 36
+#define ENOLCK 37
 #define ENOSYS 38
 #define ENOTEMPTY 39
 #define ELOOP 40

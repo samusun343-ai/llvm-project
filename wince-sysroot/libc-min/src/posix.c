@@ -861,6 +861,37 @@ pid_t getpid(void) {
   return 1;
 }
 
+/* No owners on WinCE (see <unistd.h>): uid/gid are 0 and chown to
+ * 0 or -1 is a successful no-op, so ownership-preserving code
+ * (SQLite's fchown after creating a file) works unchanged. */
+uid_t getuid(void) { return 0; }
+uid_t geteuid(void) { return 0; }
+gid_t getgid(void) { return 0; }
+gid_t getegid(void) { return 0; }
+
+static int chown_common(uid_t owner, gid_t group) {
+  if ((owner == (uid_t)-1 || owner == 0) &&
+      (group == (gid_t)-1 || group == 0))
+    return 0;
+  errno = EPERM;
+  return -1;
+}
+int chown(const char *path, uid_t owner, gid_t group) {
+  struct stat st;
+  if (stat(path, &st) != 0)
+    return -1;
+  return chown_common(owner, group);
+}
+int lchown(const char *path, uid_t owner, gid_t group) {
+  return chown(path, owner, group); /* no symlinks */
+}
+int fchown(int fd, uid_t owner, gid_t group) {
+  struct stat st;
+  if (fstat(fd, &st) != 0)
+    return -1;
+  return chown_common(owner, group);
+}
+
 int faccessat(int dirfd, const char *path, int mode, int flags) {
   (void)flags;
   char *resolved = __wince_resolve_at(dirfd, path);
@@ -1329,3 +1360,87 @@ char *dlerror(void) {
   dl_error_set = 0;
   return dl_error_buf;
 }
+
+/* --- sys/ioctl.h (see the header for the supported requests) --- */
+
+#include <stdarg.h>
+#include <sys/ioctl.h>
+
+/* Weak hook into src/socket.c for FIONREAD on a socket fd, so
+ * programs that never open a socket do not pull in ws2.  A socket
+ * fd can only exist when socket.o is linked. */
+extern int __wince_socket_fionread(WINCE_SOCKET sock, int *bytes_out)
+    __attribute__((weak));
+
+int ioctl(int fd, unsigned long request, ...) {
+  va_list ap;
+  va_start(ap, request);
+  void *arg = va_arg(ap, void *);
+  va_end(ap);
+  int kind = __wince_fd_kind(fd);
+  if (kind == WINCE_FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  switch (request) {
+  case FIONBIO: {
+    if (arg == NULL) {
+      errno = EINVAL;
+      return -1;
+    }
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0)
+      return -1;
+    if (*(const int *)arg)
+      flags |= O_NONBLOCK;
+    else
+      flags &= ~O_NONBLOCK;
+    return fcntl(fd, F_SETFL, flags);
+  }
+  case FIONREAD: {
+    if (arg == NULL) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (kind == WINCE_FD_SOCKET) {
+      WINCE_SOCKET sock;
+      if (__wince_fd_socket(fd, &sock) != 0 ||
+          __wince_socket_fionread == NULL) {
+        errno = ENOSYS;
+        return -1;
+      }
+      return __wince_socket_fionread(sock, (int *)arg);
+    }
+    if (kind == WINCE_FD_FILE) {
+      struct stat st;
+      off_t pos = lseek(fd, 0, SEEK_CUR);
+      if (pos < 0 || fstat(fd, &st) != 0)
+        return -1;
+      long long avail = (long long)st.st_size - (long long)pos;
+      *(int *)arg = avail > 0 ? (int)avail : 0;
+      return 0;
+    }
+    *(int *)arg = 0;
+    return 0;
+  }
+  case TIOCGWINSZ:
+    errno = ENOTTY; /* no terminal on this device */
+    return -1;
+  default:
+    errno = ENOSYS;
+    return -1;
+  }
+}
+
+/* --- sys/wait.h: no child processes are spawned or tracked --- */
+
+#include <sys/wait.h>
+
+pid_t waitpid(pid_t pid, int *status, int options) {
+  (void)pid;
+  (void)status;
+  (void)options;
+  errno = ECHILD;
+  return -1;
+}
+pid_t wait(int *status) { return waitpid(-1, status, 0); }

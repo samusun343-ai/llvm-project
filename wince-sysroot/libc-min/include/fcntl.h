@@ -8,6 +8,8 @@
 #ifndef _WINCE_LIBCMIN_FCNTL_H
 #define _WINCE_LIBCMIN_FCNTL_H
 
+#include <sys/types.h> /* off_t, pid_t for struct flock */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -53,6 +55,26 @@ int creat(const char *path, int mode);
 #define F_SETFL 4
 #define F_DUPFD_CLOEXEC 1030
 #define FD_CLOEXEC 1
+/* POSIX record locks (src/file.c).  Locks are recorded in a
+ * process-local table with POSIX self-semantics (a process never
+ * conflicts with itself, F_GETLK therefore reports F_UNLCK, and
+ * closing an fd for the file drops the process's locks on it).
+ * Cross-process exclusion is NOT provided: the device LockFileEx
+ * entry point exists but its semantics are unmeasured, so it is
+ * not called yet.  F_SETLKW never blocks for the same reason. */
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+#define F_GETLK 5
+#define F_SETLK 6
+#define F_SETLKW 7
+struct flock {
+  short l_type;
+  short l_whence;
+  off_t l_start;
+  off_t l_len;
+  pid_t l_pid;
+};
 int fcntl(int fd, int cmd, ...);
 
 #ifdef __cplusplus

@@ -119,11 +119,55 @@ static void clear_entry(struct fd_entry *e) {
   e->writable = 0;
 }
 
+/* Advisory locks, process-local (see <fcntl.h>/<sys/file.h> for
+ * the contract and the cross-process gap).  Record locks are keyed
+ * by resolved path with POSIX self-semantics; flock locks are keyed
+ * by open-file-description identity (the shared refcount block,
+ * allocated on first flock so dup shares the lock). */
+#define MAX_LOCKS 64
+struct rec_lock {
+  char *path;
+  short type;
+  off_t start;
+  off_t len; /* 0 = to EOF */
+};
+static struct rec_lock rec_locks[MAX_LOCKS];
+struct flock_entry {
+  void *desc; /* refcount block of the owning description */
+  char *path;
+  int type; /* LOCK_SH / LOCK_EX */
+};
+static struct flock_entry flock_table[MAX_LOCKS];
+
+static void drop_rec_locks(const char *path) {
+  if (path == NULL)
+    return;
+  for (int i = 0; i < MAX_LOCKS; ++i)
+    if (rec_locks[i].path != NULL && strcmp(rec_locks[i].path, path) == 0) {
+      free(rec_locks[i].path);
+      rec_locks[i].path = NULL;
+    }
+}
+
+static void drop_flocks(void *desc) {
+  if (desc == NULL)
+    return;
+  for (int i = 0; i < MAX_LOCKS; ++i)
+    if (flock_table[i].desc == desc) {
+      free(flock_table[i].path);
+      flock_table[i].path = NULL;
+      flock_table[i].desc = NULL;
+    }
+}
+
 /* Release one fd slot: drop a refcount reference and close the
  * underlying file/socket only when the last reference goes away.
  * Returns 0 or -1 with errno set (slot is freed either way). */
 static int release_slot(int fd) {
   struct fd_entry *e = &fd_table[fd];
+  /* POSIX: closing any fd for a file drops the process's record
+   * locks on it, even if other fds for it remain open. */
+  drop_rec_locks(e->path);
   if (e->refcount != NULL && --(*e->refcount) > 0) {
     clear_entry(e);
     return 0;
@@ -139,6 +183,8 @@ static int release_slot(int fd) {
   } else if (e->kind == FD_SOCKET && __wince_socket_close != NULL) {
     rc = __wince_socket_close(e->sock);
   }
+  /* Last reference to the description: its flock goes away. */
+  drop_flocks(e->refcount);
   free(e->path);
   free(e->refcount);
   clear_entry(e);
@@ -1174,8 +1220,9 @@ int fcntl(int fd, int cmd, ...) {
   }
   va_list ap;
   va_start(ap, cmd);
-  int arg = va_arg(ap, int);
+  void *argp = va_arg(ap, void *);
   va_end(ap);
+  int arg = (int)(intptr_t)argp;
   switch (cmd) {
   case F_DUPFD:
     return dup_common(fd, arg, -1);
@@ -1200,6 +1247,61 @@ int fcntl(int fd, int cmd, ...) {
     else
       fd_table[fd].flags &= ~O_APPEND;
     return __wince_fd_set_nonblock(fd, nonblock);
+  }
+  case F_GETLK: {
+    struct flock *fl = (struct flock *)argp;
+    if (fl == NULL) {
+      errno = EINVAL;
+      return -1;
+    }
+    /* No other process's locks are visible (process-local table,
+     * POSIX self-semantics): nothing can block this lock. */
+    fl->l_type = F_UNLCK;
+    return 0;
+  }
+  case F_SETLK:
+  case F_SETLKW: {
+    struct flock *fl = (struct flock *)argp;
+    if (fl == NULL || fd_table[fd].path == NULL ||
+        (fl->l_type != F_RDLCK && fl->l_type != F_WRLCK &&
+         fl->l_type != F_UNLCK)) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (fl->l_type == F_UNLCK) {
+      /* Simplified range handling: an unlock drops this process's
+       * record locks overlapping the range (len 0 = to EOF). */
+      off_t ustart = fl->l_start;
+      off_t uend = fl->l_len == 0 ? -1 : ustart + fl->l_len;
+      for (int i = 0; i < MAX_LOCKS; ++i) {
+        struct rec_lock *r = &rec_locks[i];
+        if (r->path == NULL || strcmp(r->path, fd_table[fd].path) != 0)
+          continue;
+        off_t rend = r->len == 0 ? -1 : r->start + r->len;
+        int overlaps = (uend < 0 || r->start < uend) &&
+                       (rend < 0 || ustart < rend);
+        if (overlaps) {
+          free(r->path);
+          r->path = NULL;
+        }
+      }
+      return 0;
+    }
+    for (int i = 0; i < MAX_LOCKS; ++i) {
+      if (rec_locks[i].path != NULL)
+        continue;
+      rec_locks[i].path = strdup(fd_table[fd].path);
+      if (rec_locks[i].path == NULL) {
+        errno = ENOMEM;
+        return -1;
+      }
+      rec_locks[i].type = fl->l_type;
+      rec_locks[i].start = fl->l_start;
+      rec_locks[i].len = fl->l_len;
+      return 0;
+    }
+    errno = ENOLCK;
+    return -1;
   }
   default:
     errno = EINVAL;
@@ -1413,4 +1515,142 @@ int chdir(const char *path) {
 int isatty(int fd) {
   (void)fd;
   return 0;
+}
+
+/* --- io.h: MSVC-compat underscore names over the fd layer --- */
+
+#include <io.h>
+
+int _open(const char *path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0666;
+  va_end(ap);
+  return open(path, flags, mode);
+}
+
+int _wopen(const wchar_t *path, int flags, ...) {
+  va_list ap;
+  va_start(ap, flags);
+  int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0666;
+  va_end(ap);
+  if (path == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t cap = __wince_utf16_to_utf8_len((const uint16_t *)path) + 1;
+  char *utf8 = (char *)malloc(cap);
+  if (utf8 == NULL) {
+    errno = ENOMEM;
+    return -1;
+  }
+  __wince_utf16_to_utf8(utf8, cap, (const uint16_t *)path);
+  /* Wide paths from Windows-style code use '\\' separators; the fd
+   * layer resolves '/' (and treats '\\' as a name character). */
+  for (char *p = utf8; *p; p++)
+    if (*p == '\\')
+      *p = '/';
+  int fd = open(utf8, flags, mode);
+  free(utf8);
+  return fd;
+}
+
+int _close(int fd) { return close(fd); }
+int _read(int fd, void *buf, unsigned int count) {
+  ssize_t n = read(fd, buf, count);
+  return n < 0 ? -1 : (int)n;
+}
+int _write(int fd, const void *buf, unsigned int count) {
+  ssize_t n = write(fd, buf, count);
+  return n < 0 ? -1 : (int)n;
+}
+long _lseek(int fd, long offset, int whence) {
+  off_t r = lseek(fd, offset, whence);
+  return r < 0 ? -1L : (long)r;
+}
+long long _lseeki64(int fd, long long offset, int whence) {
+  off_t r = lseek(fd, (off_t)offset, whence);
+  return r < 0 ? -1LL : (long long)r;
+}
+int _access(const char *path, int mode) { return access(path, mode); }
+int _isatty(int fd) { return isatty(fd); }
+int _unlink(const char *path) { return unlink(path); }
+int _setmode(int fd, int mode) {
+  (void)mode; /* everything is binary; _O_TEXT is accepted, ignored */
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  return O_BINARY;
+}
+
+/* --- sys/file.h: BSD flock over the process-local table --- */
+
+#include <sys/file.h>
+
+int flock(int fd, int operation) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FD_FREE) {
+    errno = EBADF;
+    return -1;
+  }
+  int type = operation & (LOCK_SH | LOCK_EX | LOCK_UN);
+  if (type != LOCK_SH && type != LOCK_EX && type != LOCK_UN) {
+    errno = EINVAL;
+    return -1;
+  }
+  /* Stable description identity: the shared refcount block. */
+  if (fd_table[fd].refcount == NULL) {
+    int *rc = (int *)malloc(sizeof(int));
+    if (rc == NULL) {
+      errno = ENOMEM;
+      return -1;
+    }
+    *rc = 1;
+    fd_table[fd].refcount = rc;
+  }
+  void *desc = fd_table[fd].refcount;
+  const char *path = fd_table[fd].path != NULL ? fd_table[fd].path : "";
+  if (type == LOCK_UN) {
+    drop_flocks(desc);
+    return 0;
+  }
+  for (;;) {
+    int conflict = 0;
+    for (int i = 0; i < MAX_LOCKS; ++i) {
+      struct flock_entry *e = &flock_table[i];
+      if (e->desc == NULL || e->desc == desc || strcmp(e->path, path) != 0)
+        continue;
+      if (type == LOCK_EX || e->type == LOCK_EX)
+        conflict = 1;
+    }
+    if (!conflict)
+      break;
+    if (operation & LOCK_NB) {
+      errno = EWOULDBLOCK;
+      return -1;
+    }
+    Sleep(10); /* blocking flock: poll (fd layer has no wait queue) */
+  }
+  for (int i = 0; i < MAX_LOCKS; ++i) {
+    struct flock_entry *e = &flock_table[i];
+    if (e->desc == desc) { /* convert existing lock */
+      e->type = type;
+      return 0;
+    }
+  }
+  for (int i = 0; i < MAX_LOCKS; ++i) {
+    struct flock_entry *e = &flock_table[i];
+    if (e->desc != NULL)
+      continue;
+    e->path = strdup(path);
+    if (e->path == NULL) {
+      errno = ENOMEM;
+      return -1;
+    }
+    e->desc = desc;
+    e->type = type;
+    return 0;
+  }
+  errno = ENOLCK;
+  return -1;
 }

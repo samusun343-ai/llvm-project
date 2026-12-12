@@ -67,6 +67,15 @@ long fpathconf(int fd, int name);
 long sysconf(int name);
 int getpagesize(void);
 pid_t getpid(void);
+/* No owners on WinCE: uid/gid are always 0, and chown to 0/-1
+ * succeeds as a no-op (anything else is EPERM).  src/posix.c. */
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+int chown(const char *path, uid_t owner, gid_t group);
+int fchown(int fd, uid_t owner, gid_t group);
+int lchown(const char *path, uid_t owner, gid_t group);
 int faccessat(int dirfd, const char *path, int mode, int flags);
 int unlinkat(int dirfd, const char *path, int flags);
 int renameat(int olddirfd, const char *oldpath, int newdirfd,

@@ -36,6 +36,7 @@ LLVM libc fullbuild（`libc/config/wince`）へ置換する。
 | `src/pthread.c` | pthread層（Phase 2b、design/pthread.md）。mutex/cond/rwlock/once/key/create/join、emutlsスタック範囲登録 |
 | `src/stdlib.c` | 環境変数表（初期空）、strtol系、atoi/abs系 |
 | `src/ctype.c` | Cロケール分類 |
+| `include/signal.h` `setjmp.h` `io.h` `windows.h` `sys/ioctl.h` `sys/file.h` `sys/wait.h` | OSS実ビルド検証（design/oss.md）で追加した一般形の面。signalは同期raiseのみ、setjmpはARM asm、io.hはMSVC互換名、windows.hは存在確認済み入口だけのクリーンルーム最小面、record lock/flockはプロセス内のみ |
 | `tests/host_test.c` | ホスト実行ロジックテスト（WinCE用ではない） |
 | `tests/host_pthread_test.c` | pthread層ホスト機能テスト（WinCEシム上、WinCE用ではない） |
 

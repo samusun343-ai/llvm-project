@@ -17,6 +17,8 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 static char *empty_environ[] = {NULL};
 char **environ = empty_environ;
@@ -313,4 +315,36 @@ void *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
       lo = mid + 1;
   }
   return NULL;
+}
+
+int mkstemp(char *templ) {
+  if (templ == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t len = strlen(templ);
+  if (len < 6 || strcmp(templ + len - 6, "XXXXXX") != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  static const char letters[] =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    unsigned int r = 0;
+    if (rand_s(&r) != 0)
+      r = (unsigned int)rand();
+    for (int i = 0; i < 6; ++i) {
+      templ[len - 6 + i] = letters[r % 62];
+      r /= 62;
+      if (r == 0 && rand_s(&r) != 0)
+        r = (unsigned int)rand();
+    }
+    int fd = open(templ, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fd >= 0)
+      return fd;
+    if (errno != EEXIST)
+      return -1;
+  }
+  errno = EEXIST;
+  return -1;
 }

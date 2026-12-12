@@ -1545,3 +1545,27 @@ int asprintf(char **restrict strp, const char *restrict format, ...) {
   va_end(ap);
   return rc;
 }
+
+/* --- popen / unlocked stdio (see <stdio.h> for the contract) --- */
+
+FILE *popen(const char *command, const char *mode) {
+  (void)command;
+  (void)mode;
+  errno = ENOSYS; /* no shell, no child processes */
+  return NULL;
+}
+int pclose(FILE *stream) {
+  (void)stream;
+  errno = EINVAL; /* never a popen stream */
+  return -1;
+}
+int getc_unlocked(FILE *stream) { return fgetc(stream); }
+int putc_unlocked(int c, FILE *stream) { return fputc(c, stream); }
+int getchar_unlocked(void) { return fgetc(stdin); }
+int putchar_unlocked(int c) { return fputc(c, stdout); }
+void flockfile(FILE *stream) { (void)stream; }
+int ftrylockfile(FILE *stream) {
+  (void)stream;
+  return 0;
+}
+void funlockfile(FILE *stream) { (void)stream; }

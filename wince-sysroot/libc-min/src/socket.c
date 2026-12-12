@@ -359,6 +359,16 @@ int __wince_socket_set_nonblock(WINCE_SOCKET sock, int nonblock) {
   return set_nonblock_sock(sock, nonblock);
 }
 
+/* Weak-hook target for ioctl(FIONREAD) in posix.c. */
+int __wince_socket_fionread(WINCE_SOCKET sock, int *bytes_out) {
+  unsigned long arg = 0;
+  if (__wince_ws2_ioctlsocket(sock, (long)WINCE_FIONREAD, &arg) ==
+      WINCE_SOCKET_ERROR)
+    return fail_wsa();
+  *bytes_out = (int)arg;
+  return 0;
+}
+
 /* --- byte order (host is little-endian) ---------------------------- */
 
 uint16_t htons(uint16_t v) { return __builtin_bswap16(v); }

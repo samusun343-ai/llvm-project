@@ -87,6 +87,9 @@ void *bsearch(const void *key, const void *base, size_t nmemb, size_t size,
 /* No shell on the device: system(NULL) reports no command processor
  * (returns 0), system(cmd) fails with -1/ENOSYS. */
 int system(const char *command);
+/* mkstemp: template must end in "XXXXXX"; creates the file with
+ * O_CREAT|O_EXCL and mode 0600, rewrites the template in place. */
+int mkstemp(char *templ);
 long strtol(const char *__restrict__ str, char **__restrict__ endptr, int base);
 unsigned long strtoul(const char *__restrict__ str, char **__restrict__ endptr,
                       int base);

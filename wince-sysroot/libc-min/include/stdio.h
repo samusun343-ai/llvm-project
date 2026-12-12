@@ -112,6 +112,20 @@ int vfscanf(FILE *__restrict__ stream, const char *__restrict__ format,
             va_list ap);
 int vsscanf(const char *__restrict__ str, const char *__restrict__ format,
             va_list ap);
+/* No shell / child processes: popen always fails with ENOSYS
+ * (same contract as system(), src/stdlib.c).  The unlocked stdio
+ * entry points are the plain ones and flockfile is a no-op: the
+ * stdio layer is unthreaded by design (libc-min README), so there
+ * is no per-FILE lock to take yet. */
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
+int getc_unlocked(FILE *stream);
+int putc_unlocked(int c, FILE *stream);
+int getchar_unlocked(void);
+int putchar_unlocked(int c);
+void flockfile(FILE *stream);
+int ftrylockfile(FILE *stream);
+void funlockfile(FILE *stream);
 int asprintf(char **__restrict__ strp, const char *__restrict__ format, ...);
 int vasprintf(char **__restrict__ strp, const char *__restrict__ format,
               va_list ap);
