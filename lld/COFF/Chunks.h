@@ -988,6 +988,10 @@ inline void Chunk::setEntryThunk(Defined *entryThunk) {
 
 void applyMOV32T(uint8_t *off, uint32_t v);
 void applyBranch24T(uint8_t *off, int32_t v);
+// ARM-mode B/BL (blx=false) or BLX immediate (blx=true); v is
+// target - (instruction + 8).  Exported for the WinCE delay-load
+// thunk in DLL.cpp, which branches to its tail-merge chunk.
+void applyBranch24A(uint8_t *off, int32_t v, bool blx);
 
 void applyArm64Addr(uint8_t *off, uint64_t s, uint64_t p, int shift);
 void applyArm64Imm(uint8_t *off, uint64_t imm, uint32_t rangeLimit);

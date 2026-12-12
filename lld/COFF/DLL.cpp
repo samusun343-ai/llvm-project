@@ -24,6 +24,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Object/COFF.h"
 #include "llvm/Support/Endian.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Path.h"
 
 using namespace llvm;
@@ -313,6 +314,57 @@ static const uint8_t tailMergeARM[] = {
     0x60, 0x47,             // bx      ip
 };
 
+// WinCE on ARMv5 has no Thumb-2, so the delay-load thunk and its
+// tail-merge are ARM code, gated on the windowsce subsystem exactly
+// like the import thunk (importThunkWinCE in Chunks.h).  The thunk
+// is reached through the delay IAT initial value, which is even
+// (ARM mode) on WinCE -- see DelayAddressChunk below -- and through
+// the ARM import thunk for non-dllimport calls, so ARM is the right
+// fixed mode for both ARM-default and Thumb-entry programs: Thumb
+// callers interwork into it (BLX rewrite / blx register to an even
+// address), just as they do into the import thunk.
+//
+// Per-function thunk (12 bytes): put the address of the delay IAT
+// slot in ip and branch to the per-DLL tail-merge.  Unlike the
+// import thunk it must not dereference the slot: the slot still
+// holds this thunk's own address until the helper overwrites it
+// with the resolved function address.
+static const uint8_t thunkWinCE[] = {
+    0x00, 0xc0, 0x9f, 0xe5, // ldr ip, [pc, #0]  ; ip = &__imp_<name>
+    0x00, 0x00, 0x00, 0xea, // b   __tailMerge_<lib>
+    0x00, 0x00, 0x00, 0x00, // .word __imp_<name>
+};
+
+// Tail-merge (40 bytes, one per delay-loaded DLL).  Soft-float
+// WinCE passes arguments in r0-r3 and on the stack, so saving
+// r0-r3 is enough; there is no VFP state to preserve (the Thumb-2
+// form above saves d0-d7 for hard-float desktop ARM).  The 24-byte
+// push keeps the stack 8-byte aligned for the helper call, and
+// stack arguments above the saved area are untouched.  r11 is
+// saved for alignment and the frame-pointer convention; lr is
+// saved because blx ip overwrites it, and restored so the resolved
+// function returns straight to the original caller.
+//
+// The helper is called through a literal + blx ip rather than a
+// direct bl so that a Thumb-compiled helper interworks (its symbol
+// value LSB rides in the literal; see the mixed-mode work) and so
+// there is no branch-range limit.  bx ip likewise interworks to a
+// Thumb or ARM resolved function.  This frame has no .exidx entry,
+// so the helper must not throw across it; the crt helper
+// (wince-sysroot/crt/delayimp.c) is written to that contract.
+static const uint8_t tailMergeWinCE[] = {
+    0x0f, 0x48, 0x2d, 0xe9, // push {r0, r1, r2, r3, r11, lr}
+    0x0c, 0x10, 0xa0, 0xe1, // mov  r1, ip        ; ppfnIATEntry
+    0x10, 0x00, 0x9f, 0xe5, // ldr  r0, [pc, #16] ; descriptor
+    0x10, 0xc0, 0x9f, 0xe5, // ldr  ip, [pc, #16] ; __delayLoadHelper2
+    0x3c, 0xff, 0x2f, 0xe1, // blx  ip
+    0x00, 0xc0, 0xa0, 0xe1, // mov  ip, r0        ; resolved address
+    0x0f, 0x48, 0xbd, 0xe8, // pop  {r0, r1, r2, r3, r11, lr}
+    0x1c, 0xff, 0x2f, 0xe1, // bx   ip
+    0x00, 0x00, 0x00, 0x00, // .word DELAY_IMPORT_DESCRIPTOR
+    0x00, 0x00, 0x00, 0x00, // .word __delayLoadHelper2
+};
+
 static const uint8_t thunkARM64[] = {
     0x11, 0x00, 0x00, 0x90, // adrp    x17, #0      __imp_<FUNCNAME>
     0x31, 0x02, 0x00, 0x91, // add     x17, x17, #0 :lo12:__imp_<FUNCNAME>
@@ -477,20 +529,45 @@ class ThunkChunkARM : public NonSectionCodeChunk {
 public:
   ThunkChunkARM(COFFLinkerContext &ctx, Defined *i, Chunk *tm)
       : imp(i), tailMerge(tm), ctx(ctx) {
-    setAlignment(2);
+    setAlignment(isWinCE() ? 4 : 2);
   }
 
-  size_t getSize() const override { return sizeof(thunkARM); }
+  bool isWinCE() const {
+    return ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI;
+  }
+  size_t getSize() const override {
+    return isWinCE() ? sizeof(thunkWinCE) : sizeof(thunkARM);
+  }
   MachineTypes getMachine() const override { return ARMNT; }
 
   void writeTo(uint8_t *buf) const override {
+    if (isWinCE()) {
+      memcpy(buf, thunkWinCE, sizeof(thunkWinCE));
+      write32le(buf + 8, imp->getRVA() + ctx.config.imageBase);
+      // ARM B reaches +/-32MB.  The tail-merge lives in the same
+      // .text, so this only bites for images far larger than any
+      // current WinCE program; fail loudly instead of truncating
+      // the displacement (the Thumb-2 b.w has the same limit).
+      int64_t disp = int64_t(tailMerge->getRVA()) - int64_t(rva) - 12;
+      if (!isInt<26>(disp)) {
+        error("WinCE delay-load thunk branch to tail-merge is out of "
+              "range");
+        write32le(buf + 4, 0xeafffffe); // b . (link already failed)
+        return;
+      }
+      applyBranch24A(buf + 4, int32_t(disp), /*blx=*/false);
+      return;
+    }
     memcpy(buf, thunkARM, sizeof(thunkARM));
     applyMOV32T(buf + 0, imp->getRVA() + ctx.config.imageBase);
     applyBranch24T(buf + 8, tailMerge->getRVA() - rva - 12);
   }
 
   void getBaserels(std::vector<Baserel> *res) override {
-    res->emplace_back(rva + 0, IMAGE_REL_BASED_ARM_MOV32T);
+    if (isWinCE())
+      res->emplace_back(rva + 8, IMAGE_REL_BASED_HIGHLOW);
+    else
+      res->emplace_back(rva + 0, IMAGE_REL_BASED_ARM_MOV32T);
   }
 
   Defined *imp = nullptr;
@@ -504,20 +581,40 @@ class TailMergeChunkARM : public NonSectionCodeChunk {
 public:
   TailMergeChunkARM(COFFLinkerContext &ctx, Chunk *d, Defined *h)
       : desc(d), helper(h), ctx(ctx) {
-    setAlignment(2);
+    setAlignment(isWinCE() ? 4 : 2);
   }
 
-  size_t getSize() const override { return sizeof(tailMergeARM); }
+  bool isWinCE() const {
+    return ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI;
+  }
+  size_t getSize() const override {
+    return isWinCE() ? sizeof(tailMergeWinCE) : sizeof(tailMergeARM);
+  }
   MachineTypes getMachine() const override { return ARMNT; }
 
   void writeTo(uint8_t *buf) const override {
+    if (isWinCE()) {
+      memcpy(buf, tailMergeWinCE, sizeof(tailMergeWinCE));
+      write32le(buf + 32, desc->getRVA() + ctx.config.imageBase);
+      // helper is null only when __delayLoadHelper2 is undefined,
+      // which the link has already reported; write 0 rather than
+      // dereferencing it on the error path (as ARM64 does).
+      write32le(buf + 36,
+                helper ? helper->getRVA() + ctx.config.imageBase : 0);
+      return;
+    }
     memcpy(buf, tailMergeARM, sizeof(tailMergeARM));
     applyMOV32T(buf + 14, desc->getRVA() + ctx.config.imageBase);
     applyBranch24T(buf + 22, helper->getRVA() - rva - 26);
   }
 
   void getBaserels(std::vector<Baserel> *res) override {
-    res->emplace_back(rva + 14, IMAGE_REL_BASED_ARM_MOV32T);
+    if (isWinCE()) {
+      res->emplace_back(rva + 32, IMAGE_REL_BASED_HIGHLOW);
+      res->emplace_back(rva + 36, IMAGE_REL_BASED_HIGHLOW);
+    } else {
+      res->emplace_back(rva + 14, IMAGE_REL_BASED_ARM_MOV32T);
+    }
   }
 
   Chunk *desc = nullptr;
@@ -585,17 +682,17 @@ public:
     } else {
       uint32_t bit = 0;
       // Pointer to thumb code must have the LSB set, so adjust it.
-      // Desktop Windows on ARM is Thumb-only.  WinCE defaults to
-      // ARM-mode code, so the delay IAT initial value stays even
-      // there; only an explicit Thumb entry (--thumb-entry) sets
-      // the LSB, matching the entry-point handling in Writer.cpp.
-      // (The WinCE delay-load thunk itself is still the Thumb-2
-      // form; when it is replaced with an ARM thunk, this gate
-      // should become "never set on WinCE" -- see
-      // design/compiler-gaps.md chapter 1.)
+      // Desktop Windows on ARM is Thumb-only and its delay-load
+      // thunk is Thumb-2, so the initial value is odd there.  The
+      // WinCE delay-load thunk is ARM code (thunkWinCE above) in
+      // both ARM-default and Thumb-entry (--thumb-entry) programs
+      // -- Thumb callers interwork into it exactly as they do into
+      // the ARM import thunk -- so on WinCE the initial value is
+      // always even.  This deliberately does not follow the
+      // entry-point LSB handling in Writer.cpp: the entry mode is
+      // the program's, the thunk mode is the linker's.
       if (ctx.config.machine == ARMNT &&
-          (ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI ||
-           ctx.config.thumbEntry))
+          ctx.config.subsystem != IMAGE_SUBSYSTEM_WINDOWS_CE_GUI)
         bit = 1;
       write32le(buf, (thunk->getRVA() + ctx.config.imageBase) | bit);
     }

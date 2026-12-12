@@ -248,7 +248,7 @@ static void applyThumbBranchWinCE(uint8_t *off, uint64_t s, uint64_t p) {
   }
 }
 
-static void applyBranch24A(uint8_t *off, int32_t v, bool blx) {
+void applyBranch24A(uint8_t *off, int32_t v, bool blx) {
   // v is target - (instruction + 8). ARM branches encode v >> 2 in the
   // low 24 bits; BLX additionally encodes bit 1 of v in bit 24 (H).
   if (!isInt<26>(v))
