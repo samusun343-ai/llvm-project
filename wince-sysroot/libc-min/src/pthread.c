@@ -220,24 +220,51 @@ int pthread_getcpuclockid(pthread_t thread, clockid_t *clock_id) {
  * the Win32 contract, stack not its own allocation, ...); the
  * caller then falls back to an estimate. */
 static int query_stack_extent(stack_addr_t sp, stack_addr_t *low, stack_addr_t *high) {
-  WINCE_MEMORY_BASIC_INFORMATION mbi;
-  if (VirtualQuery((const void *)sp, &mbi, sizeof(mbi)) != sizeof(mbi))
+  /* Slack after each struct: if the OS ever writes more than the
+   * dwLength it was given (layout larger than the Win32 contract
+   * form declared in crt/wince_api.h), the overflow lands in the
+   * slack instead of the saved registers.  The length passed is
+   * still sizeof the struct. */
+  struct {
+    WINCE_MEMORY_BASIC_INFORMATION mbi;
+    unsigned char slack[64];
+  } buf;
+  if (VirtualQuery((const void *)sp, &buf.mbi, sizeof(buf.mbi)) !=
+      sizeof(buf.mbi))
     return 0;
-  stack_addr_t alloc = (stack_addr_t)mbi.allocation_base;
-  stack_addr_t base = (stack_addr_t)mbi.base_address;
-  if (alloc == 0 || alloc > sp || base > sp || mbi.region_size == 0)
+  stack_addr_t alloc = (stack_addr_t)buf.mbi.allocation_base;
+  stack_addr_t base = (stack_addr_t)buf.mbi.base_address;
+  if (alloc == 0 || alloc > sp || base > sp || buf.mbi.region_size == 0 ||
+      buf.mbi.region_size > 64u * 1024u * 1024u)
     return 0;
-  stack_addr_t end = base + mbi.region_size;
-  if (end <= sp)
+  stack_addr_t end = base + buf.mbi.region_size;
+  if (end <= sp || end < base)
     return 0;
-  for (;;) {
-    WINCE_MEMORY_BASIC_INFORMATION next;
-    if (VirtualQuery((const void *)end, &next, sizeof(next)) != sizeof(next))
+  /* Bounded walk: a stack allocation has a handful of regions
+   * (reserve/guard/commit).  The cap keeps a pathological
+   * VirtualQuery answer (tiny regions, same allocation base
+   * forever) from turning startup into an unbounded scan; on
+   * hitting it the caller falls back to the estimate. */
+  int iter = 0;
+  for (;; ++iter) {
+    if (iter >= 4096)
+      return 0; /* pathological region count; use the estimate */
+    struct {
+      WINCE_MEMORY_BASIC_INFORMATION mbi;
+      unsigned char slack[64];
+    } next;
+    if (VirtualQuery((const void *)end, &next.mbi, sizeof(next.mbi)) !=
+        sizeof(next.mbi))
       break;
-    if ((stack_addr_t)next.allocation_base != alloc ||
-        (stack_addr_t)next.base_address != end || next.region_size == 0)
+    if ((stack_addr_t)next.mbi.allocation_base != alloc ||
+        (stack_addr_t)next.mbi.base_address != end ||
+        next.mbi.region_size == 0 ||
+        next.mbi.region_size > 64u * 1024u * 1024u)
       break;
-    end += next.region_size;
+    stack_addr_t new_end = end + next.mbi.region_size;
+    if (new_end <= end)
+      return 0; /* wrapped; not a stack allocation */
+    end = new_end;
     if (end - alloc > 64u * 1024u * 1024u)
       return 0; /* not a stack allocation; do not claim it */
   }

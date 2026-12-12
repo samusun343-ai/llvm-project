@@ -508,6 +508,35 @@ static __inline void *emutls_allocate_object(__emutls_control *control) {
 }
 
 // Returns control->object.index; set index if not allocated yet.
+#if defined(__WINCE__)
+// WinCE variant without __atomic_load_n/__atomic_store_n: on
+// ARMv5TE those lower to __atomic_load_4/__atomic_store_4 libcalls
+// (atomic.c), whose hashed-lock table (1024 critical sections,
+// 72 KiB of BSS) and per-lock lazy critical-section initialisation
+// would otherwise sit on the very first thread_local access of
+// every program -- which, since errno became a thread_local, is
+// inside libc initialisation, before main.  The index is assigned
+// exactly once, under emutls_mutex, and never changes afterwards,
+// so a plain word-sized read is a sound fast path: a reader that
+// sees 0 takes the lock and re-reads, and a reader that sees the
+// assigned value needs no other data published with it (the
+// per-thread slot is allocated by the reader itself).  This also
+// keeps atomic.o out of programs that only need emutls.
+static __inline uintptr_t emutls_get_index(__emutls_control *control) {
+  uintptr_t index = *(volatile uintptr_t *)&control->object.index;
+  if (!index) {
+    emutls_init_once();
+    emutls_lock();
+    index = control->object.index;
+    if (!index) {
+      index = ++emutls_num_object;
+      *(volatile uintptr_t *)&control->object.index = index;
+    }
+    emutls_unlock();
+  }
+  return index;
+}
+#else
 static __inline uintptr_t emutls_get_index(__emutls_control *control) {
   uintptr_t index = __atomic_load_n(&control->object.index, __ATOMIC_ACQUIRE);
   if (!index) {
@@ -522,6 +551,7 @@ static __inline uintptr_t emutls_get_index(__emutls_control *control) {
   }
   return index;
 }
+#endif
 
 // Updates newly allocated thread local emutls_address_array.
 static __inline void emutls_check_array_set_size(emutls_address_array *array,

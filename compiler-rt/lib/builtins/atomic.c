@@ -47,7 +47,17 @@
 /// 64-bit.  This can be specified externally if a different trade between
 /// memory usage and contention probability is required for a given platform.
 #ifndef SPINLOCK_COUNT
+#if defined(__WINCE__)
+// WinCE locks are critical sections (64 bytes of opaque storage
+// plus the lazy-init state word, 72 bytes per lock), not a single
+// word, so the default 1024 locks would cost 72 KiB of BSS in
+// every program that pulls atomic.o in.  64 locks (4.5 KiB) keep
+// the hash-collision rate irrelevant for the uniprocessor
+// ARM926EJ-S target; contention only ever costs serialisation.
+#define SPINLOCK_COUNT (1 << 6)
+#else
 #define SPINLOCK_COUNT (1 << 10)
+#endif
 #endif
 static const long SPINLOCK_MASK = SPINLOCK_COUNT - 1;
 

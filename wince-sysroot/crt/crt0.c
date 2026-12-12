@@ -122,6 +122,10 @@ extern int WinMain(HINSTANCE instance, HINSTANCE prev_instance,
 #define WINCE_SW_SHOWDEFAULT 10
 
 int __wince_crt_startup(int winmain_mode) {
+  /* Temporary startup markers (see crt_internal.h): the last line
+   * in RESULT-STARTUP.TXT after a wedged run names the stage that
+   * did not return. */
+  __wince_startup_marker("S0 crt entry");
   check_exidx();
 
   /* argv first: __wince_build_argv needs malloc (which needs no libc
@@ -133,8 +137,11 @@ int __wince_crt_startup(int winmain_mode) {
   module_path[0] = '\0';
   int argv_rc = __wince_build_argv(&argc, &argv, module_path,
                                    sizeof(module_path));
+  __wince_startup_marker("S1 argv done");
 
+  __wince_startup_marker("S2 libc-init begin");
   __wince_libc_init(module_path);
+  __wince_startup_marker("S8 libc-init done");
 
   int rc = run_int_inits(&__xi_a + 1, &__xi_z);
   if (rc != 0) {
@@ -142,6 +149,7 @@ int __wince_crt_startup(int winmain_mode) {
     return rc;
   }
   run_void_fns(&__xc_a + 1, &__xc_z);
+  __wince_startup_marker("S9 static-inits done, main begin");
 
   if (winmain_mode ? WinMain == NULL : main == NULL) {
     /* Entry symbol and user program disagree (e.g. mainCRTStartup
@@ -167,6 +175,7 @@ int __wince_crt_startup(int winmain_mode) {
     }
     rc = main(argc, argv, environ);
   }
+  __wince_startup_marker("S10 main done");
 
   /* Termination: pre-terminators, atexit chain + stdio flush (inside
    * __wince_libc_fini), then terminators. exit() from user code runs
