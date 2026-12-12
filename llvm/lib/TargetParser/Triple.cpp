@@ -2513,6 +2513,11 @@ bool Triple::isValidVersionForOS(OSType OSKind, const VersionTuple &Version) {
 }
 
 ExceptionHandling Triple::getDefaultExceptionHandling() const {
+  // Windows CE uses table-based ARM EHABI (.ARM.exidx/.ARM.extab), not
+  // WinEH, despite the COFF object format.
+  if (isOSWinCE())
+    return ExceptionHandling::ARM;
+
   if (isOSBinFormatCOFF()) {
     if (getArch() == Triple::x86 &&
         (isOSCygMing() || isWindowsItaniumEnvironment()))

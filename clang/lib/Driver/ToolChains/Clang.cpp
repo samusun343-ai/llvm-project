@@ -7875,7 +7875,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       CmdArgs.push_back("-exception-model=seh");
       break;
     case llvm::ExceptionHandling::ARM:
-      CmdArgs.push_back("-exception-model=arm");
+      // No -exception-model=arm cc1 flag exists (CodeGenOptions has no
+      // ARM kind); ARM EHABI is selected via the triple default, as on
+      // arm-linux. See Triple::getDefaultExceptionHandling (WinCE).
       break;
     }
   }

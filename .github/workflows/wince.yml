@@ -98,6 +98,17 @@ jobs:
         run: |
           echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
           cmake --build build --target clang lld llvm-dlltool llvm-readobj -j "$(nproc)"
+      # Save right after the build (before the smoke test) so entries
+      # survive any later failure, including a smoke failure.
+      - name: ccache stats (after)
+        if: always()
+        run: ccache -s
+      - name: Save ccache
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-ccache-${{ github.sha }}
       - name: Smoke test (armv5te-unknown-wince, ordinal import, subsystem 9)
         run: |
           cd wince-smoke
@@ -110,15 +121,6 @@ jobs:
           grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" readobj.txt
           grep -q "Symbol: (496)" readobj.txt
           grep -q "Symbol: (1)" readobj.txt
-      - name: ccache stats (after)
-        if: always()
-        run: ccache -s
-      - name: Save ccache
-        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: wince-ccache-${{ github.sha }}
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
