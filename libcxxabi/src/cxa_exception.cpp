@@ -396,6 +396,22 @@ __cxa_end_cleanup_impl()
 #if defined(__WINCE__)
 // COFF object format: no ELF .pushsection/%progbits/.type directives.
 // The register contract is identical to the ELF version below.
+#  if defined(__thumb__)
+// Thumb-1: no ldr ip,=literal; go through r4/ip and mark the symbol
+// Thumb so its value carries the mode LSB.
+asm("\t.text\n"
+    "\t.globl\t__cxa_end_cleanup\n"
+    "\t.thumb_func\n"
+    "__cxa_end_cleanup:\n"
+    "\tpush\t{r1, r2, r3, r4}\n"
+    "\tmov\tr4, lr\n"
+    "\tbl\t__cxa_end_cleanup_impl\n"
+    "\tmov\tlr, r4\n"
+    "\tldr\tr4, =_Unwind_Resume\n"
+    "\tmov\tip, r4\n"
+    "\tpop\t{r1, r2, r3, r4}\n"
+    "\tbx\tip\n");
+#  else
 asm("\t.text\n"
     "\t.globl\t__cxa_end_cleanup\n"
     "__cxa_end_cleanup:\n"
@@ -406,6 +422,7 @@ asm("\t.text\n"
     "\tldr\tip, =_Unwind_Resume\n"
     "\tpop\t{r1, r2, r3, r4}\n"
     "\tbx\tip\n");
+#  endif
 #else
 asm("	.pushsection	.text.__cxa_end_cleanup,\"ax\",%progbits\n"
     "	.globl	__cxa_end_cleanup\n"
