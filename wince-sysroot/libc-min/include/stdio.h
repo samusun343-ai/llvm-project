@@ -1,0 +1,77 @@
+/*===-- stdio.h - WinCE minimal libc (Phase 1b) -------------------*- C -*-===//
+ *
+ * Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+ * See https://llvm.org/LICENSE.txt for license information.
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ *
+ * Minimal stdio over the fd layer (src/file.c). stdin reads EOF,
+ * stdout/stderr go to OutputDebugStringW unless redirected to a file
+ * with __wince_stdio_set_file() (the QEMU result-file mechanism).
+ * No buffering beyond a small per-FILE write buffer; no scanf yet.
+ *
+ *===----------------------------------------------------------------------===*/
+#ifndef _WINCE_LIBCMIN_STDIO_H
+#define _WINCE_LIBCMIN_STDIO_H
+
+#include <stdarg.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct _WINCE_FILE FILE;
+
+extern FILE *stdin;
+extern FILE *stdout;
+extern FILE *stderr;
+
+#define EOF (-1)
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#define FILENAME_MAX 1024
+
+FILE *fopen(const char *restrict path, const char *restrict mode);
+int fclose(FILE *stream);
+size_t fread(void *restrict ptr, size_t size, size_t nmemb,
+             FILE *restrict stream);
+size_t fwrite(const void *restrict ptr, size_t size, size_t nmemb,
+              FILE *restrict stream);
+int fseek(FILE *stream, long offset, int whence);
+long ftell(FILE *stream);
+int fflush(FILE *stream);
+int feof(FILE *stream);
+int ferror(FILE *stream);
+void clearerr(FILE *stream);
+int fileno(FILE *stream);
+
+int fgetc(FILE *stream);
+int getc(FILE *stream);
+int getchar(void);
+int fputc(int c, FILE *stream);
+int putc(int c, FILE *stream);
+int putchar(int c);
+int fputs(const char *restrict s, FILE *restrict stream);
+int puts(const char *s);
+char *fgets(char *restrict s, int size, FILE *restrict stream);
+
+int printf(const char *restrict format, ...);
+int fprintf(FILE *restrict stream, const char *restrict format, ...);
+int sprintf(char *restrict str, const char *restrict format, ...);
+int snprintf(char *restrict str, size_t size, const char *restrict format,
+             ...);
+int vprintf(const char *restrict format, va_list ap);
+int vfprintf(FILE *restrict stream, const char *restrict format, va_list ap);
+int vsprintf(char *restrict str, const char *restrict format, va_list ap);
+int vsnprintf(char *restrict str, size_t size, const char *restrict format,
+              va_list ap);
+
+int remove(const char *path);
+int rename(const char *oldpath, const char *newpath);
+void perror(const char *s);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

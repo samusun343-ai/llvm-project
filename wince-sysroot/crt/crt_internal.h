@@ -1,0 +1,72 @@
+//===-- crt_internal.h - crt0 <-> libc-min contract --------------*- C -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// The initialisation contract between crt0 (crt/) and the C library
+// (libc-min/ now, LLVM libc from Phase 1c). crt0 owns the process entry
+// points and the .CRT$X* initialiser walk; the library owns atexit
+// registration, stdio, malloc and errno. Neither side reaches into the
+// other's internals beyond the functions declared here.
+//
+// Initialisation order (next-stage.md 2.1):
+//   1. __wince_libc_init()          - fd table, cwd, stdio defaults
+//   2. .CRT$XIA..XIZ, .CRT$XCA..XCZ - C / C++ static initialisers
+//   3. main / WinMain
+//   4. __wince_libc_fini(code)      - atexit chain, stdio flush,
+//                                     .CRT$XPA..XPZ / XTA..XTZ are run
+//                                     by crt0 around this call
+//   5. __wince_exit_process(code)   - never returns (or entry returns)
+//
+// When LLVM libc replaces libc-min, it provides these same three entry
+// points from its OSUtil/wince layer and crt0 is unchanged.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef _WINCE_CRT_INTERNAL_H
+#define _WINCE_CRT_INTERNAL_H
+
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Provided by the C library. module_path_utf8 is the full path of the
+ * executable in UTF-8 (may be empty); the library uses its directory as
+ * the initial emulated current directory. */
+void __wince_libc_init(const char *module_path_utf8);
+
+/* Run the atexit/__cxa_atexit chain in reverse order and flush stdio.
+ * Called exactly once, by crt0 on normal return from main/WinMain and
+ * by exit(). Re-entrant calls (exit() from an atexit handler) are
+ * guarded inside the library. */
+void __wince_libc_fini(void);
+
+/* Terminate the process with the given code; never returns.
+ * There is no ExitProcess export on this device, so the implementation
+ * (libc-min/src/exit.c) tries the candidates documented in
+ * crt/README.md. Returning from the entry point is the other path and
+ * is what crt0 does when main/WinMain returns normally. */
+__attribute__((noreturn)) void __wince_exit_process(int code);
+
+/* Build argc/argv (UTF-8). argv[0] comes from GetModuleFileNameW, the
+ * rest from splitting GetCommandLineW with Windows quoting rules.
+ * Storage is allocated with malloc and intentionally never freed.
+ * Returns 0 on success. Implemented in crt/argv.c; needs malloc, so it
+ * runs after __wince_libc_init(). */
+int __wince_build_argv(int *argc_out, char ***argv_out,
+                       char *module_path_utf8, size_t module_path_cap);
+
+/* Environment: WinCE has no environment block. The library keeps an
+ * initially-empty table; environ points at it. */
+extern char **environ;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* _WINCE_CRT_INTERNAL_H */
