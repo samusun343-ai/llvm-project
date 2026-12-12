@@ -243,13 +243,16 @@ int main() {
      * and fs remove of two.txt, both rename destinations, failed
      * with win32=32 although every handle was closed; the
      * never-renamed inner.txt removed fine).  Detail-only, not part
-     * of ok: they attribute the holder on the next run.
+     * of ok.  FILE_SHARE_DELETE turned out to be rejected by CE
+     * CreateFileW outright (artifact12/13: every fopen failed), so
+     * libc now emulates POSIX unlink in file.c: sharing-violation
+     * backoff, then rename-to-trash with deferred deletion.
      *   probe-renamed: rename, then remove with no intervening
-     *     open/stat -- fails only if MoveFileW/the FSD itself
-     *     keeps the destination busy.
-     *   probe-open: remove while our own fd is open -- passes
-     *     only if FILE_SHARE_DELETE is honoured (POSIX unlink
-     *     semantics). */
+     *     open/stat -- rc=0 now means the backoff or the trash
+     *     path absorbed the FSD-busy destination.
+     *   probe-open: remove while our own fd is open -- rc=0 means
+     *     the rename-to-trash emulation worked (name gone, fd
+     *     still open, deleted on close). */
     std::string file_c = std::string(work_dir) + "/c.txt";
     std::string file_d = std::string(work_dir) + "/d.txt";
     if (write_file(file_c.c_str(), "probe") &&

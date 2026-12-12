@@ -374,46 +374,46 @@ int rename(const char *oldpath, const char *newpath) {
     return -1;
   }
   int same = rename_same_path(resolved_old, resolved_new);
-  free(resolved_old);
-  free(resolved_new);
 
   DWORD old_attrs = GetFileAttributesW(wide_old);
+  DWORD old_err = GetLastError();
   DWORD new_attrs = GetFileAttributesW(wide_new);
   int old_is_file = old_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
                     !(old_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
   int new_is_file = new_attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
                     !(new_attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY);
+  free(wide_old);
+  free(wide_new);
 
   int rc = -1;
-  DWORD err = 0;
+  int saved_errno = 0;
   if (same) {
     /* POSIX: renaming a file onto itself succeeds (and must not
      * delete it first). */
     if (old_attrs != WINCE_INVALID_FILE_ATTRIBUTES)
       rc = 0;
     else
-      err = GetLastError();
+      saved_errno = __wince_errno_from_win32(old_err);
   } else {
     if (old_is_file && new_is_file) {
-      /* Replace: clear a read-only destination (POSIX rename only
-       * needs a writable directory), delete it, then move. */
-      if (new_attrs & WINCE_FILE_ATTRIBUTE_READONLY)
-        SetFileAttributesW(
-            wide_new, new_attrs & ~WINCE_FILE_ATTRIBUTE_READONLY);
-      if (!DeleteFileW(wide_new))
-        err = GetLastError();
+      /* Replace: unlink the destination first (the helper clears
+       * a read-only attribute, retries a sharing violation, and
+       * rename-to-trash'es a destination this process holds open,
+       * so its fds keep the old contents as POSIX requires). */
+      if (__wince_unlink_resolved(resolved_new) != 0)
+        saved_errno = errno;
     }
-    if (err == 0) {
-      if (MoveFileW(wide_old, wide_new))
+    if (saved_errno == 0) {
+      if (__wince_move_file_resolved(resolved_old, resolved_new) == 0)
         rc = 0;
       else
-        err = GetLastError();
+        saved_errno = errno;
     }
   }
-  free(wide_old);
-  free(wide_new);
+  free(resolved_old);
+  free(resolved_new);
   if (rc != 0)
-    errno = __wince_errno_from_win32(err);
+    errno = saved_errno;
   return rc;
 }
 

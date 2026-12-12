@@ -105,12 +105,27 @@ void host_posix_setup(void) {
 struct shim_file {
   int fd;
   char *path;
+  struct shim_file *next;
 };
+
+/* Open shim files, so DeleteFileW can reproduce CE sharing
+ * semantics: no FILE_SHARE_DELETE exists there, so deleting a
+ * file with an open handle fails with ERROR_SHARING_VIOLATION,
+ * while MoveFileW still moves it (and the handle follows). */
+static struct shim_file *open_shim_files;
 
 HANDLE CreateFileW(const WCHAR *name, DWORD access, DWORD share,
                    void *security, DWORD disposition, DWORD attrs,
                    HANDLE template_file) {
-  (void)share; (void)security; (void)attrs; (void)template_file;
+  (void)security; (void)attrs; (void)template_file;
+  /* CE share mode is READ|WRITE only; the desktop DELETE bit (or
+   * any other bit) makes the open fail outright -- QEMU
+   * artifact12/13, where every libc fopen returned NULL.  The
+   * exact device error code is unmeasured; 87 is the shim's. */
+  if (share & ~(WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE)) {
+    last_error = 87; /* ERROR_INVALID_PARAMETER */
+    return WINCE_INVALID_HANDLE_VALUE;
+  }
   char *path = host_path(name);
   struct stat st;
   if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -137,6 +152,8 @@ HANDLE CreateFileW(const WCHAR *name, DWORD access, DWORD share,
   struct shim_file *f = (struct shim_file *)malloc(sizeof(*f));
   f->fd = fd;
   f->path = path;
+  f->next = open_shim_files;
+  open_shim_files = f;
   return f;
 }
 
@@ -166,6 +183,11 @@ BOOL WriteFile(HANDLE file, const void *buf, DWORD to_write,
 
 BOOL CloseHandle(HANDLE handle) {
   struct shim_file *f = (struct shim_file *)handle;
+  struct shim_file **link = &open_shim_files;
+  while (*link != NULL && *link != f)
+    link = &(*link)->next;
+  if (*link == f)
+    *link = f->next;
   int rc = close(f->fd);
   free(f->path);
   free(f);
@@ -249,6 +271,13 @@ BOOL SetFileAttributesW(const WCHAR *name, DWORD attrs) {
 
 BOOL DeleteFileW(const WCHAR *name) {
   char *path = host_path(name);
+  for (struct shim_file *f = open_shim_files; f != NULL; f = f->next) {
+    if (strcmp(f->path, path) == 0) {
+      free(path);
+      last_error = 32; /* ERROR_SHARING_VIOLATION: no share-delete */
+      return 0;
+    }
+  }
   int rc = unlink(path);
   free(path);
   if (rc != 0)
@@ -267,6 +296,15 @@ BOOL MoveFileW(const WCHAR *old_name, const WCHAR *new_name) {
     return 0;
   }
   int rc = rename(from, to);
+  if (rc == 0) {
+    /* CE moves in-use files; open handles follow the new name. */
+    for (struct shim_file *f = open_shim_files; f != NULL; f = f->next) {
+      if (strcmp(f->path, from) == 0) {
+        free(f->path);
+        f->path = strdup(to);
+      }
+    }
+  }
   free(from);
   free(to);
   if (rc != 0)
@@ -581,6 +619,20 @@ static void shim_sleep(DWORD ms) {
 }
 
 int host_posix_sleep_calls(void) { return sleep_calls; }
+
+/* Direct Sleep/GetTickCount for libc internals (unlink backoff,
+ * trash naming).  Deliberately not counted in sleep_calls, which
+ * measures dlsym("Sleep") calls by the test itself. */
+void Sleep(DWORD ms) {
+  struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+  nanosleep(&ts, NULL);
+}
+
+DWORD GetTickCount(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (DWORD)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
 
 HMODULE LoadLibraryW(const WCHAR *name) {
   char buf[256];

@@ -67,16 +67,19 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
 #define WINCE_GENERIC_WRITE 0x40000000u
 #define WINCE_FILE_SHARE_READ 0x00000001u
 #define WINCE_FILE_SHARE_WRITE 0x00000002u
+/* Desktop Win32 FILE_SHARE_DELETE value.  Do NOT pass it to CE
+ * CreateFileW: the CE share-mode contract has only READ and WRITE,
+ * and this device rejects the DELETE bit outright -- every libc
+ * open failed with it (QEMU artifact12/13: fopen of the result file
+ * returned NULL, main exited at once, no RESULT-*.TXT, while the
+ * share=0 startup marker and artifact11's share=READ|WRITE opens
+ * worked).  The constant stays defined only so nobody re-adds it
+ * thinking it was forgotten.  POSIX unlink/rename of an open file
+ * is emulated in libc-min/src/file.c instead (rename-to-trash +
+ * delete on last close; see design/posix.md). */
 #define WINCE_FILE_SHARE_DELETE 0x00000004u
-/* POSIX has no share modes: an open file may still be unlinked or
- * renamed by anyone.  Every libc open therefore shares read, write
- * and delete; without FILE_SHARE_DELETE, DeleteFileW/MoveFileW on a
- * file with any open handle fail with ERROR_SHARING_VIOLATION
- * (QEMU posix-run10: remove of a just-renamed file, errno=EBUSY,
- * win32=32, while never-renamed files removed fine). */
-#define WINCE_FILE_SHARE_ALL                                               \
-  (WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE |                         \
-   WINCE_FILE_SHARE_DELETE)
+#define WINCE_FILE_SHARE_RW                                                \
+  (WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE)
 #define WINCE_CREATE_NEW 1u
 #define WINCE_CREATE_ALWAYS 2u
 #define WINCE_OPEN_EXISTING 3u

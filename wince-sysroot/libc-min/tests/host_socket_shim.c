@@ -433,12 +433,7 @@ int __wince_ws2_gethostname(char *name, int namelen) {
 }
 
 /* coredll primitives socket.c/file.c use that host_posix_shim.c
- * does not provide. */
-void Sleep(DWORD milliseconds) {
-  struct timeval tv = {(time_t)(milliseconds / 1000),
-                       (long)(milliseconds % 1000) * 1000};
-  select(0, NULL, NULL, NULL, &tv);
-}
+ * does not provide (Sleep/GetTickCount live there now). */
 int32_t InterlockedCompareExchange(volatile int32_t *target, int32_t exchange,
                                    int32_t comparand) {
   return __sync_val_compare_and_swap(target, comparand, exchange);

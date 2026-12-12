@@ -78,6 +78,14 @@ int __wince_fd_detach_dir(int fd, char **path_out);
  * Resolution itself is lexical, so without this chdir("nope/..")
  * would wrongly succeed; chdir and realpath call it.  0 on success. */
 int __wince_validate_components(const char *path_utf8);
+/* POSIX unlink / MoveFileW on already-resolved paths, emulating
+ * unlink-of-open-file without FILE_SHARE_DELETE (CE CreateFileW
+ * rejects that bit): rename-to-trash + delete on last close, and
+ * sharing-violation backoff for FSD-busy rename destinations.
+ * 0 on success, -1 with errno set.  See file.c header comment. */
+int __wince_unlink_resolved(const char *resolved);
+int __wince_move_file_resolved(const char *old_resolved,
+                               const char *new_resolved);
 
 /* stdio.c */
 void __wince_stdio_fini(void);

@@ -37,12 +37,27 @@
  * close for sockets); there is no DuplicateHandle/WSADuplicateSocket
  * to lean on.
  *
+ * CE CreateFileW has no FILE_SHARE_DELETE (passing the desktop bit
+ * makes every open fail; see crt/wince_api.h), so POSIX unlink of
+ * an open file cannot be had from the OS.  It is emulated here:
+ * unlink/rename-replace of a file this process holds open renames
+ * it into a per-volume trash directory (MoveFileW works on in-use
+ * files on CE) and deletes it when the last such handle closes, so
+ * the name is gone at once and the fd stays usable, as POSIX (and
+ * tmpfile) require.  A DeleteFileW that still fails with a sharing
+ * violation -- QEMU posix-run10: remove of a just-renamed file,
+ * win32=32, with every handle already closed, so the holder was
+ * the FSD itself -- is retried with backoff and then given the
+ * same rename-to-trash treatment with deferred deletion, instead
+ * of surfacing EBUSY for a name POSIX says is already gone.
+ *
  *===----------------------------------------------------------------------===*/
 
 #include "libc_internal.h"
 
 #include <fcntl.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -85,6 +100,10 @@ static struct fd_entry fd_table[MAX_FDS];
 static char *cwd_utf8; /* always absolute, '/'-separated, normalised,
                           no trailing separator except root "/" */
 
+/* Pending trash deletions (unlink emulation, defined below). */
+static void pending_delete_handle_closed(HANDLE handle);
+static void sweep_pending_deletes(int with_retry);
+
 static char *normalise_absolute(const char *joined);
 
 static void clear_entry(struct fd_entry *e) {
@@ -111,8 +130,12 @@ static int release_slot(int fd) {
   }
   int rc = 0;
   if (e->kind == FD_FILE && e->handle != NULL) {
-    if (!CloseHandle(e->handle))
+    HANDLE handle = e->handle;
+    if (!CloseHandle(handle))
       rc = __wince_set_errno_from_last_error();
+    /* If this handle was keeping an unlinked file alive in the
+     * trash, its close may be the one that lets it be deleted. */
+    pending_delete_handle_closed(handle);
   } else if (e->kind == FD_SOCKET && __wince_socket_close != NULL) {
     rc = __wince_socket_close(e->sock);
   }
@@ -161,6 +184,8 @@ void __wince_fd_fini(void) {
   for (int i = 0; i < MAX_FDS; ++i)
     if (fd_table[i].kind != FD_FREE)
       release_slot(i);
+  /* Last chance for deferred trash deletions. */
+  sweep_pending_deletes(1);
 }
 
 /* Fold "." / ".." / duplicate separators in an absolute path.
@@ -302,6 +327,413 @@ uint16_t *__wince_path_to_utf16(const char *path_utf8) {
   uint16_t *wide = __wince_resolved_to_utf16(resolved);
   free(resolved);
   return wide;
+}
+
+/* --- unlink/rename semantics without FILE_SHARE_DELETE ---
+ *
+ * See the header comment.  A pending_delete is a file that has been
+ * renamed into the trash directory because it could not be deleted
+ * under its real name (held open by this process, or the FSD still
+ * counted it busy after a rename).  It is deleted for real once
+ * every handle that was open at unlink time has closed -- or at
+ * once, for the no-handle case, as soon as the FSD lets go. */
+
+struct pending_delete {
+  char *trash_path;   /* resolved '/'-path inside the trash dir */
+  HANDLE *handles;    /* distinct handles open at unlink time */
+  size_t handle_count;
+  struct pending_delete *next;
+};
+
+static struct pending_delete *pending_deletes;
+static unsigned trash_counter;
+
+/* The volume is case-insensitive; compare ASCII-folded. */
+static int path_equal_ci(const char *a, const char *b) {
+  for (;; ++a, ++b) {
+    unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+    if (ca >= 'A' && ca <= 'Z')
+      ca = (unsigned char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z')
+      cb = (unsigned char)(cb - 'A' + 'a');
+    if (ca != cb)
+      return 0;
+    if (ca == '\0')
+      return 1;
+  }
+}
+
+static int is_sharing_error(DWORD err) {
+  return err == WINCE_ERROR_SHARING_VIOLATION ||
+         err == WINCE_ERROR_LOCK_VIOLATION;
+}
+
+/* DeleteFileW, retrying a sharing/lock violation with backoff
+ * (total ~1.3s).  The posix-run10 holder was gone-or-transient
+ * FSD state, not a handle of ours; a genuinely locked file costs
+ * the backoff once and then gets the trash treatment from the
+ * caller.  Returns 1 on success, 0 with *err_out set otherwise. */
+static int delete_wide_retry(const uint16_t *wide, DWORD *err_out) {
+  static const DWORD backoff_ms[] = {5, 10, 20, 40, 80, 160, 320, 640};
+  for (size_t i = 0;; ++i) {
+    if (DeleteFileW(wide))
+      return 1;
+    DWORD err = GetLastError();
+    if (!is_sharing_error(err) ||
+        i >= sizeof(backoff_ms) / sizeof(backoff_ms[0])) {
+      *err_out = err;
+      return 0;
+    }
+    Sleep(backoff_ms[i]);
+  }
+}
+
+static int delete_resolved_retry(const char *resolved, int with_retry) {
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
+  if (wide == NULL)
+    return 0;
+  DWORD err = 0;
+  int ok;
+  if (with_retry) {
+    ok = delete_wide_retry(wide, &err);
+  } else {
+    ok = DeleteFileW(wide) != 0;
+    err = GetLastError();
+  }
+  free(wide);
+  /* Already gone is as good as deleted for trash bookkeeping. */
+  return ok || err == WINCE_ERROR_FILE_NOT_FOUND ||
+         err == WINCE_ERROR_PATH_NOT_FOUND;
+}
+
+static void sweep_pending_deletes(int with_retry) {
+  struct pending_delete **link = &pending_deletes;
+  while (*link != NULL) {
+    struct pending_delete *entry = *link;
+    if (entry->handle_count == 0 &&
+        delete_resolved_retry(entry->trash_path, with_retry)) {
+      *link = entry->next;
+      free(entry->trash_path);
+      free(entry->handles);
+      free(entry);
+    } else {
+      link = &entry->next;
+    }
+  }
+}
+
+static void pending_delete_handle_closed(HANDLE handle) {
+  for (struct pending_delete *entry = pending_deletes; entry != NULL;
+       entry = entry->next) {
+    for (size_t i = 0; i < entry->handle_count; ++i) {
+      if (entry->handles[i] == handle) {
+        entry->handles[i] = entry->handles[--entry->handle_count];
+        break;
+      }
+    }
+  }
+  /* A close may have been the last thing keeping a trash file
+   * busy; try now (no backoff -- fini and later unlinks sweep
+   * again with retry). */
+  sweep_pending_deletes(0);
+}
+
+/* Trash directory at the root of the file's volume: the first path
+ * component is the volume on CE ("/Storage Card/..."), so the
+ * rename stays on one volume, and the file leaves its directory at
+ * once -- a following rmdir of that directory is not blocked by a
+ * deferred deletion.  For a file in the root store ("/name") the
+ * trash is "/.wince-trash".  The directory is created on demand
+ * and left behind (empty) for reuse. */
+static char *make_trash_path(const char *resolved) {
+  const char *base = strrchr(resolved, '/');
+  base = base != NULL ? base + 1 : resolved;
+  if (base[0] == '\0')
+    return NULL;
+
+  char dir[MAX_PATH_UTF8];
+  const char *second = strchr(resolved + 1, '/');
+  if (second == NULL) {
+    strcpy(dir, "/.wince-trash");
+  } else {
+    size_t volume_len = (size_t)(second - resolved); /* "/Storage Card" */
+    if (volume_len + sizeof("/.wince-trash") > sizeof(dir))
+      return NULL;
+    memcpy(dir, resolved, volume_len);
+    strcpy(dir + volume_len, "/.wince-trash");
+  }
+  uint16_t *wide_dir = __wince_resolved_to_utf16(dir);
+  if (wide_dir == NULL)
+    return NULL;
+  CreateDirectoryW(wide_dir, NULL); /* exists is fine */
+  free(wide_dir);
+
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    char candidate[MAX_PATH_UTF8];
+    int len = snprintf(candidate, sizeof(candidate), "%s/%s.%lu.%u", dir,
+                       base, (unsigned long)GetTickCount(),
+                       trash_counter++);
+    if (len < 0 || (size_t)len >= sizeof(candidate))
+      return NULL;
+    uint16_t *wide = __wince_resolved_to_utf16(candidate);
+    if (wide == NULL)
+      return NULL;
+    DWORD attrs = GetFileAttributesW(wide);
+    free(wide);
+    if (attrs == WINCE_INVALID_FILE_ATTRIBUTES)
+      return strdup(candidate);
+  }
+  return NULL;
+}
+
+/* Move `resolved` into the trash.  On success *trash_out is a
+ * malloc'd resolved path; on failure returns 0 with *err_out set.
+ * MoveFileW on CE moves in-use files (that is the documented way
+ * to replace a running driver), which is what makes unlink of an
+ * open file emulatable at all. */
+static int move_to_trash(const char *resolved, char **trash_out,
+                         DWORD *err_out) {
+  char *trash = make_trash_path(resolved);
+  if (trash == NULL) {
+    *err_out = WINCE_ERROR_NOT_ENOUGH_MEMORY;
+    return 0;
+  }
+  uint16_t *wide_old = __wince_resolved_to_utf16(resolved);
+  uint16_t *wide_new =
+      wide_old != NULL ? __wince_resolved_to_utf16(trash) : NULL;
+  if (wide_old == NULL || wide_new == NULL) {
+    free(wide_old);
+    free(wide_new);
+    free(trash);
+    *err_out = WINCE_ERROR_NOT_ENOUGH_MEMORY;
+    return 0;
+  }
+  static const DWORD backoff_ms[] = {5, 10, 20, 40, 80};
+  int ok = 0;
+  DWORD err = 0;
+  for (size_t i = 0;; ++i) {
+    if (MoveFileW(wide_old, wide_new)) {
+      ok = 1;
+      break;
+    }
+    err = GetLastError();
+    if (!is_sharing_error(err) ||
+        i >= sizeof(backoff_ms) / sizeof(backoff_ms[0]))
+      break;
+    Sleep(backoff_ms[i]);
+  }
+  free(wide_old);
+  free(wide_new);
+  if (!ok) {
+    free(trash);
+    *err_out = err;
+    return 0;
+  }
+  *trash_out = trash;
+  return 1;
+}
+
+/* Distinct handles this process holds open on `resolved`. */
+static size_t collect_open_handles(const char *resolved, HANDLE *out,
+                                   size_t cap) {
+  size_t count = 0;
+  for (int i = 0; i < MAX_FDS; ++i) {
+    if (fd_table[i].kind != FD_FILE || fd_table[i].path == NULL ||
+        !path_equal_ci(fd_table[i].path, resolved))
+      continue;
+    size_t j = 0;
+    while (j < count && out[j] != fd_table[i].handle)
+      ++j;
+    if (j == count && count < cap)
+      out[count++] = fd_table[i].handle;
+  }
+  return count;
+}
+
+static int register_pending_delete(char *trash_path, const HANDLE *handles,
+                                   size_t handle_count) {
+  struct pending_delete *entry =
+      (struct pending_delete *)malloc(sizeof(*entry));
+  if (entry == NULL)
+    return 0;
+  entry->handles = NULL;
+  if (handle_count > 0) {
+    entry->handles =
+        (HANDLE *)malloc(handle_count * sizeof(HANDLE));
+    if (entry->handles == NULL) {
+      free(entry);
+      return 0;
+    }
+    memcpy(entry->handles, handles, handle_count * sizeof(HANDLE));
+  }
+  entry->trash_path = trash_path;
+  entry->handle_count = handle_count;
+  entry->next = pending_deletes;
+  pending_deletes = entry;
+  return 1;
+}
+
+/* POSIX unlink of an already-resolved path (see header comment).
+ * Returns 0, or -1 with errno set. */
+int __wince_unlink_resolved(const char *resolved) {
+  sweep_pending_deletes(0);
+
+  uint16_t *wide = __wince_resolved_to_utf16(resolved);
+  if (wide == NULL)
+    return -1;
+  DWORD attrs = GetFileAttributesW(wide);
+  if (attrs == WINCE_INVALID_FILE_ATTRIBUTES) {
+    int rc = __wince_set_errno_from_last_error();
+    free(wide);
+    return rc;
+  }
+  if (attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY) {
+    free(wide);
+    errno = EISDIR;
+    return -1;
+  }
+  /* POSIX unlink needs a writable directory, not a writable file:
+   * clear the read-only attribute so DeleteFileW will take it. */
+  if (attrs & WINCE_FILE_ATTRIBUTE_READONLY)
+    SetFileAttributesW(wide, attrs & ~WINCE_FILE_ATTRIBUTE_READONLY);
+
+  HANDLE handles[MAX_FDS];
+  size_t handle_count =
+      collect_open_handles(resolved, handles, MAX_FDS);
+  if (handle_count > 0) {
+    /* Held open by us: DeleteFileW would fail with a sharing
+     * violation (no FILE_SHARE_DELETE on CE) and closing the fds
+     * would break the POSIX contract that they stay usable.
+     * Rename to trash instead; delete on last close. */
+    char *trash = NULL;
+    DWORD err = 0;
+    free(wide);
+    if (move_to_trash(resolved, &trash, &err)) {
+      /* Name is gone: success even if bookkeeping allocation
+       * fails and the trash copy is orphaned. */
+      if (!register_pending_delete(trash, handles, handle_count))
+        free(trash);
+      return 0;
+    }
+    /* Trash unavailable: fall through and let DeleteFileW report
+     * the sharing violation honestly. */
+    wide = __wince_resolved_to_utf16(resolved);
+    if (wide == NULL)
+      return -1;
+  }
+
+  DWORD err = 0;
+  if (delete_wide_retry(wide, &err)) {
+    free(wide);
+    return 0;
+  }
+  free(wide);
+  if (is_sharing_error(err)) {
+    /* Nobody here holds it, yet the FSD counts it busy (the
+     * posix-run10 rename-destination case).  The name can still
+     * be made to go away now; deletion is deferred to the sweeps
+     * in later unlinks and at fini. */
+    char *trash = NULL;
+    DWORD trash_err = 0;
+    if (move_to_trash(resolved, &trash, &trash_err)) {
+      if (!register_pending_delete(trash, NULL, 0))
+        free(trash);
+      sweep_pending_deletes(0);
+      return 0;
+    }
+  }
+  errno = __wince_errno_from_win32(err);
+  return -1;
+}
+
+/* Point open fd slots at the new name after a rename, so
+ * path-backed operations (fchmod, futimens, fstat fallback) follow
+ * the file.  dup'd slots share one path allocation; retarget each
+ * allocation once. */
+static void retarget_fd_paths(const char *old_resolved,
+                              const char *new_resolved) {
+  size_t old_len = strlen(old_resolved);
+  char *seen_old[MAX_FDS];
+  char *seen_new[MAX_FDS];
+  size_t seen_count = 0;
+  for (int i = 0; i < MAX_FDS; ++i) {
+    char *path = fd_table[i].path;
+    if (path == NULL ||
+        (fd_table[i].kind != FD_FILE && fd_table[i].kind != FD_DIR))
+      continue;
+    size_t j = 0;
+    while (j < seen_count && seen_old[j] != path)
+      ++j;
+    if (j < seen_count) {
+      fd_table[i].path = seen_new[j];
+      continue;
+    }
+    /* Exact match, or under a renamed directory. */
+    int under = 0;
+    for (size_t k = 0; k < old_len; ++k) {
+      unsigned char ca = (unsigned char)path[k];
+      unsigned char cb = (unsigned char)old_resolved[k];
+      if (ca >= 'A' && ca <= 'Z')
+        ca = (unsigned char)(ca - 'A' + 'a');
+      if (cb >= 'A' && cb <= 'Z')
+        cb = (unsigned char)(cb - 'A' + 'a');
+      if (ca != cb)
+        break;
+      if (k + 1 == old_len)
+        under = path[old_len] == '\0' || path[old_len] == '/';
+    }
+    if (!under)
+      continue;
+    size_t suffix_len = strlen(path + old_len);
+    char *fresh = (char *)malloc(strlen(new_resolved) + suffix_len + 1);
+    if (fresh == NULL)
+      continue; /* keep the stale path rather than fail the rename */
+    strcpy(fresh, new_resolved);
+    strcpy(fresh + strlen(new_resolved), path + old_len);
+    seen_old[seen_count] = path;
+    seen_new[seen_count] = fresh;
+    ++seen_count;
+    fd_table[i].path = fresh;
+    free(path);
+  }
+}
+
+/* MoveFileW of already-resolved paths, with sharing-violation
+ * backoff and fd-path retargeting.  Returns 0, or -1 with errno. */
+int __wince_move_file_resolved(const char *old_resolved,
+                               const char *new_resolved) {
+  uint16_t *wide_old = __wince_resolved_to_utf16(old_resolved);
+  uint16_t *wide_new =
+      wide_old != NULL ? __wince_resolved_to_utf16(new_resolved) : NULL;
+  if (wide_old == NULL || wide_new == NULL) {
+    int saved = errno;
+    free(wide_old);
+    free(wide_new);
+    errno = saved;
+    return -1;
+  }
+  static const DWORD backoff_ms[] = {5, 10, 20, 40, 80, 160, 320, 640};
+  DWORD err = 0;
+  int ok = 0;
+  for (size_t i = 0;; ++i) {
+    if (MoveFileW(wide_old, wide_new)) {
+      ok = 1;
+      break;
+    }
+    err = GetLastError();
+    if (!is_sharing_error(err) ||
+        i >= sizeof(backoff_ms) / sizeof(backoff_ms[0]))
+      break;
+    Sleep(backoff_ms[i]);
+  }
+  free(wide_old);
+  free(wide_new);
+  if (!ok) {
+    errno = __wince_errno_from_win32(err);
+    return -1;
+  }
+  retarget_fd_paths(old_resolved, new_resolved);
+  return 0;
 }
 
 static int alloc_fd(void) {
@@ -494,7 +926,7 @@ static int open_resolved(char *resolved, int flags) {
                                     : WINCE_OPEN_EXISTING;
 
   HANDLE h = CreateFileW(wide, access,
-                         WINCE_FILE_SHARE_ALL,
+                         WINCE_FILE_SHARE_RW,
                          NULL, disposition, WINCE_FILE_ATTRIBUTE_NORMAL,
                          NULL);
   free(wide);
@@ -802,23 +1234,11 @@ int unlink(const char *path) {
   char *resolved = __wince_resolve_path(path);
   if (resolved == NULL)
     return -1;
-  uint16_t *wide = __wince_resolved_to_utf16(resolved);
-  if (wide == NULL) {
-    free(resolved);
-    return -1;
-  }
-  DWORD attrs = GetFileAttributesW(wide);
-  if (attrs != WINCE_INVALID_FILE_ATTRIBUTES &&
-      (attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
-    free(wide);
-    free(resolved);
-    errno = EISDIR;
-    return -1;
-  }
-  BOOL ok = DeleteFileW(wide);
-  free(wide);
+  int rc = __wince_unlink_resolved(resolved);
+  int saved = errno;
   free(resolved);
-  return ok ? 0 : __wince_set_errno_from_last_error();
+  errno = saved;
+  return rc;
 }
 
 int access(const char *path, int mode) {

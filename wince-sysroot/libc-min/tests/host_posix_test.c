@@ -231,6 +231,64 @@ int main(void) {
   CHECK(rmdir(".") != 0 && errno == ENOTEMPTY);
   CHECK(remove("keep.txt") == 0);
 
+  /* Unlink of an open file (no FILE_SHARE_DELETE on CE; the shim
+   * rejects that share bit and fails DeleteFileW on open files):
+   * the name goes away at once, the fd stays usable, and the
+   * trash copy is deleted once the fd closes. */
+  CHECK(write_file("open.txt", "still-here"));
+  fd = open("open.txt", O_RDONLY);
+  CHECK(fd >= 0);
+  CHECK(unlink("open.txt") == 0);
+  CHECK(access("open.txt", F_OK) != 0);
+  {
+    char buf[32] = {0};
+    CHECK(fd >= 0 && read(fd, buf, sizeof(buf) - 1) == 10 &&
+          strcmp(buf, "still-here") == 0);
+  }
+  if (fd >= 0)
+    close(fd);
+  /* A later unlink sweeps the trash; the name stays gone. */
+  CHECK(unlink("open.txt") != 0 && errno == ENOENT);
+
+  /* Rename over an open destination: the open fd keeps the old
+   * contents; rename of an open source keeps the fd usable. */
+  CHECK(write_file("src.txt", "new-data"));
+  CHECK(write_file("dst.txt", "old-data"));
+  fd = open("dst.txt", O_RDONLY);
+  CHECK(fd >= 0);
+  CHECK(rename("src.txt", "dst.txt") == 0 &&
+        file_equals("dst.txt", "new-data"));
+  {
+    char buf[32] = {0};
+    CHECK(fd >= 0 && read(fd, buf, sizeof(buf) - 1) == 8 &&
+          strcmp(buf, "old-data") == 0);
+  }
+  if (fd >= 0)
+    close(fd);
+  fd = open("dst.txt", O_RDONLY);
+  CHECK(fd >= 0 && rename("dst.txt", "dst2.txt") == 0);
+  {
+    char buf[32] = {0};
+    CHECK(fd >= 0 && read(fd, buf, sizeof(buf) - 1) == 8 &&
+          strcmp(buf, "new-data") == 0);
+  }
+  if (fd >= 0)
+    close(fd);
+  CHECK(remove("dst2.txt") == 0);
+
+  /* tmpfile relies on unlink-of-open-file. */
+  {
+    FILE *tf = tmpfile();
+    CHECK(tf != NULL);
+    if (tf != NULL) {
+      char buf[16] = {0};
+      CHECK(fwrite("tmpdata", 1, 7, tf) == 7 && fflush(tf) == 0 &&
+            fseek(tf, 0, SEEK_SET) == 0 &&
+            fread(buf, 1, 7, tf) == 7 && strcmp(buf, "tmpdata") == 0);
+      CHECK(fclose(tf) == 0);
+    }
+  }
+
   /* utimensat + statvfs + realpath */
   CHECK(write_file("t.txt", "t"));
   struct timespec ts[2] = {{1000000000, 0}, {1234567890, 500000000}};

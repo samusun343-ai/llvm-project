@@ -123,7 +123,7 @@ static int stat_resolved(const char *resolved, struct stat *buf) {
   if (!(attrs & WINCE_FILE_ATTRIBUTE_DIRECTORY)) {
     /* Regular file: a handle gives size/times/index in one call. */
     HANDLE h = CreateFileW(wide, WINCE_GENERIC_READ,
-                           WINCE_FILE_SHARE_ALL,
+                           WINCE_FILE_SHARE_RW,
                            NULL, WINCE_OPEN_EXISTING,
                            WINCE_FILE_ATTRIBUTE_NORMAL, NULL);
     if (h != WINCE_INVALID_HANDLE_VALUE) {
@@ -288,9 +288,26 @@ static int rmdir_resolved(const char *resolved) {
     errno = ENOTDIR;
     return -1;
   }
-  BOOL ok = RemoveDirectoryW(wide);
+  /* Same FSD-busy sharing violation as DeleteFileW can hit a
+   * just-renamed directory; retry with the file.c backoff. */
+  static const DWORD backoff_ms[] = {5, 10, 20, 40, 80, 160, 320, 640};
+  int rc = -1;
+  for (size_t i = 0;; ++i) {
+    if (RemoveDirectoryW(wide)) {
+      rc = 0;
+      break;
+    }
+    DWORD err = GetLastError();
+    if ((err != WINCE_ERROR_SHARING_VIOLATION &&
+         err != WINCE_ERROR_LOCK_VIOLATION) ||
+        i >= sizeof(backoff_ms) / sizeof(backoff_ms[0])) {
+      errno = __wince_errno_from_win32(err);
+      break;
+    }
+    Sleep(backoff_ms[i]);
+  }
   free(wide);
-  return ok ? 0 : __wince_set_errno_from_last_error();
+  return rc;
 }
 
 int rmdir(const char *path) {
@@ -658,7 +675,7 @@ int utimensat(int dirfd, const char *path, const struct timespec times[2],
   if (wide == NULL)
     return -1;
   HANDLE h = CreateFileW(wide, WINCE_GENERIC_READ | WINCE_GENERIC_WRITE,
-                         WINCE_FILE_SHARE_ALL,
+                         WINCE_FILE_SHARE_RW,
                          NULL, WINCE_OPEN_EXISTING,
                          WINCE_FILE_ATTRIBUTE_NORMAL, NULL);
   free(wide);
