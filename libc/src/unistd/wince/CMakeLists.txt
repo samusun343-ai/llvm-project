@@ -662,3 +662,403 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.macros.config
 )
+
+add_entrypoint_object(
+  getegid
+  SRCS
+    getegid.cpp
+  HDRS
+    ../getegid.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  lchown
+  SRCS
+    lchown.cpp
+  HDRS
+    ../lchown.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _close
+  SRCS
+    _close.cpp
+  HDRS
+    ../_close.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _read
+  SRCS
+    _read.cpp
+  HDRS
+    ../_read.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _write
+  SRCS
+    _write.cpp
+  HDRS
+    ../_write.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _lseek
+  SRCS
+    _lseek.cpp
+  HDRS
+    ../_lseek.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _lseeki64
+  SRCS
+    _lseeki64.cpp
+  HDRS
+    ../_lseeki64.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _access
+  SRCS
+    _access.cpp
+  HDRS
+    ../_access.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _isatty
+  SRCS
+    _isatty.cpp
+  HDRS
+    ../_isatty.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _unlink
+  SRCS
+    _unlink.cpp
+  HDRS
+    ../_unlink.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _dup
+  SRCS
+    _dup.cpp
+  HDRS
+    ../_dup.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _dup2
+  SRCS
+    _dup2.cpp
+  HDRS
+    ../_dup2.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _getpid
+  SRCS
+    _getpid.cpp
+  HDRS
+    ../_getpid.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _chdir
+  SRCS
+    _chdir.cpp
+  HDRS
+    ../_chdir.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _getcwd
+  SRCS
+    _getcwd.cpp
+  HDRS
+    ../_getcwd.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _rmdir
+  SRCS
+    _rmdir.cpp
+  HDRS
+    ../_rmdir.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _setmode
+  SRCS
+    _setmode.cpp
+  HDRS
+    ../_setmode.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _filelengthi64
+  SRCS
+    _filelengthi64.cpp
+  HDRS
+    ../_filelengthi64.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _filelength
+  SRCS
+    _filelength.cpp
+  HDRS
+    ../_filelength.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _telli64
+  SRCS
+    _telli64.cpp
+  HDRS
+    ../_telli64.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _tell
+  SRCS
+    _tell.cpp
+  HDRS
+    ../_tell.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _eof
+  SRCS
+    _eof.cpp
+  HDRS
+    ../_eof.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _chsize
+  SRCS
+    _chsize.cpp
+  HDRS
+    ../_chsize.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _getdrive
+  SRCS
+    _getdrive.cpp
+  HDRS
+    ../_getdrive.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _chdrive
+  SRCS
+    _chdrive.cpp
+  HDRS
+    ../_chdrive.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)

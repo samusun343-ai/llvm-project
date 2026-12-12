@@ -9,3 +9,29 @@ add_object_library(
     libc.src.__support.common
     libc.src.__support.macros.config
 )
+
+add_entrypoint_object(
+  _setjmp
+  SRCS
+    _setjmp.cpp
+  HDRS
+    ../_setjmp.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.jmp_buf
+    libc.src.setjmp.setjmp
+)
+
+add_entrypoint_object(
+  _longjmp
+  SRCS
+    _longjmp.cpp
+  HDRS
+    ../_longjmp.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.jmp_buf
+    libc.src.setjmp.longjmp
+)

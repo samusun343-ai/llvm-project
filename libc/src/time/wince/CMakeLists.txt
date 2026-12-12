@@ -151,3 +151,78 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.macros.config
 )
+
+add_entrypoint_object(
+  _tzset
+  SRCS
+    _tzset.cpp
+  HDRS
+    ../_tzset.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.tz_impl
+)
+
+add_entrypoint_object(
+  _timezone
+  SRCS
+    _timezone.cpp
+  HDRS
+    ../_timezone.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _daylight
+  SRCS
+    _daylight.cpp
+  HDRS
+    ../_daylight.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _tzname
+  SRCS
+    _tzname.cpp
+  HDRS
+    ../_tzname.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _strdate
+  SRCS
+    _strdate.cpp
+  HDRS
+    ../_strdate.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.tz_impl
+    libc.hdr.types.struct_tm
+    libc.hdr.types.time_t
+    libc.src.__support.time.wince.clock_impl
+)
+
+add_entrypoint_object(
+  _strtime
+  SRCS
+    _strtime.cpp
+  HDRS
+    ../_strtime.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.tz_impl
+    libc.hdr.types.struct_tm
+    libc.hdr.types.time_t
+    libc.src.__support.time.wince.clock_impl
+)

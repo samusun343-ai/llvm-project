@@ -44,6 +44,13 @@ namespace LIBC_NAMESPACE_DECL {
 extern char *tzname[2];
 extern long timezone;
 extern int daylight;
+// MSVC mirrors (stage L7), also defined in src/time/wince/.
+// Weak so that referencing tzset alone does not pull the mirror
+// objects in; when the program does reference them, tz_publish
+// keeps them in step with the POSIX variables.
+extern char *_tzname[2] __attribute__((weak));
+extern long _timezone __attribute__((weak));
+extern int _daylight __attribute__((weak));
 
 namespace wince {
 namespace {
@@ -266,6 +273,14 @@ void tz_publish() {
   tzname[1] = tz_dst_name_buf;
   timezone = -std_off;
   daylight = has_dst ? 1 : 0;
+  if (&_tzname != nullptr) {
+    _tzname[0] = tz_std_name_buf;
+    _tzname[1] = tz_dst_name_buf;
+  }
+  if (&_timezone != nullptr)
+    _timezone = timezone;
+  if (&_daylight != nullptr)
+    _daylight = daylight;
 }
 
 bool is_leap(int64_t y) {

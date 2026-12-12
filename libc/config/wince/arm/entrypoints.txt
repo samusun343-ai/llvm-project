@@ -698,6 +698,111 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.fenv.fetestexcept
     libc.src.fenv.feupdateenv
 
+
+    # Stage L7 (design/libc-migration.md): MSVC names, the L3
+    # remainder and the judgement-call surface.  This closes the
+    # section 9.1 inventory: every public libc-min symbol is now
+    # provided by LLVM libc.
+    # L3 remainder + POSIX judgement calls
+    libc.src.unistd._exit
+    libc.src.unistd.getegid
+    libc.src.unistd.lchown
+    libc.src.stdlib.wince.system
+    libc.src.stdlib.wince.posix_memalign
+    libc.src.sys.random.getrandom
+    libc.src.stdio.popen
+    libc.src.stdio.pclose
+    libc.src.stdio.ftrylockfile
+    libc.src.stdio.putc_unlocked
+    libc.src.stdio.putchar_unlocked
+    libc.src.wchar.wcsftime
+    libc.src.strings.strcasecmp
+    libc.src.strings.strncasecmp
+    # uuid (extension header uuid/uuid.h; version 4 from rand_s)
+    libc.src.stdlib.wince.uuid_generate
+    libc.src.stdlib.wince.uuid_generate_random
+    libc.src.stdlib.wince.uuid_generate_time
+    libc.src.stdlib.wince.uuid_generate_time_safe
+    libc.src.stdlib.wince.uuid_clear
+    libc.src.stdlib.wince.uuid_is_null
+    libc.src.stdlib.wince.uuid_compare
+    libc.src.stdlib.wince.uuid_copy
+    libc.src.stdlib.wince.uuid_unparse
+    libc.src.stdlib.wince.uuid_unparse_lower
+    libc.src.stdlib.wince.uuid_unparse_upper
+    libc.src.stdlib.wince.uuid_parse
+    # MSVC io.h/direct.h/process.h names
+    libc.src.fcntl.wince._open
+    libc.src.fcntl.wince._wopen
+    libc.src.unistd.wince._close
+    libc.src.unistd.wince._read
+    libc.src.unistd.wince._write
+    libc.src.unistd.wince._lseek
+    libc.src.unistd.wince._lseeki64
+    libc.src.unistd.wince._access
+    libc.src.unistd.wince._isatty
+    libc.src.unistd.wince._unlink
+    libc.src.unistd.wince._dup
+    libc.src.unistd.wince._dup2
+    libc.src.unistd.wince._setmode
+    libc.src.unistd.wince._filelength
+    libc.src.unistd.wince._filelengthi64
+    libc.src.unistd.wince._tell
+    libc.src.unistd.wince._telli64
+    libc.src.unistd.wince._eof
+    libc.src.unistd.wince._chsize
+    libc.src.sys.stat.wince._mkdir
+    libc.src.unistd.wince._rmdir
+    libc.src.unistd.wince._getcwd
+    libc.src.unistd.wince._chdir
+    libc.src.unistd.wince._getdrive
+    libc.src.unistd.wince._chdrive
+    libc.src.unistd.wince._getpid
+    libc.src.sys.stat.wince._stat
+    libc.src.sys.stat.wince._fstat
+    # MSVC string.h/wchar.h names (ASCII case folding)
+    libc.src.string.wince._stricmp
+    libc.src.string.wince._strnicmp
+    libc.src.string.wince._memicmp
+    libc.src.string.wince._strdup
+    libc.src.string.wince._strlwr
+    libc.src.string.wince._strupr
+    libc.src.string.wince._strrev
+    libc.src.wchar.wince._wcsicmp
+    libc.src.wchar.wince._wcsnicmp
+    libc.src.wchar.wince._wcsdup
+    libc.src.wchar.wince._wcslwr
+    libc.src.wchar.wince._wcsupr
+    # MSVC stdlib.h names
+    libc.src.stdlib.wince._itoa
+    libc.src.stdlib.wince._ltoa
+    libc.src.stdlib.wince._ultoa
+    libc.src.stdlib.wince._i64toa
+    libc.src.stdlib.wince._ui64toa
+    libc.src.stdlib.wince._atoi64
+    libc.src.stdlib.wince._strtoi64
+    libc.src.stdlib.wince._strtoui64
+    libc.src.stdlib.wince._byteswap_ushort
+    libc.src.stdlib.wince._byteswap_ulong
+    libc.src.stdlib.wince._byteswap_uint64
+    libc.src.stdlib.wince._splitpath
+    libc.src.stdlib.wince._makepath
+    libc.src.stdlib.wince._fullpath
+    # MSVC stdio.h names (_snprintf keeps MSVC truncation semantics)
+    libc.src.stdio.wince._snprintf
+    libc.src.stdio.wince._vsnprintf
+    libc.src.stdio.wince._fileno
+    # MSVC time.h names (mirrors kept in step by tz_publish)
+    libc.src.time.wince._tzset
+    libc.src.time.wince._timezone
+    libc.src.time.wince._daylight
+    libc.src.time.wince._tzname
+    libc.src.time.wince._strdate
+    libc.src.time.wince._strtime
+    # MSVC setjmp.h names
+    libc.src.setjmp.wince._setjmp
+    libc.src.setjmp.wince._longjmp
+
     # internal entrypoints: crt0 contract (startup/wince)
     libc.startup.wince.init
 )
@@ -879,6 +984,16 @@ set(TARGET_LIBM_ENTRYPOINTS
     libc.src.math.tanhl
     libc.src.math.tanl
     libc.src.math.tgammal
+    # Stage L7 MSVC math.h names
+    libc.src.math.wince._finite
+    libc.src.math.wince._isnan
+    libc.src.math.wince._fpclass
+    libc.src.math.wince._hypot
+    libc.src.math.wince._copysign
+    libc.src.math.wince._chgsign
+    libc.src.math.wince._scalb
+    libc.src.math.wince._logb
+    libc.src.math.wince._nextafter
 )
 
 set(TARGET_LLVMLIBC_ENTRYPOINTS

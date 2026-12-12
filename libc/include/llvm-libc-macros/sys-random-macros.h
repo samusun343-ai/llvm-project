@@ -11,6 +11,8 @@
 
 #ifdef __linux__
 #include "linux/sys-random-macros.h"
+#elif defined(__WINCE__)
+#include "wince/sys-random-macros.h"
 #endif
 
 #endif // LLVM_LIBC_MACROS_SYS_RANDOM_MACROS_H

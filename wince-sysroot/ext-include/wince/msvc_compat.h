@@ -11,9 +11,9 @@
  * declare them, so the declarations live here and <io.h> (the
  * MSVC CRT header, itself an extension header) pulls this in.
  * Signatures are copied from the libc-min headers; the
- * implementations are migration stage L7 (OS-layer aliases),
- * so declaring a name here does not mean it links yet -- see
- * the inventory table in design/libc-migration.md section 9.
+ * implementations landed at migration stage L7 (OS-layer
+ * entrypoints under libc/src/<header>/wince/), closing the
+ * inventory in design/libc-migration.md section 9.1.
  * In a libc-min sysroot this header is installed too and the
  * declarations simply repeat libc-min's own.
  *
@@ -21,9 +21,11 @@
 #ifndef _WINCE_MSVC_COMPAT_H
 #define _WINCE_MSVC_COMPAT_H
 
+#include <setjmp.h> /* jmp_buf for _setjmp/_longjmp */
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h> /* FILE for _fileno */
+#include <sys/stat.h> /* struct stat for _stat/_fstat */
 #include <wchar.h> /* wchar_t */
 
 #ifdef __cplusplus
@@ -80,6 +82,16 @@ wchar_t *_wcslwr(wchar_t *s);
 wchar_t *_wcsupr(wchar_t *s);
 
 /* math.h names */
+#define _FPCLASS_SNAN 0x0001
+#define _FPCLASS_QNAN 0x0002
+#define _FPCLASS_NINF 0x0004
+#define _FPCLASS_NN 0x0008
+#define _FPCLASS_ND 0x0010
+#define _FPCLASS_NZ 0x0020
+#define _FPCLASS_PZ 0x0040
+#define _FPCLASS_PD 0x0080
+#define _FPCLASS_PN 0x0100
+#define _FPCLASS_PINF 0x0200
 int _finite(double x);
 int _isnan(double x);
 int _fpclass(double x);
@@ -89,6 +101,15 @@ double _chgsign(double x);
 double _scalb(double x, long n);
 double _logb(double x);
 double _nextafter(double x, double y);
+
+/* sys/stat.h names: our struct stat layout, NOT the MSVC
+ * struct _stat layout (design/msvc.md). */
+int _stat(const char *path, struct stat *buf);
+int _fstat(int fd, struct stat *buf);
+
+/* setjmp.h names */
+__attribute__((returns_twice)) int _setjmp(jmp_buf env);
+__attribute__((noreturn)) void _longjmp(jmp_buf env, int val);
 
 /* time.h names */
 extern char *tzname[2];

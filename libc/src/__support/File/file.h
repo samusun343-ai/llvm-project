@@ -292,6 +292,8 @@ public:
 
   void lock() { mutex.lock(); }
   void unlock() { mutex.unlock(); }
+  // For ftrylockfile: true when the lock was taken.
+  bool try_lock() { return mutex.try_lock() == MutexError::NONE; }
 
   // Reset the stream state for freopen: new mode, empty buffer,
   // no error/EOF, unoriented, initial conversion state.  The

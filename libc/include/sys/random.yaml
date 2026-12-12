@@ -2,7 +2,11 @@ header: sys/random.h
 standards:
   - linux
 macros:
+  - macro_name: GRND_NONBLOCK
+    macro_header: sys-random-macros.h
   - macro_name: GRND_RANDOM
+    macro_header: sys-random-macros.h
+  - macro_name: GRND_INSECURE
     macro_header: sys-random-macros.h
 types:
   - type_name: ssize_t

@@ -122,9 +122,10 @@ if [ "$LIBC_FLAVOR" = llvm ]; then
   fi
   # WinCE extension headers: surface LLVM libc does not generate.
   # windows.h/io.h/direct.h/process.h/intrin.h/sal.h/uuid are
-  # permanent extensions; sys/{random,sysmacros}.h are not
-  # generated yet and drop off this list as headers.txt grows.
-  # langinfo.h/sys/times.h became generated headers at stage L6.
+  # permanent extensions; sys/sysmacros.h is not generated yet
+  # and drops off this list as headers.txt grows.
+  # langinfo.h/sys/times.h became generated headers at stage L6,
+  # sys/random.h at stage L7.
   # pthread.h/sched.h became generated
   # headers at stage L4 and poll.h/netdb.h/arpa/inet.h/
   # netinet/{in,tcp}.h/sys/{select,socket}.h at stage L5 (Winsock
@@ -135,7 +136,6 @@ if [ "$LIBC_FLAVOR" = llvm ]; then
   # until then; their declarations describe the libc-min ABI,
   # which the OS layer must keep or replace together with the header.
   for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-             sys/random.h \
              sys/sysmacros.h uuid/uuid.h; do
     mkdir -p "$OUT/include/$(dirname "$hdr")"
     cp "$SCRIPT_DIR/libc-min/include/$hdr" "$OUT/include/$hdr"

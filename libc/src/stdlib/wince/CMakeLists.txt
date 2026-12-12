@@ -1,4 +1,23 @@
 add_header_library(
+  itoa_utils
+  HDRS
+    itoa_utils.h
+  DEPENDS
+    libc.src.__support.macros.attributes
+    libc.src.__support.macros.config
+)
+
+add_header_library(
+  uuid_utils
+  HDRS
+    uuid_utils.h
+  DEPENDS
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.macros.attributes
+    libc.src.__support.macros.config
+)
+
+add_header_library(
   abort_utils
   HDRS
     abort_utils.h
@@ -125,3 +144,354 @@ add_entrypoint_object(
     libc.src.__support.macros.config
 )
 
+
+add_entrypoint_object(
+  system
+  SRCS
+    system.cpp
+  HDRS
+    ../system.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_memalign
+  SRCS
+    posix_memalign.cpp
+  HDRS
+    ../posix_memalign.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.hdr.types.size_t
+    libc.src.__support.OSUtil.wince.heap
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _itoa
+  SRCS
+    _itoa.cpp
+  HDRS
+    ../_itoa.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.stdlib.wince.itoa_utils
+)
+
+add_entrypoint_object(
+  _ltoa
+  SRCS
+    _ltoa.cpp
+  HDRS
+    ../_ltoa.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.stdlib.wince.itoa_utils
+)
+
+add_entrypoint_object(
+  _i64toa
+  SRCS
+    _i64toa.cpp
+  HDRS
+    ../_i64toa.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.stdlib.wince.itoa_utils
+)
+
+add_entrypoint_object(
+  _ultoa
+  SRCS
+    _ultoa.cpp
+  HDRS
+    ../_ultoa.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.stdlib.wince.itoa_utils
+)
+
+add_entrypoint_object(
+  _ui64toa
+  SRCS
+    _ui64toa.cpp
+  HDRS
+    ../_ui64toa.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.stdlib.wince.itoa_utils
+)
+
+add_entrypoint_object(
+  _atoi64
+  SRCS
+    _atoi64.cpp
+  HDRS
+    ../_atoi64.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.str_to_integer
+)
+
+add_entrypoint_object(
+  _strtoi64
+  SRCS
+    _strtoi64.cpp
+  HDRS
+    ../_strtoi64.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.str_to_integer
+)
+
+add_entrypoint_object(
+  _strtoui64
+  SRCS
+    _strtoui64.cpp
+  HDRS
+    ../_strtoui64.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.str_to_integer
+)
+
+add_entrypoint_object(
+  _byteswap_ushort
+  SRCS
+    _byteswap_ushort.cpp
+  HDRS
+    ../_byteswap_ushort.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _byteswap_ulong
+  SRCS
+    _byteswap_ulong.cpp
+  HDRS
+    ../_byteswap_ulong.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _byteswap_uint64
+  SRCS
+    _byteswap_uint64.cpp
+  HDRS
+    ../_byteswap_uint64.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _splitpath
+  SRCS
+    _splitpath.cpp
+  HDRS
+    ../_splitpath.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _makepath
+  SRCS
+    _makepath.cpp
+  HDRS
+    ../_makepath.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  _fullpath
+  SRCS
+    _fullpath.cpp
+  HDRS
+    ../_fullpath.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.size_t
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.heap
+    libc.src.__support.OSUtil.osutil
+)
+
+add_entrypoint_object(
+  uuid_generate_time_safe
+  SRCS
+    uuid_generate_time_safe.cpp
+  HDRS
+    ../uuid_generate_time_safe.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_generate
+  SRCS
+    uuid_generate.cpp
+  HDRS
+    ../uuid_generate.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_generate_random
+  SRCS
+    uuid_generate_random.cpp
+  HDRS
+    ../uuid_generate_random.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_generate_time
+  SRCS
+    uuid_generate_time.cpp
+  HDRS
+    ../uuid_generate_time.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_clear
+  SRCS
+    uuid_clear.cpp
+  HDRS
+    ../uuid_clear.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  uuid_is_null
+  SRCS
+    uuid_is_null.cpp
+  HDRS
+    ../uuid_is_null.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  uuid_compare
+  SRCS
+    uuid_compare.cpp
+  HDRS
+    ../uuid_compare.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  uuid_copy
+  SRCS
+    uuid_copy.cpp
+  HDRS
+    ../uuid_copy.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  uuid_unparse
+  SRCS
+    uuid_unparse.cpp
+  HDRS
+    ../uuid_unparse.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_unparse_lower
+  SRCS
+    uuid_unparse_lower.cpp
+  HDRS
+    ../uuid_unparse_lower.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_unparse_upper
+  SRCS
+    uuid_unparse_upper.cpp
+  HDRS
+    ../uuid_unparse_upper.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.osutil
+    libc.src.stdlib.wince.uuid_utils
+)
+
+add_entrypoint_object(
+  uuid_parse
+  SRCS
+    uuid_parse.cpp
+  HDRS
+    ../uuid_parse.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)

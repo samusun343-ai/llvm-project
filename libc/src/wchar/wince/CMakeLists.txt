@@ -39,3 +39,85 @@ foreach(wide_printf_entrypoint swprintf vswprintf wprintf fwprintf vwprintf
       libc.src.stdio.stdout
   )
 endforeach()
+
+add_entrypoint_object(
+  _wcsicmp
+  SRCS
+    _wcsicmp.cpp
+  HDRS
+    ../_wcsicmp.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.wchar_t
+)
+
+add_entrypoint_object(
+  _wcsnicmp
+  SRCS
+    _wcsnicmp.cpp
+  HDRS
+    ../_wcsnicmp.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.wchar_t
+    libc.hdr.types.size_t
+)
+
+add_entrypoint_object(
+  _wcsdup
+  SRCS
+    _wcsdup.cpp
+  HDRS
+    ../_wcsdup.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.hdr.types.wchar_t
+    libc.src.string.allocating_string_utils
+)
+
+add_entrypoint_object(
+  _wcslwr
+  SRCS
+    _wcslwr.cpp
+  HDRS
+    ../_wcslwr.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.wchar_t
+)
+
+add_entrypoint_object(
+  _wcsupr
+  SRCS
+    _wcsupr.cpp
+  HDRS
+    ../_wcsupr.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.wchar_t
+)
+
+add_entrypoint_object(
+  wcsftime
+  SRCS
+    wcsftime.cpp
+  HDRS
+    ../wcsftime.h
+  DEPENDS
+    libc.src.__support.common
+    libc.src.__support.macros.config
+    libc.hdr.types.size_t
+    libc.hdr.types.struct_tm
+    libc.hdr.types.wchar_t
+    libc.src.__support.OSUtil.wince.api
+    libc.src.__support.OSUtil.wince.heap
+    libc.src.__support.OSUtil.wince.tz_impl
+    libc.src.__support.OSUtil.osutil
+)

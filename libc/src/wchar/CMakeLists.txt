@@ -772,3 +772,14 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.macros.config
 )
+
+# wcsftime: WinCE-only for now (stage L7); wide form of the L6
+# strftime engine over the UTF-16/UTF-8 boundary.
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_entrypoint_object(
+    wcsftime
+    ALIAS
+    DEPENDS
+      .wince.wcsftime
+  )
+endif()

@@ -87,3 +87,9 @@ add_header(
   HDR
     sched-macros.h
 )
+
+add_header(
+  sys_random_macros
+  HDR
+    sys-random-macros.h
+)

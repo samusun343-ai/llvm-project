@@ -148,6 +148,12 @@ functions:
     return_type: void
     arguments:
       - type: FILE *
+  - name: ftrylockfile
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: FILE *
   - name: fopen
     standards:
       - stdc
@@ -299,11 +305,24 @@ functions:
       - posix
     return_type: int
     arguments: []
+  - name: pclose
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: FILE *
   - name: perror
     standards:
       - stdc
     return_type: void
     arguments:
+      - type: const char *
+  - name: popen
+    standards:
+      - posix
+    return_type: FILE *
+    arguments:
+      - type: const char *
       - type: const char *
   - name: printf
     standards:
@@ -324,6 +343,19 @@ functions:
   - name: putchar
     standards:
       - stdc
+    return_type: int
+    arguments:
+      - type: int
+  - name: putc_unlocked
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: FILE *
+  - name: putchar_unlocked
+    standards:
+      - posix
     return_type: int
     arguments:
       - type: int

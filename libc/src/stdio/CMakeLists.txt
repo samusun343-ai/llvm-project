@@ -337,6 +337,13 @@ add_stdio_entrypoint_object(vprintf)
 add_stdio_entrypoint_object(vfprintf)
 add_stdio_entrypoint_object(vscanf)
 add_stdio_entrypoint_object(vfscanf)
+# Stage L7 (WinCE): popen/pclose are honest ENOSYS/EINVAL forms,
+# ftrylockfile/putc_unlocked/putchar_unlocked are real.
+add_stdio_entrypoint_object(popen)
+add_stdio_entrypoint_object(pclose)
+add_stdio_entrypoint_object(ftrylockfile)
+add_stdio_entrypoint_object(putc_unlocked)
+add_stdio_entrypoint_object(putchar_unlocked)
 
 add_entrypoint_object(
   renameat

@@ -19,10 +19,11 @@
 // localtime re-reads TZ even without an explicit tzset (a superset
 // of the POSIX requirement).
 //
-// tzname/timezone/daylight are published on every tzset; the MSVC
-// mirrors _tzname/_timezone/_daylight are stage L7 and are not
-// defined here.  tm_zone points into storage that lives until the
-// next tzset (the standard caveat).
+// tzname/timezone/daylight are published on every tzset, and the
+// MSVC mirrors _tzname/_timezone/_daylight (stage L7) are kept in
+// step through weak references when the program uses them.
+// tm_zone points into storage that lives until the next tzset
+// (the standard caveat).
 //
 //===----------------------------------------------------------------------===//
 

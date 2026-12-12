@@ -455,6 +455,22 @@ add_entrypoint_object(
     .${LIBC_TARGET_OS}.pause
 )
 
+# getegid/lchown: WinCE-only for now (stage L7, L3 remainder).
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_entrypoint_object(
+    getegid
+    ALIAS
+    DEPENDS
+      .wince.getegid
+  )
+  add_entrypoint_object(
+    lchown
+    ALIAS
+    DEPENDS
+      .wince.lchown
+  )
+endif()
+
 # _pipe is the MSVC name for pipe, WinCE-only (stage L5).
 if(${LIBC_TARGET_OS} STREQUAL "wince")
   add_entrypoint_object(

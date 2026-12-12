@@ -55,4 +55,7 @@ set(TARGET_PUBLIC_HEADERS
     libc.include.langinfo
     libc.include.sys_times
     libc.include.fenv
+    # Stage L7: sys/random.h generated (GRND_* via wince macros);
+    # the libc-min copy drops off the sysroot extension list.
+    libc.include.sys_random
 )
