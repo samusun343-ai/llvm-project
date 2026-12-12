@@ -109,14 +109,16 @@ def check(objdump, objcopy, path, allow):
             continue
         m = INSN.match(line)
         if m:
-            # A wide-form decode at 2 mod 4 right after an
-            # unconditional terminator is a literal-pool word, not
-            # code (real wide instructions the compiler emits are
-            # 4-aligned in practice; function entries after a
-            # terminator are too).
-            if BAD.search(m.group(2)) and not (
-                    int(m.group(1), 16) % 4 == 2 and re.match(
-                        r"^(b|bx|pop|<unknown>)\b", prev)):
+            # Wide-form decodes at 2 mod 4 are literal-pool words
+            # in practice (the pool is word-aligned relative to a
+            # function that may start at 2 mod 4, and the sweep
+            # reaches it mid-word).  Exempting them loses some
+            # sensitivity -- a genuinely emitted wide instruction
+            # at 2 mod 4 would slip -- but a Thumb-2-believing
+            # compiler emits wide forms everywhere, including at
+            # 4-aligned addresses, which still flag.
+            if BAD.search(m.group(2)) and \
+                    int(m.group(1), 16) % 4 == 0:
                 flagged.append((member, int(m.group(1), 16),
                                 line.strip()))
             prev = line.split("\t", 1)[-1].strip()
