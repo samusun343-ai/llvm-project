@@ -249,6 +249,14 @@ void tools::CrossWindows::Linker::ConstructJob(
       // crt/libc pair closes the cycle for single-pass linkers;
       // LLD does not need it but it is harmless there.
       //
+      // libm.a is linked by full path like libc.a: LLVM libc
+      // ships math as a separate archive (design/libc-migration.md
+      // section 9), and a program using sqrt() must link with no
+      // hand-written -lm.  In a libc-min sysroot libm.a is an
+      // empty stub (math is merged into libc.a), so this is
+      // harmless there.  It appears after each libc.a because
+      // libm references libc (errno) and libc++ references libm.
+      //
       // libunwind is linked for C programs too: EHABI .exidx
       // entries reference __aeabi_unwind_cpp_pr0/1/2 from it.
       // libc++/libc++abi are C++-only.  coredll/ws2 import
@@ -280,6 +288,7 @@ void tools::CrossWindows::Linker::ConstructJob(
       if (!NoStartFiles)
         AddSysrootLib(LibDir, "libwince-crt.a");
       AddSysrootLib(LibDir, "libc.a");
+      AddSysrootLib(LibDir, "libm.a");
       if (TC.ShouldLinkCXXStdlib(Args)) {
         AddSysrootLib(LibDir, "libc++.a");
         AddSysrootLib(LibDir, "libc++abi.a");
@@ -288,6 +297,7 @@ void tools::CrossWindows::Linker::ConstructJob(
       if (!NoStartFiles)
         AddSysrootLib(LibDir, "libwince-crt.a");
       AddSysrootLib(LibDir, "libc.a");
+      AddSysrootLib(LibDir, "libm.a");
       AddSysrootLib(LibDir, "libclang_rt.builtins.a");
       AddSysrootLib(DeviceLibDir, "coredll.lib");
       AddSysrootLib(DeviceLibDir, "ws2.lib");

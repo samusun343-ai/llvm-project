@@ -20,6 +20,15 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <wchar.h> /* wchar_t for _wopen */ /* F_OK/R_OK/W_OK/X_OK, read/write/close decls */
+#if defined(__has_include)
+# if __has_include(<wince/msvc_compat.h>)
+/* MSVC CRT names that generated LLVM libc headers do not declare
+ * (design/libc-migration.md section 9).  Absent in the bare
+ * libc-min include tree, where the names are declared by
+ * libc-min's own string.h/stdlib.h/... instead. */
+#  include <wince/msvc_compat.h>
+# endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -14,7 +14,7 @@
 // CHECK-C: "-internal-externc-isystem" "/wince-sysroot/device/include"
 // CHECK-C: "--sysroot=/wince-sysroot" "-m" "thumb2pe" "-Bstatic" "--entry" "mainCRTStartup" "--subsystem" "windowsce:6.0"
 // CHECK-C-SAME: "-L/wince-sysroot/lib/armv5te-unknown-wince" "-L/wince-sysroot/device/lib"
-// CHECK-C-SAME: "{{[^"]*}}.o" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libclang_rt.builtins.a" "/wince-sysroot/device/lib/coredll.lib" "/wince-sysroot/device/lib/ws2.lib"
+// CHECK-C-SAME: "{{[^"]*}}.o" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libm.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libm.a" "/wince-sysroot/lib/armv5te-unknown-wince/libclang_rt.builtins.a" "/wince-sysroot/device/lib/coredll.lib" "/wince-sysroot/device/lib/ws2.lib"
 
 // C++: libc++ headers and libc++/libc++abi in the default sequence.
 // RUN: %clangxx -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \
@@ -22,7 +22,7 @@
 // RUN:   | FileCheck %s --check-prefix=CHECK-CXX
 // CHECK-CXX: "-internal-isystem" "/wince-sysroot/include/c++/v1"
 // CHECK-CXX: "--entry" "mainCRTStartup"
-// CHECK-CXX-SAME: "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++abi.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a"
+// CHECK-CXX-SAME: "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libm.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++abi.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a"
 
 // -mwindows selects the WinMain entry; the last of
 // -mwindows/-mconsole wins.  Subsystem stays windowsce.

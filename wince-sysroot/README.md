@@ -18,7 +18,13 @@ the toolchain prefix, named by triple:
 `<prefix>/bin/clang` + `<prefix>/armv5te-unknown-wince/…`.
 
 Assemble a sysroot from build outputs with `package-sysroot.sh`
-(see its header for inputs).
+(see its header for inputs).  The script packages either LLVM
+libc (`LIBC_FLAVOR=llvm`: `libc.a` + real `libm.a` +
+hdrgen-generated headers + WinCE extension headers) or libc-min
+(`LIBC_FLAVOR=libc-min`, the comparison/fallback sysroot); the
+layout below is identical either way.  The default is `llvm`
+when `LLVM_LIBC_A` is given, otherwise `libc-min` with a
+warning.  See design/libc-migration.md section 9.
 
 ## Layout
 
@@ -28,11 +34,16 @@ Assemble a sysroot from build outputs with `package-sysroot.sh`
   include/c++/v1/                public: libc++ headers
   lib/armv5te-unknown-wince/     public: static libraries
     libwince-crt.a               crt0 (main/WinMain entries, argv, UTF conv)
-    libc.a                       libc-min (stdio/POSIX/pthread/socket/…)
+    libc.a                       the selected libc (LLVM libc, or
+                                 libc-min in the fallback flavor)
+    libm.a                       LLVM libc math (empty stub in the
+                                 libc-min flavor, where math is
+                                 merged into libc.a)
     libc++.a  libc++abi.a  libunwind.a
     libclang_rt.builtins.a       compiler-rt builtins (AEABI, emutls, atomics)
-    libm.a libpthread.a libdl.a librt.a
-                                 empty stubs; merged into libc.a
+    libpthread.a libdl.a librt.a empty stubs; merged into libc.a
+  include/wince/msvc_compat.h    MSVC CRT name declarations
+                                 (pulled in by <io.h>)
   share/zoneinfo/                public: tzfile database (optional;
                                  copy to \Storage Card\zoneinfo on
                                  device, or point TZDIR at it --
@@ -59,10 +70,10 @@ full path under the sysroot, so they cannot be shadowed by a stray
 also added, after the user's `-L`, so `-lm`, `-lcoredll`, … work):
 
 ```
-libwince-crt.a libc.a
+libwince-crt.a libc.a libm.a
 [libc++.a libc++abi.a]        C++ only (clang++ driver mode)
 libunwind.a                   always (EHABI .exidx references it)
-libwince-crt.a libc.a         repeat: crt/libc reference each other
+libwince-crt.a libc.a libm.a  repeat: crt/libc reference each other
 libclang_rt.builtins.a
 device/lib/coredll.lib device/lib/ws2.lib
 ```
