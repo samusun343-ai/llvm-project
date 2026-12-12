@@ -320,7 +320,7 @@ jobs:
             build-sysroot/locale.o build-sysroot/math.o \
             build-sysroot/scanf.o build-sysroot/time.o \
             build-sysroot/wctype.o \
-            build-sysroot/pthread.o
+            build-sysroot/pthread.o build-sysroot/posix.o
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -400,7 +400,7 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" hello-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
-      # cxxabi_static).  Filesystem stays OFF (no sys/stat+dirent layer yet);
+      # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
       # Monotonic clock (clock_gettime in libc-min), random_device
       # (coredll rand_s), localization (POSIX locale_t surface,
@@ -448,7 +448,7 @@ jobs:
             -DLIBCXX_ENABLE_THREADS=ON \
             -DLIBCXX_HAS_PTHREAD_API=ON \
             -DLIBCXX_ENABLE_MONOTONIC_CLOCK=ON \
-            -DLIBCXX_ENABLE_FILESYSTEM=OFF \
+            -DLIBCXX_ENABLE_FILESYSTEM=ON \
             -DLIBCXX_ENABLE_RANDOM_DEVICE=ON \
             -DLIBCXX_ENABLE_LOCALIZATION=ON \
             -DLIBCXX_ENABLE_UNICODE=ON \
@@ -553,6 +553,29 @@ jobs:
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" pthread-run-dis.txt
           python3 wince-smoke/check_pe.py build-sysroot/pthread-run.exe
           python3 wince-smoke/check_ehabi.py build-sysroot/pthread-run.exe
+      # Phase 2c: POSIX layer + std::filesystem self-check.
+      - name: Build posix-run (POSIX + filesystem)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+            sh wince-smoke/build-posix-run.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/posix-run.exe | tee posix-run-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" posix-run-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" posix-run-readobj.txt
+          grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" posix-run-readobj.txt
+          for ord in 160 161 167 169 174 175 178 180 181 184 526 528 529 530 1230; do
+            grep -Eq "Symbol: +\(${ord}\)" posix-run-readobj.txt \
+              || { echo "posix-run missing ordinal $ord"; exit 1; }
+          done
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
+            build-sysroot/posix-run.exe > posix-run-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" posix-run-dis.txt
+          python3 wince-smoke/check_pe.py build-sysroot/posix-run.exe
+          python3 wince-smoke/check_ehabi.py build-sysroot/posix-run.exe
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -577,4 +600,5 @@ jobs:
             build-sysroot/ehabi-run.exe
             build-sysroot/cxx-run.exe
             build-sysroot/pthread-run.exe
+            build-sysroot/posix-run.exe
             libcxx-nm.txt
