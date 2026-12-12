@@ -46,6 +46,7 @@ CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 OUT_DIR=${OUT_DIR:-build-sysroot}
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
+: "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path (EHABI personalities)}"
 : "${ZLIB_DIR:?set ZLIB_DIR to the extracted zlib-1.3.1 tree}"
 : "${LUA_DIR:?set LUA_DIR to the extracted lua-5.4.7 tree}"
 : "${SQLITE_DIR:?set SQLITE_DIR to the extracted sqlite-amalgamation tree}"
@@ -67,7 +68,7 @@ link_exe() {
   # shellcheck disable=SC2086
   "$CLANG" $TARGET -nostdlib -nostartfiles -fuse-ld=lld \
     -o "$out" "$@" \
-    "$CRT_LIB" "$LIBC_LIB" "$CRT_LIB" "$LIBC_LIB" \
+    "$CRT_LIB" "$LIBC_LIB" "$LIBUNWIND" "$CRT_LIB" "$LIBC_LIB" \
     "$BUILTINS" "$OUT_DIR/coredll.lib" "$OUT_DIR/ws2.lib" \
     -Wl,--entry,mainCRTStartup -Wl,--subsystem,windowsce:6.0
   echo "built $out"
