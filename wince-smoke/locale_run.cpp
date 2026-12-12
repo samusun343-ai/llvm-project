@@ -378,11 +378,16 @@ static bool check_std_locale() {
     const std::numpunct<char> &np_c =
         std::use_facet<std::numpunct<char>>(c);
     ok = ok && np_c.decimal_point() == '.' && np_c.thousands_sep() == ',';
-    /* iostream formatting under ja locale: decimal point stays '.' */
+    /* iostream formatting under ja locale: decimal point stays '.',
+     * grouping \3 inserts the thousands separator. */
     std::ostringstream num;
     num.imbue(ja);
     num << 1234.5;
-    ok = ok && num.str() == "1234.5";
+    std::fprintf(out, "LOCALE std::locale ja num=[%s] en_curr=[%s] "
+                      "c_sep=[%c]\n",
+                 num.str().c_str(), mp_en.curr_symbol().c_str(),
+                 np_c.thousands_sep());
+    ok = ok && num.str() == "1,234.5";
   } catch (...) {
     ok = false;
   }
