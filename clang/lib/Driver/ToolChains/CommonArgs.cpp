@@ -1328,7 +1328,7 @@ void tools::addLTOOptions(const ToolChain &ToolChain, const ArgList &Args,
   }
 
   if (Args.hasFlag(options::OPT_femulated_tls, options::OPT_fno_emulated_tls,
-                   Triple.hasDefaultEmulatedTLS())) {
+                   Triple.hasDefaultEmulatedTLS() || Triple.isOSWinCE())) {
     CmdArgs.push_back(
         Args.MakeArgString(Twine(PluginOptPrefix) + "-emulated-tls"));
   }

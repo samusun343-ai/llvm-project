@@ -1506,9 +1506,9 @@ WinCEARMTargetInfo::WinCEARMTargetInfo(const llvm::Triple &Triple,
                                        const TargetOptions &Opts)
     : WindowsTargetInfo<ARMleTargetInfo>(Triple, Opts) {
   TheCXXABI.set(TargetCXXABI::GenericARM);
-  // WinCE has no PE TLS directory support we can rely on yet; use emutls
-  // until device measurement proves otherwise.
-  TLSSupported = false;
+  // WinCE has no PE TLS directory support we can rely on yet; TLS is
+  // supported via emutls (the driver defaults -femulated-tls for
+  // WinCE) until device measurement proves otherwise.
   resetDataLayout();
 }
 
