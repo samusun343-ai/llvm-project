@@ -309,7 +309,8 @@ jobs:
           build/bin/llvm-ar rcs build-sysroot/libwince-crt.a \
             build-sysroot/crt0.o build-sysroot/crt0_main.o \
             build-sysroot/crt0_winmain.o build-sysroot/argv.o \
-            build-sysroot/utfconv.o build-sysroot/delayimp.o
+            build-sysroot/utfconv.o build-sysroot/delayimp.o \
+            build-sysroot/crt0_dll.o
           build/bin/llvm-ar rcs build-sysroot/libwince-libc-min.a \
             build-sysroot/atexit.o build-sysroot/ctype.o \
             build-sysroot/errno.o build-sysroot/exit.o \
@@ -326,6 +327,7 @@ jobs:
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
           grep -Eq " T __delayLoadHelper2$" crt-nm.txt
+          grep -Eq " T DllMainCRTStartup$" crt-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince \
             build-sysroot/crt0.o | tee crt0-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w)\b" crt0-dis.txt
@@ -722,6 +724,26 @@ jobs:
             grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
           done
+      # Self-built DLL (D1: DLL-internal exceptions/alloc, name +
+      # ordinal exports, delay-load name import of the same DLL).
+      - name: Build dll-run (self-built DLL)
+        run: |
+          set -x
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-archive.txt)" \
+          SYSROOT="$GITHUB_WORKSPACE/build-sysroot-root" \
+            sh wince-smoke/build-dll-run.sh
+          for exe in dll-run.exe wince_dll_test.dll; do
+            build/bin/llvm-readobj --file-headers --coff-imports \
+              "build-sysroot/$exe" | tee "$exe-readobj.txt"
+            grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" "$exe-readobj.txt"
+            grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" "$exe-readobj.txt"
+            grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
+            python3 wince-smoke/check_pe.py "build-sysroot/$exe"
+          done
+          python3 wince-smoke/check_ehabi.py build-sysroot/wince_dll_test.dll
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
@@ -764,4 +786,8 @@ jobs:
             build-sysroot/delay-fail-run.exe
             delay-run-readobj.txt
             delay-fail-run-readobj.txt
+            build-sysroot/dll-run.exe
+            build-sysroot/wince_dll_test.dll
+            dll-run.exe-readobj.txt
+            wince_dll_test.dll-readobj.txt
             libcxx-nm.txt
