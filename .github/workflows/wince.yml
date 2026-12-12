@@ -217,6 +217,73 @@ jobs:
           ../build/bin/llvm-objdump -d --triple=armv5te-unknown-wince smoke2.exe | tee smoke2-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|mov\.w|mov\.t)\b" smoke2-dis.txt
           python3 check_pe.py smoke2.exe
+      # Phase 1d-1..1d-3: ARM EHABI (.exidx/.extab) generation,
+      # private PREL31/TARGET2 relocations, LLD exidx sorting and
+      # __exidx_start/__exidx_end. Static checks only: the
+      # personality/__cxa_* symbols are stubs (ehabi_stubs.c), NOT a
+      # real unwinder; throw/catch execution waits for
+      # libunwind/libc++abi (1d-4/1d-5) and QEMU.
+      - name: EHABI smoke (exidx/extab, sorting, start/end symbols)
+        run: |
+          cd wince-smoke
+          CLANG=../build/bin/clang
+          TARGET="-target armv5te-unknown-wince -mfloat-abi=soft -nostdlibinc -isystem ../wince-sysroot/include"
+          # 1d-0: no SJLJ/SEH/DWARF exception macros on WinCE
+          # (__SEH__ would switch libunwind/libc++abi off EHABI).
+          $CLANG $TARGET -x c++ -dM -E /dev/null > ehabi-macros.txt
+          ! grep -q "^#define __SEH__" ehabi-macros.txt
+          ! grep -q "^#define __USING_SJLJ_EXCEPTIONS__" ehabi-macros.txt
+          ! grep -q "^#define __ARM_DWARF_EH__" ehabi-macros.txt
+          grep -q "^#define __arm__" ehabi-macros.txt
+          # 1d-1: explicit non-EHABI exception models are driver errors.
+          for flag in -fsjlj-exceptions -fdwarf-exceptions -fseh-exceptions; do
+            if $CLANG $TARGET $flag -x c++ -c /dev/null -o /dev/null 2>ehabi-flag-err.txt; then
+              echo "driver wrongly accepted $flag for WinCE"; exit 1
+            fi
+            grep -q "unsupported option" ehabi-flag-err.txt
+          done
+          # 1d-1: unwind annotations in asm output, no WinEH .seh_*.
+          $CLANG $TARGET -S ehabi_cxx.cpp -o ehabi_cxx.s
+          grep -q "\.fnstart" ehabi_cxx.s
+          grep -Eq "\.personality.*__gxx_personality_v0" ehabi_cxx.s
+          grep -q "\.handlerdata" ehabi_cxx.s
+          ! grep -q "\.seh_" ehabi_cxx.s
+          $CLANG $TARGET -S ehabi_c.c -o ehabi_c.s
+          grep -q "\.fnstart" ehabi_c.s
+          grep -Eq "\.(save|pad)" ehabi_c.s
+          ! grep -q "\.seh_" ehabi_c.s
+          # 1d-2: objects carry .exidx/.extab and relocations.
+          $CLANG $TARGET -c ehabi_c.c -o ehabi_c.o
+          $CLANG $TARGET -c ehabi_cxx.cpp -o ehabi_cxx.o
+          $CLANG $TARGET -fno-builtin -c ehabi_stubs.c -o ehabi_stubs.o
+          ../build/bin/llvm-readobj --sections --coff-relocations ehabi_cxx.o > ehabi-readobj.txt
+          grep -q "Name: .exidx" ehabi-readobj.txt
+          grep -q "Name: .extab" ehabi-readobj.txt
+          grep -q "IMAGE_REL_ARM_PREL31" ehabi-readobj.txt
+          grep -q "IMAGE_REL_ARM_TARGET2" ehabi-readobj.txt
+          grep -q "IMAGE_REL_ARM_ABSOLUTE" ehabi-readobj.txt
+          ../build/bin/llvm-nm -u ehabi_cxx.o | tee ehabi-undef.txt
+          grep -qw "__gxx_personality_v0" ehabi-undef.txt
+          grep -qw "__exidx_start" ehabi-undef.txt
+          grep -qw "__exidx_end" ehabi-undef.txt
+          # 1d-3: link (both TU orders) and statically verify the
+          # sorted table, extab/personality references and bounds.
+          BUILTINS="../$(head -1 ../builtins-archive.txt)"
+          $CLANG -target armv5te-unknown-wince -nostdlib -nostartfiles \
+            -fuse-ld=lld -o ehabi.exe ehabi_cxx.o ehabi_c.o ehabi_stubs.o "$BUILTINS" \
+            -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
+          python3 check_ehabi.py ehabi.exe
+          $CLANG -target armv5te-unknown-wince -nostdlib -nostartfiles \
+            -fuse-ld=lld -o ehabi-rev.exe ehabi_stubs.o ehabi_c.o ehabi_cxx.o "$BUILTINS" \
+            -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
+          python3 check_ehabi.py ehabi-rev.exe
+          # Symbol-table link only for __exidx_start/__exidx_end
+          # bounds (/debug:symtab also disables GC, hence separate).
+          $CLANG -target armv5te-unknown-wince -nostdlib -nostartfiles \
+            -fuse-ld=lld -o ehabi-sym.exe ehabi_cxx.o ehabi_c.o ehabi_stubs.o "$BUILTINS" \
+            -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0 \
+            -Xlinker /debug:symtab
+          python3 check_ehabi.py --symbols ehabi-sym.exe
       # Phase 1b: crt0 + minimal libc must at least compile and archive
       # with the real target. Linking a hello program needs a coredll
       # import library covering every API they use; that comes with
@@ -258,4 +325,9 @@ jobs:
             wince-smoke/smoke-dis.txt
             wince-smoke/smoke2-dis.txt
             wince-smoke/libcalls-undef.txt
+            wince-smoke/ehabi.exe
+            wince-smoke/ehabi_cxx.s
+            wince-smoke/ehabi_c.s
+            wince-smoke/ehabi-readobj.txt
+            wince-smoke/ehabi-macros.txt
             builtins-nm.txt
