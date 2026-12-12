@@ -63,6 +63,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -162,64 +163,279 @@ struct DelayInfo {
   }
 };
 
+/* Where PE bytes are read from.  The first QEMU run of this sample
+ * (artifact17) printed "DELAY BEGIN" and then died inside parse_pe
+ * before its first marker line: the only operations in between were
+ * dereferencing the image header page at __ImageBase+0x3c and the
+ * informational GetModuleHandleW(nullptr) argument.  __ImageBase
+ * itself is sound (the delay-fail variant's helper resolved its
+ * descriptor name/INT through it, and the literal carries a HIGHLOW
+ * relocation), fprintf/%p are proven by other samples, so the
+ * header page is presumably not mapped readable by the CE loader
+ * (whether CE maps PE headers was an explicitly unconfirmed point,
+ * design/compiler-gaps.md D2-a).  parse_pe therefore probes with
+ * VirtualQuery first -- printing the result, which settles the
+ * question either way -- and only dereferences the header page if
+ * it is committed and readable.  Otherwise it parses the same PE
+ * from the executable file on disk (GetModuleFileNameW(nullptr));
+ * descriptor fields and names come from the file, while the module
+ * slot / IAT / INT pointers still address live section memory, so
+ * every check below is unchanged in strength.  GetModuleHandleW
+ * (nullptr) is called only at the end, behind its own marker: it
+ * is informational and had never been exercised with a null
+ * argument by a passing sample. */
+struct PeSource {
+  const uint8_t *base = nullptr; /* __ImageBase, live image */
+  const uint8_t *file = nullptr; /* own exe bytes, if read from disk */
+  size_t file_size = 0;
+  struct Section {
+    uint32_t va, vsize, raw, raw_size;
+  } sections[16];
+  int section_count = 0;
+  uint32_t size_of_image = 0;
+
+  bool from_file() const { return file != nullptr; }
+
+  /* Pointer to `need` bytes at `rva` in the header/descriptor
+   * source (live image or file), or nullptr if out of range. */
+  const uint8_t *rva_ptr(uint32_t rva, uint32_t need) const {
+    if (!from_file()) {
+      if (rva >= size_of_image || need > size_of_image - rva)
+        return nullptr;
+      return base + rva;
+    }
+    for (int i = 0; i < section_count; ++i) {
+      const Section &s = sections[i];
+      uint32_t span = s.vsize > s.raw_size ? s.vsize : s.raw_size;
+      if (rva >= s.va && rva - s.va < span) {
+        size_t off = size_t(s.raw) + (rva - s.va);
+        if (off > file_size || need > file_size - off)
+          return nullptr;
+        return file + off;
+      }
+    }
+    if (rva < 0x1000 && size_t(rva) + need <= file_size)
+      return file + rva; /* header page */
+    return nullptr;
+  }
+
+  /* NUL-terminated string at `rva`, validated to terminate inside
+   * the source, or nullptr. */
+  const char *rva_name(uint32_t rva) const {
+    const uint8_t *p = rva_ptr(rva, 1);
+    if (!p)
+      return nullptr;
+    size_t limit = from_file() ? file_size - size_t(p - file)
+                               : size_of_image - rva;
+    for (size_t i = 0; i < limit; ++i)
+      if (p[i] == '\0')
+        return reinterpret_cast<const char *>(p);
+    return nullptr;
+  }
+};
+
+void probe_region(const char *what, const void *addr) {
+  WINCE_MEMORY_BASIC_INFORMATION mbi;
+  std::memset(&mbi, 0, sizeof(mbi));
+  size_t rc = VirtualQuery(addr, &mbi, sizeof(mbi));
+  std::fprintf(out,
+               "DELAY pe probe %s addr=%p vq_rc=%u base=%p "
+               "alloc_base=%p region=0x%x state=0x%x protect=0x%x "
+               "type=0x%x\n",
+               what, addr, unsigned(rc), mbi.base_address,
+               mbi.allocation_base, unsigned(mbi.region_size),
+               unsigned(mbi.state), unsigned(mbi.protect),
+               unsigned(mbi.type));
+  std::fflush(out);
+}
+
+/* Is the header page at `base` committed and readable?  Asks
+ * VirtualQuery instead of dereferencing blindly. */
+bool header_page_readable(const uint8_t *base) {
+  WINCE_MEMORY_BASIC_INFORMATION mbi;
+  std::memset(&mbi, 0, sizeof(mbi));
+  if (VirtualQuery(base, &mbi, sizeof(mbi)) == 0)
+    return false;
+  const DWORD page_guard = 0x100; /* PAGE_GUARD, Win32 contract */
+  return (mbi.state & WINCE_MEM_COMMIT) != 0 &&
+         (mbi.protect & 0xff) != WINCE_PAGE_NOACCESS &&
+         (mbi.protect & page_guard) == 0;
+}
+
+/* Read our own executable file into memory.  Returns false (with
+ * markers printed) if the path cannot be obtained or read. */
+bool load_own_file(PeSource &src) {
+  static WCHAR wide_path[260];
+  char path[260];
+  std::fprintf(out, "DELAY pe stage module-file-name\n");
+  std::fflush(out);
+  DWORD n = GetModuleFileNameW(nullptr, wide_path, 260);
+  if (n == 0 || n >= 260) {
+    std::fprintf(out, "DELAY pe GetModuleFileNameW rc=%u error=%lu\n",
+                 unsigned(n), (unsigned long)GetLastError());
+    std::fflush(out);
+    std::strcpy(path, "\\Storage Card\\delay-run.exe");
+  } else {
+    for (DWORD i = 0; i <= n; ++i)
+      path[i] = wide_path[i] < 0x80 ? char(wide_path[i]) : '?';
+  }
+  std::fprintf(out, "DELAY pe own-file %s\n", path);
+  std::fflush(out);
+  FILE *f = std::fopen(path, "rb");
+  if (!f)
+    return false;
+  std::fseek(f, 0, SEEK_END);
+  long size = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (size <= 0 || size > 16 * 1024 * 1024) {
+    std::fclose(f);
+    return false;
+  }
+  uint8_t *buf = static_cast<uint8_t *>(std::malloc(size_t(size)));
+  if (!buf || std::fread(buf, 1, size_t(size), f) != size_t(size)) {
+    std::fclose(f);
+    return false;
+  }
+  std::fclose(f);
+  src.file = buf; /* intentionally leaked; names point into it */
+  src.file_size = size_t(size);
+  return true;
+}
+
 /* Parse our own PE headers: data directory 13 is the delay import
  * descriptor table, directory 1 the normal import table. */
 DelayInfo parse_pe() {
   DelayInfo info;
-  const uint8_t *base = image_base();
-  uint32_t pe_off = rd32(base + 0x3c);
-  const uint8_t *opt = base + pe_off + 24; /* PE32 optional header */
+  PeSource src;
+  src.base = image_base();
+  std::fprintf(out, "DELAY pe base=%p\n", (const void *)src.base);
+  std::fflush(out);
+  probe_region("header-page", src.base);
+  probe_region("first-section", src.base + 0x1000);
+
+  const uint8_t *hdr = nullptr;
+  size_t hdr_size = 0;
+  if (header_page_readable(src.base) && src.base[0] == 'M' &&
+      src.base[1] == 'Z') {
+    hdr = src.base;
+    hdr_size = 0x1000;
+    std::fprintf(out, "DELAY pe headers from memory\n");
+  } else if (load_own_file(src) && src.file_size >= 0x40 &&
+             src.file[0] == 'M' && src.file[1] == 'Z') {
+    hdr = src.file;
+    hdr_size = src.file_size;
+    std::fprintf(out, "DELAY pe headers from file size=%u\n",
+                 unsigned(src.file_size));
+  } else {
+    std::fprintf(out, "DELAY pe headers unavailable\n");
+  }
+  std::fflush(out);
+  if (!hdr)
+    return info;
+
+  uint32_t pe_off = rd32(hdr + 0x3c);
+  if (pe_off + 24 + 96 + 14 * 8 > hdr_size ||
+      std::memcmp(hdr + pe_off, "PE\0\0", 4) != 0) {
+    std::fprintf(out, "DELAY pe bad pe_off=0x%x\n", pe_off);
+    std::fflush(out);
+    return info;
+  }
+  const uint8_t *opt = hdr + pe_off + 24; /* PE32 optional header */
   info.size_of_image = rd32(opt + 56);
+  src.size_of_image = info.size_of_image;
   uint32_t import_rva = rd32(opt + 96 + 1 * 8);
   uint32_t delay_rva = rd32(opt + 96 + 13 * 8);
   std::fprintf(out,
-               "DELAY pe base=%p size_of_image=0x%x import_rva=0x%x "
-               "delay_rva=0x%x module_handle_null=%p\n",
-               (const void *)base, info.size_of_image, import_rva,
-               delay_rva, (void *)GetModuleHandleW(nullptr));
+               "DELAY pe size_of_image=0x%x import_rva=0x%x "
+               "delay_rva=0x%x\n",
+               info.size_of_image, import_rva, delay_rva);
   std::fflush(out);
 
+  if (src.from_file()) {
+    uint32_t opt_size = uint16_t(rd32(hdr + pe_off + 20) & 0xffff);
+    int nsec = int(rd32(hdr + pe_off + 6) & 0xffff);
+    const uint8_t *sec = opt + opt_size;
+    for (int i = 0; i < nsec && i < 16; ++i, sec += 40) {
+      if (size_t(sec - hdr) + 40 > hdr_size)
+        break;
+      src.sections[src.section_count++] = {
+          rd32(sec + 12), rd32(sec + 8), rd32(sec + 20),
+          rd32(sec + 16)};
+    }
+  }
+
   if (import_rva) {
-    for (const uint8_t *d = base + import_rva;; d += 20) {
+    for (int i = 0; i < 64; ++i) {
+      const uint8_t *d = src.rva_ptr(import_rva + i * 20, 20);
+      if (!d)
+        break;
       uint32_t lookup = rd32(d), name_rva = rd32(d + 12),
                addr = rd32(d + 16);
       if (!lookup && !name_rva && !addr)
         break;
-      const char *name = reinterpret_cast<const char *>(base + name_rva);
-      std::fprintf(out, "DELAY pe import %s\n", name);
-      if (name_is(name, "ws2.dll"))
+      const char *name = src.rva_name(name_rva);
+      std::fprintf(out, "DELAY pe import %s\n", name ? name : "(bad)");
+      if (name && name_is(name, "ws2.dll"))
         info.in_normal_imports = true;
     }
     std::fflush(out);
   }
 
-  if (!delay_rva)
-    return info;
-  for (const uint8_t *d = base + delay_rva;; d += 32) {
-    uint32_t attrs = rd32(d), name_rva = rd32(d + 4);
-    if (!attrs && !name_rva && !rd32(d + 8) && !rd32(d + 12))
-      break;
-    uintptr_t field_base = (attrs & 1) ? uintptr_t(base) : 0;
-    const char *name =
-        reinterpret_cast<const char *>(field_base + name_rva);
-    std::fprintf(out,
-                 "DELAY pe delay-desc name=%s attrs=0x%x "
-                 "module_rva=0x%x iat_rva=0x%x int_rva=0x%x\n",
-                 name, attrs, rd32(d + 8), rd32(d + 12), rd32(d + 16));
-    if (!name_is(name, "ws2.dll"))
-      continue;
-    info.present = true;
-    info.attributes = attrs;
-    info.module_slot =
-        reinterpret_cast<HMODULE *>(field_base + rd32(d + 8));
-    info.iat = reinterpret_cast<void **>(field_base + rd32(d + 12));
-    info.int_table =
-        reinterpret_cast<const uint32_t *>(field_base + rd32(d + 16));
-    while (info.int_table[info.count] != 0)
-      ++info.count;
-    std::fprintf(out, "DELAY pe delay count=%d module_slot=%p\n",
-                 info.count, *info.module_slot);
+  if (delay_rva) {
+    for (int i = 0; i < 64; ++i) {
+      const uint8_t *d = src.rva_ptr(delay_rva + i * 32, 32);
+      if (!d)
+        break;
+      uint32_t attrs = rd32(d), name_rva = rd32(d + 4);
+      if (!attrs && !name_rva && !rd32(d + 8) && !rd32(d + 12))
+        break;
+      /* Descriptor fields are RVAs when attrs bit0 is set, VAs
+       * otherwise; normalize to RVAs for the source lookup, and
+       * keep live pointers into section memory for the slots. */
+      auto to_rva = [&](uint32_t field) {
+        return (attrs & 1) ? field
+                           : field - uint32_t(uintptr_t(src.base));
+      };
+      const char *name = src.rva_name(to_rva(name_rva));
+      std::fprintf(out,
+                   "DELAY pe delay-desc name=%s attrs=0x%x "
+                   "module_rva=0x%x iat_rva=0x%x int_rva=0x%x\n",
+                   name ? name : "(bad)", attrs, to_rva(rd32(d + 8)),
+                   to_rva(rd32(d + 12)), to_rva(rd32(d + 16)));
+      if (!name || !name_is(name, "ws2.dll"))
+        continue;
+      uint32_t module_rva = to_rva(rd32(d + 8));
+      uint32_t iat_rva = to_rva(rd32(d + 12));
+      uint32_t int_rva = to_rva(rd32(d + 16));
+      if (module_rva >= info.size_of_image ||
+          iat_rva >= info.size_of_image ||
+          int_rva >= info.size_of_image) {
+        std::fprintf(out, "DELAY pe delay-desc rva out of image\n");
+        continue;
+      }
+      info.present = true;
+      info.attributes = attrs;
+      info.module_slot =
+          reinterpret_cast<HMODULE *>(const_cast<uint8_t *>(src.base) +
+                                      module_rva);
+      info.iat = reinterpret_cast<void **>(
+          const_cast<uint8_t *>(src.base) + iat_rva);
+      info.int_table = reinterpret_cast<const uint32_t *>(src.base +
+                                                          int_rva);
+      while (info.count < 8192 && info.int_table[info.count] != 0)
+        ++info.count;
+      std::fprintf(out, "DELAY pe delay count=%d module_slot=%p\n",
+                   info.count, *info.module_slot);
+    }
+    std::fflush(out);
   }
+
+  /* Informational only, isolated behind markers (see PeSource
+   * comment): never exercised with nullptr by a passing sample. */
+  std::fprintf(out, "DELAY pe stage module-handle-null\n");
+  std::fflush(out);
+  std::fprintf(out, "DELAY pe module_handle_null=%p\n",
+               (void *)GetModuleHandleW(nullptr));
   std::fflush(out);
   return info;
 }
@@ -269,6 +485,7 @@ int main() {
   std::fprintf(out, "DELAY BEGIN\n");
   std::fflush(out);
 
+  stage("parse-pe");
   DelayInfo info = parse_pe();
   check(0x01, "delay-dir", info.present && !info.in_normal_imports &&
                                info.count > 0);
