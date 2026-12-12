@@ -2646,6 +2646,20 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       // leaves it alone.
       symtab.addSynthetic(symtab.mangle("__exidx_start"), nullptr);
       symtab.addSynthetic(symtab.mangle("__exidx_end"), nullptr);
+      // WinCE EHABI: bounds of the .text output section. The
+      // baremetal table lookup has no dynamic loader to ask which
+      // image a PC belongs to, and an .exidx entry implicitly covers
+      // every PC up to the next entry -- for the last entry that is
+      // unbounded, so a foreign frame above the image (the
+      // coredll/loader return address below mainCRTStartup) would
+      // alias the last function in the table and the unwinder would
+      // keep "unwinding" through foreign frames instead of
+      // stopping. libunwind therefore checks the PC against these
+      // bounds and reports no unwind info outside them. Writer
+      // points them at the .text chunks (start == end when .text is
+      // empty); a user definition wins, as above.
+      symtab.addSynthetic(symtab.mangle("__wince_text_start"), nullptr);
+      symtab.addSynthetic(symtab.mangle("__wince_text_end"), nullptr);
     }
     if (symtab.machine == I386) {
       symtab.addAbsolute("___safe_se_handler_table", 0);

@@ -109,6 +109,18 @@ extern char __eh_frame_hdr_end;
 extern char __exidx_start;
 extern char __exidx_end;
 
+#if defined(__WINCE__)
+// Bounds of this image's .text section, defined by the linker (LLD
+// COFF, windowsce subsystem) alongside __exidx_start/__exidx_end.
+// There is no dynamic loader to ask which image a PC belongs to, so
+// these bounds are how findUnwindSections() below tells our own
+// frames from foreign ones (coredll, the loader): an .exidx entry
+// implicitly covers every PC up to the next entry, and for the last
+// entry that range is unbounded in the table itself.
+extern char __wince_text_start;
+extern char __wince_text_end;
+#endif
+
 #elif defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND) && defined(_WIN32) && \
       !defined(__WINCE__)
 
@@ -550,6 +562,22 @@ inline bool LocalAddressSpace::findUnwindSections(
   if (info.dwarf_section_length)
     return true;
 #elif defined(_LIBUNWIND_ARM_EHABI) && defined(_LIBUNWIND_IS_BAREMETAL)
+#if defined(__WINCE__)
+  // A PC outside this image's .text has no unwind info here: it
+  // belongs to a foreign frame (coredll, the loader frame below the
+  // entry point, a callback's caller).  Without this check the
+  // table search in getInfoFromEHABISection() aliases any PC above
+  // the last .exidx entry to that last function (its extent is
+  // unbounded in the table), so _Unwind_Backtrace -- and phase 1 of
+  // an exception escaping our code -- would keep "unwinding"
+  // through foreign frames with our last function's opcodes instead
+  // of stopping at the image boundary.  Reporting no sections makes
+  // the cursor mark the frame _unwindInfoMissing, which is the
+  // normal end-of-stack condition for every caller.
+  if (targetAddr < (uintptr_t)(&__wince_text_start) ||
+      targetAddr >= (uintptr_t)(&__wince_text_end))
+    return false;
+#endif
   // Bare metal is statically linked, so no need to ask the dynamic loader
   info.arm_section =        (uintptr_t)(&__exidx_start);
   info.arm_section_length = (size_t)(&__exidx_end - &__exidx_start);

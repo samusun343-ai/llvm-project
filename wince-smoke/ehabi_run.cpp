@@ -173,6 +173,14 @@ __attribute__((noinline)) static int noexcept_catcher(int x) noexcept {
 
 static _Unwind_Reason_Code trace_cb(_Unwind_Context *ctx, void *arg) {
   int *count = (int *)arg;
+  // Safety valve only: a correct walk stops at the first frame
+  // outside this image (the coredll/loader frame below
+  // mainCRTStartup) after a handful of frames.  If the unwinder
+  // ever loops instead, stop the walk here so the run reports a
+  // failure (depth check in main) instead of wedging the device;
+  // the termination condition itself lives in libunwind.
+  if (*count >= 64)
+    return 1; // not _URC_NO_REASON: stop walking
   if (_Unwind_GetIP(ctx) != 0)
     ++*count;
   return 0; // _URC_NO_REASON: keep walking
@@ -303,9 +311,23 @@ int main() {
   fprintf(f, "step 6 done fail=0x%x\n", fail_mask); fflush(f);
 
   // --- exception crossing a C frame --------------------------------
+  // Normal call first: c_callback's Guard is destroyed on the normal
+  // return path, so the log holds one 'c' after this call alone.
+  // (An earlier version reset the log only once for both calls and
+  // then expected "c" after the throw as well, which can never hold:
+  // the two calls append 'c' each, giving "cc".  That sample bug,
+  // not the C-frame unwind, was the step 7 failure in the first
+  // QEMU run.)
   dtor_reset();
   if (ehabi_c_call(c_callback, 21) != 42 || ehabi_c_leaf(1) != 2)
     fail_mask |= CHK_C_FRAME;
+  if (strcmp(dtor_log, "c") != 0)
+    fail_mask |= CHK_C_FRAME;
+  fprintf(f, "step 7a done fail=0x%x dtor=%s\n", fail_mask, dtor_log);
+  fflush(f);
+  // Throwing call: the exception must unwind through the C frame
+  // (ehabi_c_call) and destroy c_callback's Guard on the way out.
+  dtor_reset();
   try {
     sink = ehabi_c_call(c_callback, -9);
     fail_mask |= CHK_C_FRAME;
@@ -317,7 +339,8 @@ int main() {
   }
   if (strcmp(dtor_log, "c") != 0)
     fail_mask |= CHK_C_FRAME;
-  fprintf(f, "step 7 done fail=0x%x\n", fail_mask); fflush(f);
+  fprintf(f, "step 7 done fail=0x%x dtor=%s\n", fail_mask, dtor_log);
+  fflush(f);
 
   // --- rethrow -------------------------------------------------------
   try {
@@ -339,9 +362,12 @@ int main() {
   // --- _Unwind_Backtrace ---------------------------------------------
   // At least backtrace_depth + main + crt frames must be walkable;
   // the walk stops at the first frame without unwind info (coredll),
-  // which is expected and not a failure.
+  // which is expected and not a failure.  An implausibly large depth
+  // means the walk did not stop at the image boundary (see the
+  // safety valve in trace_cb) and is a failure, not a pass.
+  fprintf(f, "step 10 begin\n"); fflush(f);
   int depth = backtrace_depth();
-  if (depth < 2)
+  if (depth < 2 || depth > 32)
     fail_mask |= CHK_BACKTRACE;
 
   fprintf(f, "step last done fail=0x%x\n", fail_mask); fflush(f);

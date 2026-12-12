@@ -16,6 +16,11 @@ stubs, see ehabi_stubs.c):
     entries start with 0x81/0x82 in the low byte instead.)
   * __exidx_start/__exidx_end in the COFF symbol table match the
     .exidx section bounds exactly.
+  * __wince_text_start/__wince_text_end, when present in the symbol
+    table (libunwind references them; the stub smoke may not), bound
+    the .text section: start at its first chunk, end inside it.
+    libunwind rejects PCs outside these bounds so a foreign frame
+    above the image cannot alias the last .exidx entry.
 """
 import struct
 import sys
@@ -134,7 +139,8 @@ def main(path, require_symbols=False):
             name = data[strtab_off + stroff:end].decode()
         else:
             name = name_bytes.rstrip(b"\0").decode()
-        if name in ("__exidx_start", "__exidx_end"):
+        if name in ("__exidx_start", "__exidx_end",
+                    "__wince_text_start", "__wince_text_end"):
             assert 1 <= secnum <= nsections, \
                 f"{name}: bad section number {secnum}"
             found[name] = sections[secnum - 1][1] + value
@@ -144,6 +150,26 @@ def main(path, require_symbols=False):
     assert found.get("__exidx_end") == exidx_va + exidx_vs, \
         f"__exidx_end {found.get('__exidx_end')} != .exidx end " \
         f"{exidx_va + exidx_vs:#x}"
+    # Text bounds are only required when the link referenced them
+    # (libunwind does; the stub smoke does not, and an unreferenced
+    # synthetic need not reach the symbol table).  When present they
+    # must bracket every function in the table: the start is the
+    # first .text chunk (at the section VA unless alignment padding
+    # precedes it) and the end is the last chunk's end, inside the
+    # section (trailing padding may follow it).
+    if "__wince_text_start" in found or "__wince_text_end" in found:
+        tstart = found.get("__wince_text_start")
+        tend = found.get("__wince_text_end")
+        assert tstart is not None and tend is not None, \
+            f"text bounds incomplete: start={tstart} end={tend}"
+        assert text_va <= tstart < text_va + text_vs, \
+            f"__wince_text_start {tstart:#x} outside .text"
+        assert tstart < tend <= text_va + text_vs, \
+            f"__wince_text_end {tend:#x} not in ({tstart:#x}, " \
+            f"{text_va + text_vs:#x}]"
+        assert tstart <= prev_fn < tend, \
+            f"last exidx fn {prev_fn:#x} outside text bounds " \
+            f"[{tstart:#x}, {tend:#x})"
 
     print(f"{path}: OK exidx_entries={count} kinds={kinds} "
           f"extab_bytes={extab_vs} personalities={personalities} "

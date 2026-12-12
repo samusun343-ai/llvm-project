@@ -2815,33 +2815,46 @@ void Writer::sortExceptionTables() {
   }
 }
 
-// WinCE EHABI: point __exidx_start/__exidx_end at the .exidx chunks.
-// Called from createMiscChunks, after createSections has collected
-// the input chunks. The symbols are registered in Driver; if the
-// user defined either name themselves, that definition wins and is
-// left alone here (only our DefinedSynthetic placeholders, with a
-// null chunk, are replaced).
+// WinCE EHABI: point __exidx_start/__exidx_end at the .exidx chunks
+// and __wince_text_start/__wince_text_end at the .text chunks (the
+// latter bounds the PCs the .exidx table may be consulted for; see
+// Driver). Called from createMiscChunks, after createSections has
+// collected the input chunks and appendImportThunks has added the
+// import thunks to .text, so both chunk lists are final here apart
+// from range-extension thunks, which are not return-address frames
+// and need not be inside the bounds. Chunks are laid out in vector
+// order (assignAddresses), so front/back are the section bounds.
+// The symbols are registered in Driver; if the user defined any of
+// these names themselves, that definition wins and is left alone
+// here (only our DefinedSynthetic placeholders, with a null chunk,
+// are replaced).
 void Writer::insertExidxSymbols() {
-  if (exidxSec->chunks.empty()) {
-    // Still define both symbols (start == end) for libunwind, which
-    // references them unconditionally. The empty chunk gives them
-    // an RVA; the zero-size section header itself is dropped later
-    // by removeEmptySections.
-    exidxSec->addChunk(make<EmptyChunk>());
-  }
-  Chunk *first = exidxSec->chunks.front();
-  Chunk *last = exidxSec->chunks.back();
-  ctx.forEachSymtab([&](SymbolTable &symtab) {
-    Symbol *startSym = symtab.find(symtab.mangle("__exidx_start"));
-    Symbol *endSym = symtab.find(symtab.mangle("__exidx_end"));
-    if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(startSym);
-        syn && !syn->getChunk())
-      replaceSymbol<DefinedSynthetic>(startSym, startSym->getName(), first);
-    if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(endSym);
-        syn && !syn->getChunk())
-      replaceSymbol<DefinedSynthetic>(endSym, endSym->getName(), last,
-                                      last->getSize());
-  });
+  auto pointAtChunks = [&](OutputSection *sec, StringRef startName,
+                           StringRef endName) {
+    if (sec->chunks.empty()) {
+      // Still define both symbols (start == end) for libunwind,
+      // which references them unconditionally. The empty chunk
+      // gives them an RVA; the zero-size section header itself is
+      // dropped later by removeEmptySections.
+      sec->addChunk(make<EmptyChunk>());
+    }
+    Chunk *first = sec->chunks.front();
+    Chunk *last = sec->chunks.back();
+    ctx.forEachSymtab([&](SymbolTable &symtab) {
+      Symbol *startSym = symtab.find(symtab.mangle(startName));
+      Symbol *endSym = symtab.find(symtab.mangle(endName));
+      if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(startSym);
+          syn && !syn->getChunk())
+        replaceSymbol<DefinedSynthetic>(startSym, startSym->getName(),
+                                        first);
+      if (auto *syn = dyn_cast_or_null<DefinedSynthetic>(endSym);
+          syn && !syn->getChunk())
+        replaceSymbol<DefinedSynthetic>(endSym, endSym->getName(), last,
+                                        last->getSize());
+    });
+  };
+  pointAtChunks(exidxSec, "__exidx_start", "__exidx_end");
+  pointAtChunks(textSec, "__wince_text_start", "__wince_text_end");
 }
 
 // WinCE EHABI: sort .exidx entries by function address.
