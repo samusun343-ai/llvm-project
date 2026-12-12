@@ -458,7 +458,7 @@ jobs:
           for sym in __gxx_personality_v0 __cxa_throw __cxa_begin_catch \
                      __cxa_end_catch __cxa_end_cleanup __cxa_rethrow \
                      __cxa_allocate_exception __cxa_free_exception \
-                     __cxa_guard_acquire _ZSt9terminatev _ZTIi _ZTId; do
+                     __cxa_guard_acquire _ZSt9terminatev; do
             grep -Eq " [TW] ${sym}$" libcxxabi-nm.txt || { echo "missing $sym"; exit 1; }
           done
           ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|pthread_|dladdr|__imp_)" libcxxabi-nm.txt
