@@ -419,7 +419,7 @@ jobs:
             -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-          cmake --build build-llvm-libc --target libc -j "$(nproc)"
+          cmake --build build-llvm-libc --target libc libm -j "$(nproc)"
           ls -la build-llvm-libc/libc/lib/libc.a
           build/bin/llvm-nm build-llvm-libc/libc/lib/libc.a > llvm-libc-nm.txt
           ! grep -Eq " U (_aligned_malloc|GetStdHandle|TlsAlloc|ExitProcess)$" llvm-libc-nm.txt
@@ -432,6 +432,16 @@ jobs:
           grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-llvm-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello-llvm.exe
+          build/bin/llvm-nm build-llvm-libc/libc/lib/libm.a > llvm-libm-nm.txt
+          ! grep -Eq " U (_aligned_malloc|GetStdHandle|TlsAlloc|ExitProcess)$" llvm-libm-nm.txt
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+            sh wince-smoke/build-libc-l2-llvm.sh
+          build/bin/llvm-readobj --file-headers --coff-imports \
+            build-sysroot/libc-l2-llvm.exe | tee libc-l2-llvm-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l2-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l2-llvm-readobj.txt
+          python3 wince-smoke/check_pe.py build-sysroot/libc-l2-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
@@ -1028,6 +1038,9 @@ jobs:
             build-sysroot/hello-llvm.exe
             hello-llvm-readobj.txt
             llvm-libc-nm.txt
+            build-sysroot/libc-l2-llvm.exe
+            libc-l2-llvm-readobj.txt
+            llvm-libm-nm.txt
             libunwind-nm.txt
             libcxxabi-nm.txt
             build-sysroot/ehabi-run.exe
