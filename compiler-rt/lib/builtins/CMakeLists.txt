@@ -741,15 +741,24 @@ elseif(WINCE)
   # assembly (it assumes Thumb-2 IT blocks; the generic C soft-float
   # implementations provide the __aeabi_* names via aliases). This is
   # the same set as arm_min_SOURCES used for armv5te.
-  set(arm_SOURCES
-    ${arm_or_thumb2_base_SOURCES}
-    ${arm_EABI_SOURCES}
-  )
-
   set(thumb1_SOURCES
     ${thumb1_base_SOURCES}
     ${arm_EABI_SOURCES}
   )
+
+  # Whole-program -mthumb builds keep the armv5te triple, so the
+  # arch-based source selection still picks arm_SOURCES.  The
+  # arm_or_thumb2 assembly (bswap/clz/divmod) is not Thumb-1
+  # encodable; use the Thumb-1 set (generic C provides the rest)
+  # when the build flags request Thumb.
+  if(CMAKE_C_FLAGS MATCHES "-mthumb" OR CMAKE_ASM_FLAGS MATCHES "-mthumb")
+    set(arm_SOURCES ${thumb1_SOURCES})
+  else()
+    set(arm_SOURCES
+      ${arm_or_thumb2_base_SOURCES}
+      ${arm_EABI_SOURCES}
+    )
+  endif()
 elseif(NOT WIN32)
   # TODO the EABI sources should only be added to EABI targets
   set(arm_SOURCES
