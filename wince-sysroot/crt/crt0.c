@@ -22,12 +22,14 @@
 // (verified against the generated coredll.def); exit() called from
 // inside the program uses __wince_exit_process instead.
 //
-// Static initialisers: clang places Itanium-ABI constructors for COFF
-// targets in .CRT$XCU; LLD COFF orders .CRT$X?? chunks lexicographically
-// by the suffix after '$'. The sentinels below bracket each range.
-// Whether GenericARM+COFF really emits .CRT$XCU (rather than
-// .init_array) still needs CI confirmation; if it does not, only the
-// sentinel section names change.
+// Static initialisers: the backend places Itanium-ABI constructors
+// for COFF targets in .CRT$XCU (TargetLoweringObjectFileCOFF; WinCE
+// is included explicitly there -- it is not isOSWindows(), and
+// without that it fell back to a MinGW-style .ctors list that
+// nothing walked, so global constructors silently never ran:
+// artifact9 cxx-run static FAIL with an empty .CRT$XC range).
+// LLD COFF orders .CRT$X?? chunks lexicographically by the suffix
+// after '$'. The sentinels below bracket each range.
 //
 //===----------------------------------------------------------------------===//
 

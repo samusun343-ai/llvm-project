@@ -2019,7 +2019,13 @@ void TargetLoweringObjectFileCOFF::Initialize(MCContext &Ctx,
   TargetLoweringObjectFile::Initialize(Ctx, TM);
   this->TM = &TM;
   const Triple &T = TM.getTargetTriple();
-  if (T.isWindowsMSVCEnvironment() || T.isWindowsItaniumEnvironment()) {
+  // WinCE is deliberately not isOSWindows(), so it matches neither
+  // predicate above; but its CRT (wince-sysroot/crt/crt0.c) walks the
+  // .CRT$XC* / .CRT$XT* ranges like the MSVC CRT, and nothing walks a
+  // MinGW-style .ctors list. Use the .CRT$X* sections for WinCE too,
+  // otherwise global constructors are silently never called.
+  if (T.isWindowsMSVCEnvironment() || T.isWindowsItaniumEnvironment() ||
+      T.isOSWinCE()) {
     StaticCtorSection =
         Ctx.getCOFFSection(".CRT$XCU", COFF::IMAGE_SCN_CNT_INITIALIZED_DATA |
                                            COFF::IMAGE_SCN_MEM_READ);
@@ -2041,7 +2047,8 @@ static MCSectionCOFF *getCOFFStaticStructorSection(MCContext &Ctx,
                                                    unsigned Priority,
                                                    const MCSymbol *KeySym,
                                                    MCSectionCOFF *Default) {
-  if (T.isWindowsMSVCEnvironment() || T.isWindowsItaniumEnvironment()) {
+  if (T.isWindowsMSVCEnvironment() || T.isWindowsItaniumEnvironment() ||
+      T.isOSWinCE()) {
     // If the priority is the default, use .CRT$XCU, possibly associative.
     if (Priority == 65535)
       return Ctx.getAssociativeCOFFSection(Default, KeySym, 0);

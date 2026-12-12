@@ -262,9 +262,20 @@ static bool check_locale() {
   return threw; // no locale database: must fail visibly, not silently
 }
 
+// Recorded for the result file so a FAIL distinguishes the global
+// constructor (.CRT$XCU walk in crt0) from the function-local static
+// (constant-initialised here, so no __cxa_guard is involved).
+static int static_global_value;
+static int static_local_initial;
+static int static_local_final;
+
 static bool check_static() {
-  return global_ctor_ran == 42 && local_static() == 7 &&
-         (local_static() = 8) == 8 && local_static() == 8;
+  static_global_value = global_ctor_ran;
+  static_local_initial = local_static();
+  bool ok = global_ctor_ran == 42 && local_static() == 7 &&
+            (local_static() = 8) == 8 && local_static() == 8;
+  static_local_final = local_static();
+  return ok;
 }
 
 int main() {
@@ -303,6 +314,11 @@ int main() {
       ok = false;
     }
     std::fprintf(f, "CXX %s %s\n", c.name, ok ? "ok" : "FAIL");
+    if (c.bit == CHK_STATIC)
+      std::fprintf(f,
+                   "CXX static detail global_ctor_ran=%d local_static=%d->%d\n",
+                   static_global_value, static_local_initial,
+                   static_local_final);
     std::fflush(f);
     if (!ok)
       fail_mask |= c.bit;
