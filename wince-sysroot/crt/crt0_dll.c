@@ -191,7 +191,7 @@ volatile int __wince_unwind_hub_state;
  * validated as PE images, [3]=export lookups that found the hub,
  * [4]=own image base, [5]=first foreign allocation base,
  * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
-volatile unsigned __wince_unwind_hub_debug[24];
+volatile unsigned __wince_unwind_hub_debug[32];
 
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
@@ -237,6 +237,190 @@ static int try_hub(hub_fn get_hub) {
   return 1;
 }
 
+/* Exe-file hub lookup.  Measured on device (artifact39): VirtualQuery
+ * on an image address returns the correct allocation base, but image
+ * regions report state=MEM_RESERVE / protect=PAGE_NOACCESS /
+ * type=MEM_IMAGE, and the header page is not readable through the
+ * allocation base -- wince_pe_image_base therefore never validated
+ * any image (own_base=0, zero validated bases) and hub_state stayed
+ * 0.  The exe file itself is readable, though: GetModuleFileNameW
+ * (NULL) returns its path (probe30, dll sample exe_path_units), so
+ * parse the hub export RVA out of the file, then verify a stack
+ * candidate's allocation base really is that exe before calling
+ * base+fn_rva: the candidate offset must lie in the exe's .text,
+ * VirtualQuery(base+fn_rva) must report the same allocation, and
+ * the first 16 bytes there must match the file bytes (relocations
+ * do not touch the getter's first instructions).  Plain coredll
+ * file I/O + static buffers: safe before libc init, in loader
+ * context, and on the lazy retry path during unwinding. */
+static int hub_exe_parsed; /* 0=untried 1=ok -1=failed */
+static uint32_t hub_exe_fn_rva;
+static uint32_t hub_exe_size;
+static uint32_t hub_exe_text_va;
+static uint32_t hub_exe_text_vsize;
+static unsigned char hub_exe_fn_bytes[16];
+static uint32_t hub_exe_sec_va[16];
+static uint32_t hub_exe_sec_vsize[16];
+static uint32_t hub_exe_sec_raw[16];
+static unsigned hub_exe_sec_count;
+
+static int hub_read_at(HANDLE file, uint32_t offset, void *buf, uint32_t len) {
+  DWORD nread = 0;
+  if (SetFilePointer(file, (int32_t)offset, NULL, WINCE_FILE_BEGIN) ==
+      WINCE_INVALID_SET_FILE_POINTER)
+    return 0;
+  return ReadFile(file, buf, len, &nread, NULL) && nread == len;
+}
+
+static uint32_t hub_rva_to_off(uint32_t rva) {
+  for (unsigned i = 0; i < hub_exe_sec_count; ++i) {
+    if (rva >= hub_exe_sec_va[i] &&
+        rva - hub_exe_sec_va[i] < hub_exe_sec_vsize[i])
+      return hub_exe_sec_raw[i] + (rva - hub_exe_sec_va[i]);
+  }
+  return 0xFFFFFFFFu;
+}
+
+static int hub_parse_exe_file(void) {
+  if (hub_exe_parsed != 0)
+    return hub_exe_parsed > 0;
+  hub_exe_parsed = -1;
+  static WCHAR path[512];
+  DWORD path_len = GetModuleFileNameW(NULL, path, 512);
+  __wince_unwind_hub_debug[31] = (unsigned)path_len;
+  if (path_len == 0 || path_len >= 512)
+    return 0;
+  __wince_unwind_hub_debug[24] = 1;
+  HANDLE file = CreateFileW(path, WINCE_GENERIC_READ, WINCE_FILE_SHARE_RW,
+                            NULL, WINCE_OPEN_EXISTING,
+                            WINCE_FILE_ATTRIBUTE_NORMAL, NULL);
+  if (file == WINCE_INVALID_HANDLE_VALUE)
+    return 0;
+  __wince_unwind_hub_debug[24] = 2;
+  static unsigned char hdr[0x1000];
+  int ok = 0;
+  if (hub_read_at(file, 0, hdr, sizeof(hdr)) && hdr[0] == 'M' &&
+      hdr[1] == 'Z') {
+    uint32_t lfanew = wince_pe_rd32(hdr + 0x3C);
+    if (lfanew >= 0x40 && lfanew + 24 + 96 + 8 <= sizeof(hdr)) {
+      const unsigned char *nt = hdr + lfanew;
+      const unsigned char *opt = nt + 24;
+      unsigned sections = wince_pe_rd16(nt + 6);
+      unsigned opt_size = wince_pe_rd16(nt + 20);
+      if (nt[0] == 'P' && nt[1] == 'E' && nt[2] == 0 && nt[3] == 0 &&
+          wince_pe_rd16(opt) == 0x10B && sections > 0 && sections <= 16 &&
+          lfanew + 24 + opt_size + sections * 40 <= sizeof(hdr)) {
+        __wince_unwind_hub_debug[24] = 3;
+        hub_exe_size = wince_pe_rd32(opt + 56);
+        hub_exe_sec_count = sections;
+        const unsigned char *sec = nt + 24 + opt_size;
+        for (unsigned i = 0; i < sections; ++i, sec += 40) {
+          hub_exe_sec_vsize[i] = wince_pe_rd32(sec + 8);
+          hub_exe_sec_va[i] = wince_pe_rd32(sec + 12);
+          hub_exe_sec_raw[i] = wince_pe_rd32(sec + 20);
+          if (sec[0] == '.' && sec[1] == 't' && sec[2] == 'e' &&
+              sec[3] == 'x' && sec[4] == 't' && sec[5] == 0) {
+            hub_exe_text_va = hub_exe_sec_va[i];
+            hub_exe_text_vsize = hub_exe_sec_vsize[i];
+          }
+        }
+        uint32_t dir_rva = wince_pe_rd32(opt + 96);
+        uint32_t dir_size = wince_pe_rd32(opt + 100);
+        uint32_t dir_off = hub_rva_to_off(dir_rva);
+        unsigned char dir[40];
+        if (dir_rva != 0 && dir_size >= 40 && dir_off != 0xFFFFFFFFu &&
+            hub_read_at(file, dir_off, dir, sizeof(dir))) {
+          __wince_unwind_hub_debug[24] = 4;
+          uint32_t num_funcs = wince_pe_rd32(dir + 20);
+          uint32_t num_names = wince_pe_rd32(dir + 24);
+          uint32_t addr_funcs = wince_pe_rd32(dir + 28);
+          uint32_t addr_names = wince_pe_rd32(dir + 32);
+          uint32_t addr_ordinals = wince_pe_rd32(dir + 36);
+          static const char want[] = "__wince_unwind_hub_v1";
+          if (num_names <= 8192) {
+            for (uint32_t i = 0; i < num_names && !ok; ++i) {
+              unsigned char word[4];
+              uint32_t name_off = hub_rva_to_off(addr_names + i * 4);
+              if (name_off == 0xFFFFFFFFu ||
+                  !hub_read_at(file, name_off, word, 4))
+                break;
+              uint32_t name_rva = wince_pe_rd32(word);
+              uint32_t str_off = hub_rva_to_off(name_rva);
+              if (str_off == 0xFFFFFFFFu)
+                continue;
+              char name[32];
+              if (!hub_read_at(file, str_off, name, sizeof(name)))
+                continue;
+              unsigned j = 0;
+              while (want[j] != 0 && name[j] == want[j])
+                ++j;
+              if (want[j] != 0 || name[j] != 0)
+                continue;
+              __wince_unwind_hub_debug[24] = 5;
+              uint32_t ord_off = hub_rva_to_off(addr_ordinals + i * 2);
+              unsigned char ord_word[2];
+              if (ord_off == 0xFFFFFFFFu ||
+                  !hub_read_at(file, ord_off, ord_word, 2))
+                break;
+              uint32_t ordinal = wince_pe_rd16(ord_word);
+              if (ordinal >= num_funcs)
+                break;
+              uint32_t fn_off = hub_rva_to_off(addr_funcs + ordinal * 4);
+              if (fn_off == 0xFFFFFFFFu ||
+                  !hub_read_at(file, fn_off, word, 4))
+                break;
+              uint32_t fn_rva = wince_pe_rd32(word);
+              if (fn_rva == 0 || fn_rva >= hub_exe_size ||
+                  (fn_rva >= dir_rva && fn_rva < dir_rva + dir_size))
+                break; /* absent or forwarded */
+              uint32_t fn_file_off = hub_rva_to_off(fn_rva);
+              if (fn_file_off == 0xFFFFFFFFu ||
+                  !hub_read_at(file, fn_file_off, hub_exe_fn_bytes,
+                               sizeof(hub_exe_fn_bytes)))
+                break;
+              hub_exe_fn_rva = fn_rva;
+              __wince_unwind_hub_debug[24] = 6;
+              ok = 1;
+            }
+          }
+        }
+      }
+    }
+  }
+  CloseHandle(file);
+  __wince_unwind_hub_debug[25] = hub_exe_fn_rva;
+  __wince_unwind_hub_debug[26] = hub_exe_size;
+  __wince_unwind_hub_debug[27] = hub_exe_text_va;
+  __wince_unwind_hub_debug[28] = hub_exe_text_vsize;
+  if (ok)
+    hub_exe_parsed = 1;
+  return ok;
+}
+
+/* Verify alloc_base is the exe image the file parse described, and
+ * return the hub getter address, or NULL. */
+static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
+  if (!hub_parse_exe_file())
+    return NULL;
+  uintptr_t off = candidate - alloc_base;
+  if (off < hub_exe_text_va ||
+      off - hub_exe_text_va >= hub_exe_text_vsize)
+    return NULL;
+  __wince_unwind_hub_debug[29]++;
+  uintptr_t fn_addr = alloc_base + hub_exe_fn_rva;
+  WINCE_MEMORY_BASIC_INFORMATION info;
+  if (VirtualQuery((const void *)fn_addr, &info, sizeof(info)) == 0 ||
+      (uintptr_t)info.allocation_base != alloc_base ||
+      info.type != 0x1000000u /* MEM_IMAGE */)
+    return NULL;
+  const unsigned char *mem = (const unsigned char *)fn_addr;
+  for (unsigned i = 0; i < sizeof(hub_exe_fn_bytes); ++i)
+    if (mem[i] != hub_exe_fn_bytes[i])
+      return NULL;
+  __wince_unwind_hub_debug[30]++;
+  return (void *)fn_addr;
+}
+
 static void discover_hub(void) {
   if (unwind_hub != NULL || !hub_discovery_enabled || hub_discovering)
     return;
@@ -251,7 +435,12 @@ static void discover_hub(void) {
     hub_discovering = 0;
     return;
   }
-  uintptr_t own_base = wince_pe_image_base(__wince_text_start);
+  uintptr_t own_base = 0;
+  {
+    WINCE_MEMORY_BASIC_INFORMATION own_info;
+    if (VirtualQuery(__wince_text_start, &own_info, sizeof(own_info)) != 0)
+      own_base = (uintptr_t)own_info.allocation_base;
+  }
   if (__wince_unwind_hub_debug[0] == 0) {
     /* Raw VirtualQuery dump for a known own-image address and the
      * stack: artifact38 showed own_base=0 and zero validated bases,
@@ -294,8 +483,13 @@ static void discover_hub(void) {
      * into a long VirtualQuery walk in loader context. */
     if (scan_end > scan + 16384)
       scan_end = scan + 16384;
-    uintptr_t seen[16];
+    uintptr_t seen[32];
     unsigned seen_count = 0;
+    /* Parse the exe file once up front so the scan can filter
+     * candidates by .text offset before deduplicating by base: a
+     * base first seen through a non-.text word must not block a
+     * later .text return address from the same image. */
+    int exe_parsed = hub_parse_exe_file();
     for (; scan + sizeof(uintptr_t) <= scan_end && unwind_hub == NULL;
          scan += sizeof(uintptr_t)) {
       __wince_unwind_hub_debug[6]++;
@@ -312,8 +506,15 @@ static void discover_hub(void) {
         continue;
       }
       uintptr_t alloc_base = (uintptr_t)cand_info.allocation_base;
-      if (alloc_base == 0 || alloc_base == own_base)
+      if (alloc_base == 0 || alloc_base == own_base ||
+          cand_info.type != 0x1000000u /* MEM_IMAGE */)
         continue;
+      if (exe_parsed) {
+        uintptr_t off = candidate - alloc_base;
+        if (off < hub_exe_text_va ||
+            off - hub_exe_text_va >= hub_exe_text_vsize)
+          continue;
+      }
       unsigned i;
       for (i = 0; i < seen_count; ++i)
         if (seen[i] == alloc_base)
@@ -325,11 +526,16 @@ static void discover_hub(void) {
       __wince_unwind_hub_debug[1]++;
       if (__wince_unwind_hub_debug[5] == 0)
         __wince_unwind_hub_debug[5] = (unsigned)alloc_base;
-      uintptr_t base = wince_pe_image_base((const void *)candidate);
-      if (base == 0)
-        continue;
-      __wince_unwind_hub_debug[2]++;
-      void *export_fn = wince_pe_find_export(base, "__wince_unwind_hub_v1");
+      void *export_fn = hub_verify_exe_base(alloc_base, candidate);
+      if (export_fn == NULL) {
+        /* In-memory PE parse as a fallback for images whose header
+         * page is committed (not this device, artifact39). */
+        uintptr_t base = wince_pe_image_base((const void *)candidate);
+        if (base != 0) {
+          __wince_unwind_hub_debug[2]++;
+          export_fn = wince_pe_find_export(base, "__wince_unwind_hub_v1");
+        }
+      }
       if (export_fn != NULL)
         __wince_unwind_hub_debug[3]++;
       try_hub((hub_fn)export_fn);

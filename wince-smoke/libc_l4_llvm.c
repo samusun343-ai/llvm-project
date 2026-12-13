@@ -418,7 +418,9 @@ static void *tls_fn(void *arg) {
   long id = (long)(uintptr_t)arg;
   append_line("LIBC-L4-LLVM tls_fn entry\n");
   tls_value = (int)(1000 + id);
+  append_line("LIBC-L4-LLVM tls_fn tls assign done\n");
   errno = (int)(2000 + id);
+  append_line("LIBC-L4-LLVM tls_fn errno assign done\n");
   snprintf(tls_buf, sizeof(tls_buf), "thread-%ld", id);
   append_line("LIBC-L4-LLVM tls_fn snprintf done\n");
   /* 32 KiB of stack: the emutls range must still contain us. */
