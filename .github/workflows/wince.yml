@@ -759,10 +759,20 @@ jobs:
           # The runtime archive owns these; libc++ must not
           # define a second copy (duplicate-definition check at
           # the symbol level, before any link).  Undefined
-          # references to them are expected and fine.
-          for sym in '??_7type_info@@6B@' '??_7exception@std@@6B@' \
-                     '??_7bad_alloc@std@@6B@'; do
-            if grep -F "$sym" libcxx-msvc-nm.txt | grep -v ' U '; then
+          # references to them are expected and fine.  (The
+          # vftables themselves are comdat and are emitted by
+          # any TU constructing the type, then deduplicated by
+          # the linker, so they are not checked here; the
+          # constructors/destructors/what() are the ownership
+          # boundary.)
+          for sym in '??0exception@std@@QAA@XZ' \
+                     '??1exception@std@@UAA@XZ' \
+                     '?what@exception@std@@' \
+                     '??0bad_alloc@std@@QAA@XZ' \
+                     '??1bad_alloc@std@@UAA@XZ' \
+                     '?what@bad_alloc@std@@' \
+                     '?name@type_info@@' '?hash_code@type_info@@'; do
+            if grep -F "$sym" libcxx-msvc-nm.txt | grep -E ' [TW] '; then
               echo "libc++ defines runtime-owned $sym"; exit 1
             fi
           done
