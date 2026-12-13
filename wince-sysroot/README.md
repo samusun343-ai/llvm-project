@@ -7,15 +7,20 @@ WinCE-gated) links a user program with no hand-written link line:
 clang   --target=armv5te-unknown-wince --sysroot=<sysroot> hello.c   -o hello.exe
 clang++ --target=armv5te-unknown-wince --sysroot=<sysroot> hello.cpp -o hello.exe
 clang   --target=armv5te-unknown-wince --sysroot=<sysroot> -mwindows gui.c -o gui.exe
+clang++ --target=armv5te-unknown-wince-msvc --sysroot=<msvc-sysroot> hello.cpp -o hello.exe
 ```
 
 `-mwindows` selects `WinMainCRTStartup` (user defines `WinMain`);
 the default and `-mconsole` select `mainCRTStartup` (user defines
 `main`). The subsystem is `windowsce:6.0` either way.
 
-`--sysroot` may be omitted when the sysroot is installed next to
-the toolchain prefix, named by triple:
-`<prefix>/bin/clang` + `<prefix>/armv5te-unknown-wince/…`.
+`--sysroot` may be omitted when the sysroots are installed next
+to the toolchain prefix, named by triple:
+`<prefix>/bin/clang` + `<prefix>/armv5te-unknown-wince/…` and
+`<prefix>/armv5te-unknown-wince-msvc/…`.  The two C++ ABI
+flavours are root-separated (below), so `--sysroot` must name
+the root matching the triple; the wrong root fails loudly with
+the missing library path, never a silent wrong-ABI link.
 
 Assemble a sysroot from build outputs with `package-sysroot.sh`
 (see its header for inputs).  **LLVM libc is the default flavor**
@@ -25,6 +30,16 @@ comparison/fallback sysroot explicitly, until its final removal.
 Missing inputs for the selected flavor are a hard error -- there
 is no silent fallback.  The layout below is identical either way.
 See design/libc-migration.md section 9.
+
+`CXX_FLAVOR=msvc` (with `TRIPLE=armv5te-unknown-wince-msvc`)
+assembles the Microsoft C++ ABI flavour's sysroot instead:
+Microsoft-ABI libc++ (`LIBCXX_ABI_FORCE_MICROSOFT` +
+`LIBCXX_NO_VCRUNTIME`) plus `libwince-msvc-rt.a`, no
+libc++abi, LLVM libc only.  The flavours cannot share a root
+because the generated libc++ `__config_site` differs per ABI;
+the C archives are the same inputs packaged into both roots,
+and `device/` is duplicated.  See
+design/msvc-libcxx-sysroot.md section 3.2.
 
 The packaging script validates all inputs before touching the
 output directory, removes the previous sysroot's known subtrees
@@ -48,23 +63,27 @@ package.
                                  libc-min flavor, where math is
                                  merged into libc.a)
     libc++.a  libc++abi.a  libunwind.a
-    libwince-msvc-rt.a           Microsoft C++ ABI runtime (type_info,
-                                 RTTI helpers, exception personality;
-                                 linked instead of
-                                 libc++/libc++abi for the
-                                 armv5te-unknown-wince-msvc flavour,
-                                 which shares this library directory)
+                                 (in the msvc root, under
+                                 lib/armv5te-unknown-wince-msvc/:
+                                 Microsoft-ABI libc++.a and
+                                 libwince-msvc-rt.a -- type_info,
+                                 RTTI helpers, exception
+                                 personality, terminate/new
+                                 registries -- instead of
+                                 libc++abi.a)
     libclang_rt.builtins.a       compiler-rt builtins (AEABI, emutls, atomics)
     libpthread.a libdl.a librt.a empty stubs; merged into libc.a
   include/wince/msvc_compat.h    MSVC CRT name declarations
                                  (pulled in by <io.h>)
   include/wince/msvc_type_info.h ::type_info declaration for the
-                                 Microsoft C++ ABI flavour (libc++
-                                 <typeinfo> is the Itanium one)
-  include/wince/msvc_exception.h std::exception/bad_alloc/
-                                 bad_cast/bad_typeid and the
-                                 terminate/unexpected/new-handler
-                                 declarations for that flavour
+                                 Microsoft C++ ABI flavour, for
+                                 code without libc++ headers (the
+                                 msvc root's libc++ <typeinfo>
+                                 describes the same type)
+  include/wince/msvc_exception.h std::exception hierarchy and
+                                 the terminate/unexpected/
+                                 new-handler declarations for
+                                 that flavour, likewise
   share/zoneinfo/                public: tzfile database (optional;
                                  copy to \Storage Card\zoneinfo on
                                  device, or point TZDIR at it --
@@ -94,8 +113,9 @@ also added, after the user's `-L`, so `-lm`, `-lcoredll`, … work):
 libwince-crt.a libc.a libm.a
 [libc++.a libc++abi.a]        C++ only (clang++ driver mode,
                               default Itanium triple)
-[libwince-msvc-rt.a]          C++ only, Microsoft C++ ABI
-                              flavour instead of libc++/libc++abi
+[libc++.a libwince-msvc-rt.a] C++ only, Microsoft C++ ABI
+                              flavour (its own libc++.a, the
+                              runtime instead of libc++abi.a)
 libunwind.a                   always (EHABI .exidx references it)
 libwince-crt.a libc.a libm.a  repeat: crt/libc reference each other
 libclang_rt.builtins.a
@@ -111,10 +131,19 @@ meaning: `-nostdlib` (nothing added, no entry forced),
 compiler-rt are the only C++ standard / runtime libraries for
 the default triple; `-stdlib=libstdc++` and `--rtlib=libgcc`
 are diagnosed.  The Microsoft C++ ABI flavour
-(`--target=armv5te-unknown-wince-msvc`) shares this sysroot and
-library directory (the C ABI is identical) and links
-libwince-msvc-rt.a instead of libc++/libc++abi: RTTI
-(typeid/dynamic_cast) and C++ exceptions work there.
+(`--target=armv5te-unknown-wince-msvc`) has its own
+root-separated sysroot (above) and links its Microsoft-ABI
+libc++.a plus libwince-msvc-rt.a instead of libc++abi.a:
+libc++ (containers, streams, filesystem, threads, locale),
+RTTI (typeid/dynamic_cast) and C++ exceptions work there.
+std::exception, type_info, the terminate/unexpected/
+new-handler registries and operator new/delete are owned by
+libwince-msvc-rt.a, not by libc++, so the hierarchy is the
+same with or without libc++ headers; std::exception keeps
+the Microsoft layout (message pointer + ownership flag).
+exception_ptr/current_exception/make_exception_ptr/
+nested_exception are implemented over the runtime's
+reference-counted exception handle, not SEH.
 Exceptions use the Microsoft type system over ARM EHABI
 landingpads (__wince_msvc_personality_v0), not WinEH/SEH:
 try/catch (including base, virtual-base and pointer
@@ -130,9 +159,11 @@ RaiseException cannot be caught, exceptions cannot cross
 into device-side code, catch(T *) also catches a thrown
 const T * (known deviation), and each image's statically
 linked runtime keeps its own handler registries and
-handled-exception stack.  There is no Microsoft-ABI libc++ yet, so the
-libc++ headers in include/c++/v1 do not describe libraries
-that flavour can link.
+handled-exception stack.  The two flavours must not be mixed
+in one process: types, exceptions and RTTI do not cross
+between them, and std types do not match the device's
+Microsoft-ABI C++ exports either (the boundary is the C ABI
+and the device export classes used directly).
 
 DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided
 by `crt/crt0_dll.c` in libwince-crt.a (libc init, `.CRT$XI/XC`

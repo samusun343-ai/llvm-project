@@ -19,6 +19,19 @@
 # layout is identical either way, so the driver default link line
 # does not change with the flavor.
 #
+# Which C++ ABI the sysroot carries (design/msvc-libcxx-sysroot.md
+# section 3.2): the flavours are root-separated, because the
+# generated libc++ __config_site differs per ABI and the headers
+# cannot be shared.  CXX_FLAVOR=itanium (default) packages the
+# default triple's sysroot (libc++ + libc++abi).
+# CXX_FLAVOR=msvc packages the armv5te-unknown-wince-msvc
+# sysroot: Microsoft-ABI libc++ + libwince-msvc-rt.a, no
+# libc++abi, and LLVM libc only (no libc-min flavour there;
+# the comparison sysroot exists on the Itanium side only).
+# The C archives are the same inputs in both roots.  TRIPLE
+# must match the flavour; a mismatch is a hard error, as is a
+# missing input for the selected flavour.
+#
 # Re-assembling into an existing OUT first removes the known
 # sysroot subtrees (include/, lib/, device/, share/) so stale
 # files -- above all a previous device/ -- cannot leak into the
@@ -29,13 +42,15 @@
 # Inputs (environment; defaults match the CI layout):
 #   OUT         sysroot root to create            (required)
 #   LIBC_FLAVOR llvm (default) | libc-min         (see above)
-#   TRIPLE      target triple                     (default: armv5te-unknown-wince)
+#   CXX_FLAVOR  itanium (default) | msvc          (see below)
+#   TRIPLE      target triple                     (default: armv5te-unknown-wince;
+#               armv5te-unknown-wince-msvc for CXX_FLAVOR=msvc)
 #   DLLTOOL     llvm-dlltool                      (default: build/bin/llvm-dlltool)
 #   AR          llvm-ar, for the empty stub libs  (default: build/bin/llvm-ar)
 #   CRT_LIB     libwince-crt.a      (default: build-sysroot/libwince-crt.a)
 #   MSVC_RT_LIB libwince-msvc-rt.a  (default: build-sysroot/libwince-msvc-rt.a)
-#               Microsoft C++ ABI RTTI runtime, linked instead of
-#               libc++/libc++abi for armv5te-unknown-wince-msvc
+#               Microsoft C++ ABI runtime, linked instead of
+#               libc++abi in the CXX_FLAVOR=msvc sysroot
 #   LIBC_LIB    libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   LLVM_LIBC_A LLVM libc libc.a    (default: build-llvm-libc/libc/lib/libc.a)
 #   LLVM_LIBM_A LLVM libc libm.a    (default: build-llvm-libc/libc/lib/libm.a)
@@ -43,9 +58,11 @@
 #               (default: build-llvm-libc/libc/include)
 #   BUILTINS    libclang_rt.builtins archive      (required)
 #   LIBUNWIND   libunwind.a                       (required)
-#   LIBCXXABI   libc++abi.a                       (required)
-#   LIBCXX      libc++.a                          (required)
-#   LIBCXX_INC  generated libc++ headers dir      (default: build-runtimes/include/c++/v1)
+#   LIBCXXABI   libc++abi.a                       (required for itanium)
+#   LIBCXX      libc++.a                          (required; the Microsoft-ABI
+#               build for CXX_FLAVOR=msvc)
+#   LIBCXX_INC  generated libc++ headers dir      (default: build-runtimes/include/c++/v1;
+#               build-runtimes-msvc/include/c++/v1 for msvc)
 #   DEVICE_INCLUDE  generated device SDK headers dir (optional; copied
 #               to <OUT>/device/include.  Device-specific, never part
 #               of the public package -- see README.md.)
@@ -69,10 +86,30 @@ LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
 LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
 LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
 LIBC_FLAVOR=${LIBC_FLAVOR:-llvm}
-LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
+CXX_FLAVOR=${CXX_FLAVOR:-itanium}
+case "$CXX_FLAVOR" in
+  itanium)
+    LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
+    case "$TRIPLE" in
+      *-msvc) echo "package-sysroot: CXX_FLAVOR=itanium with TRIPLE=$TRIPLE" >&2; exit 1 ;;
+    esac
+    : "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
+    ;;
+  msvc)
+    LIBCXX_INC=${LIBCXX_INC:-build-runtimes-msvc/include/c++/v1}
+    case "$TRIPLE" in
+      *-msvc) ;;
+      *) echo "package-sysroot: CXX_FLAVOR=msvc needs a *-msvc TRIPLE, got: $TRIPLE" >&2; exit 1 ;;
+    esac
+    if [ "$LIBC_FLAVOR" != llvm ]; then
+      echo "package-sysroot: CXX_FLAVOR=msvc is LLVM-libc only, got LIBC_FLAVOR=$LIBC_FLAVOR" >&2
+      exit 1
+    fi
+    ;;
+  *) echo "package-sysroot: CXX_FLAVOR must be itanium or msvc, got: $CXX_FLAVOR" >&2; exit 1 ;;
+esac
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
 : "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
-: "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
 : "${LIBCXX:?set LIBCXX to the libc++.a path}"
 
 # Fail before touching OUT if any input is missing, naming the
@@ -102,10 +139,13 @@ case "$LIBC_FLAVOR" in
   *) echo "package-sysroot: LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
 esac
 need_file CRT_LIB "$CRT_LIB"
-need_file MSVC_RT_LIB "$MSVC_RT_LIB"
 need_file BUILTINS "$BUILTINS"
 need_file LIBUNWIND "$LIBUNWIND"
-need_file LIBCXXABI "$LIBCXXABI"
+if [ "$CXX_FLAVOR" = msvc ]; then
+  need_file MSVC_RT_LIB "$MSVC_RT_LIB"
+else
+  need_file LIBCXXABI "$LIBCXXABI"
+fi
 need_file LIBCXX "$LIBCXX"
 need_dir LIBCXX_INC "$LIBCXX_INC"
 need_tool DLLTOOL "$DLLTOOL"
@@ -208,7 +248,9 @@ cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
 # plain -lc also works; LLVM libc additionally provides a real
 # libm.a (the driver links it by full path, see README.md).
 cp "$CRT_LIB"   "$LIB_DIR/libwince-crt.a"
-cp "$MSVC_RT_LIB" "$LIB_DIR/libwince-msvc-rt.a"
+if [ "$CXX_FLAVOR" = msvc ]; then
+  cp "$MSVC_RT_LIB" "$LIB_DIR/libwince-msvc-rt.a"
+fi
 if [ "$LIBC_FLAVOR" = llvm ]; then
   cp "$LLVM_LIBC_A" "$LIB_DIR/libc.a"
   cp "$LLVM_LIBM_A" "$LIB_DIR/libm.a"
@@ -216,7 +258,9 @@ else
   cp "$LIBC_LIB"  "$LIB_DIR/libc.a"
 fi
 cp "$LIBCXX"    "$LIB_DIR/libc++.a"
-cp "$LIBCXXABI" "$LIB_DIR/libc++abi.a"
+if [ "$CXX_FLAVOR" = itanium ]; then
+  cp "$LIBCXXABI" "$LIB_DIR/libc++abi.a"
+fi
 cp "$LIBUNWIND" "$LIB_DIR/libunwind.a"
 cp "$BUILTINS"  "$LIB_DIR/libclang_rt.builtins.a"
 
@@ -257,13 +301,17 @@ EOF
 # Verify the layout the driver links against, so a packaging
 # mistake fails here instead of as a missing-file link error
 # in a later build step.
+if [ "$CXX_FLAVOR" = msvc ]; then
+  cxx_libs="lib/$TRIPLE/libc++.a lib/$TRIPLE/libwince-msvc-rt.a"
+else
+  cxx_libs="lib/$TRIPLE/libc++.a lib/$TRIPLE/libc++abi.a"
+fi
 for f in include/stdio.h include/c++/v1/vector \
-         "lib/$TRIPLE/libwince-crt.a" \
-         "lib/$TRIPLE/libwince-msvc-rt.a" "lib/$TRIPLE/libc.a" \
+         "lib/$TRIPLE/libwince-crt.a" "lib/$TRIPLE/libc.a" \
          include/wince/msvc_type_info.h \
          include/wince/msvc_exception.h \
-         "lib/$TRIPLE/libm.a" "lib/$TRIPLE/libc++.a" \
-         "lib/$TRIPLE/libc++abi.a" "lib/$TRIPLE/libunwind.a" \
+         "lib/$TRIPLE/libm.a" $cxx_libs \
+         "lib/$TRIPLE/libunwind.a" \
          "lib/$TRIPLE/libclang_rt.builtins.a" \
          device/lib/coredll.lib device/lib/ws2.lib \
          device/def/coredll.def device/def/ws2.def; do
@@ -273,4 +321,4 @@ for f in include/stdio.h include/c++/v1/vector \
   }
 done
 
-echo "sysroot assembled at $OUT (triple $TRIPLE, libc flavor $LIBC_FLAVOR)"
+echo "sysroot assembled at $OUT (triple $TRIPLE, libc flavor $LIBC_FLAVOR, cxx flavor $CXX_FLAVOR)"

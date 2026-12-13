@@ -744,29 +744,45 @@ jobs:
             build-runtimes-msvc/include/c++/v1/__config_site
       - name: Verify libc++ MS archive (Microsoft names, no Itanium/desktop deps)
         run: |
+          set -x
           LIBCXX_MSVC="$(head -1 libcxx-msvc-archive.txt)"
           build/bin/llvm-nm "$LIBCXX_MSVC" > libcxx-msvc-nm.txt
-          # Microsoft-mangled surface present (locale, chrono,
+          # Microsoft-mangled surface present (chrono,
           # exception_ptr/current_exception, nested_exception).
-          grep -Fq '?now@steady_clock@chrono@std@@' libcxx-msvc-nm.txt
-          grep -Fq '?current_exception@std@@' libcxx-msvc-nm.txt
-          grep -Fq '?rethrow_exception@std@@' libcxx-msvc-nm.txt
-          grep -Fq '??_7nested_exception@std@@6B@' libcxx-msvc-nm.txt
+          for sym in '?now@steady_clock@chrono@std@@' \
+                     '?current_exception@std@@' \
+                     '?rethrow_exception@std@@' \
+                     '??_7nested_exception@std@@6B@'; do
+            grep -F "$sym" libcxx-msvc-nm.txt > /dev/null || {
+              echo "missing $sym"; grep -F 'exception' libcxx-msvc-nm.txt | head -20; exit 1; }
+          done
           # The runtime archive owns these; libc++ must not
           # define a second copy (duplicate-definition check at
-          # the symbol level, before any link).
-          ! grep -Fq '??_7type_info@@6B@' libcxx-msvc-nm.txt
-          ! grep -Fq '??_7exception@std@@6B@' libcxx-msvc-nm.txt
-          ! grep -Fq '??_7bad_alloc@std@@6B@' libcxx-msvc-nm.txt
-          ! grep -Eq " T \?set_terminate@std@@" libcxx-msvc-nm.txt
-          ! grep -Eq " T \?set_new_handler@std@@" libcxx-msvc-nm.txt
+          # the symbol level, before any link).  Undefined
+          # references to them are expected and fine.
+          for sym in '??_7type_info@@6B@' '??_7exception@std@@6B@' \
+                     '??_7bad_alloc@std@@6B@'; do
+            if grep -F "$sym" libcxx-msvc-nm.txt | grep -v ' U '; then
+              echo "libc++ defines runtime-owned $sym"; exit 1
+            fi
+          done
+          for sym in '?set_terminate@std@@' '?set_new_handler@std@@'; do
+            if grep -F "$sym" libcxx-msvc-nm.txt | grep -E ' [TW] '; then
+              echo "libc++ defines runtime-owned $sym"; exit 1
+            fi
+          done
           # No Itanium ABI references and no desktop Win32 deps.
-          ! grep -Eq " U (__cxa_|__gxx_|_ZSt|_ZNSt)" libcxx-msvc-nm.txt
-          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_|RaiseException)" libcxx-msvc-nm.txt
-          grep -Eq " U __wince_msvc_current_exception$" libcxx-msvc-nm.txt
-          grep -Eq " U __wince_msvc_make_exception_ptr$" libcxx-msvc-nm.txt
-          grep -Eq " U rand_s$" libcxx-msvc-nm.txt
-          grep -Eq " U clock_gettime$" libcxx-msvc-nm.txt
+          if grep -E " U (__cxa_|__gxx_|_ZSt|_ZNSt)" libcxx-msvc-nm.txt; then
+            echo "Itanium references in MS libc++"; exit 1
+          fi
+          if grep -E " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_|RaiseException)" libcxx-msvc-nm.txt; then
+            echo "desktop Win32 references in MS libc++"; exit 1
+          fi
+          for sym in __wince_msvc_current_exception \
+                     __wince_msvc_make_exception_ptr rand_s clock_gettime; do
+            grep -E " U ${sym}$" libcxx-msvc-nm.txt > /dev/null || {
+              echo "missing undefined $sym"; exit 1; }
+          done
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXX_MSVC" > libcxx-msvc-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxx-msvc-dis.txt
       # Phase 1d-4/1d-5: throw/catch self-check linked against the
@@ -930,7 +946,24 @@ jobs:
           LIBCXXABI="$(head -1 libcxxabi-archive.txt)" \
           LIBCXX="$(head -1 libcxx-archive.txt)" \
             sh wince-sysroot/package-sysroot.sh
+          # Microsoft C++ ABI flavour sysroot (stage S2):
+          # root-separated, Microsoft-ABI libc++ +
+          # libwince-msvc-rt.a, no libc++abi, same C archives.
+          OUT="$GITHUB_WORKSPACE/build-sysroot-msvc" \
+          LIBC_FLAVOR=llvm \
+          CXX_FLAVOR=msvc \
+          TRIPLE=armv5te-unknown-wince-msvc \
+          LLVM_LIBC_A="$GITHUB_WORKSPACE/build-llvm-libc/libc/lib/libc.a" \
+          LLVM_LIBM_A="$GITHUB_WORKSPACE/build-llvm-libc/libc/lib/libm.a" \
+          LLVM_LIBC_INC="$GITHUB_WORKSPACE/build-llvm-libc/libc/include" \
+          BUILTINS="$(head -1 builtins-archive.txt)" \
+          LIBUNWIND="$(head -1 libunwind-archive.txt)" \
+          LIBCXX="$(head -1 libcxx-msvc-archive.txt)" \
+            sh wince-sysroot/package-sysroot.sh
           SYSROOT="$GITHUB_WORKSPACE/build-sysroot-root"
+          MSVC_SYSROOT="$GITHUB_WORKSPACE/build-sysroot-msvc"
+          test ! -e "$MSVC_SYSROOT/lib/armv5te-unknown-wince-msvc/libc++abi.a"
+          test ! -e "$GITHUB_WORKSPACE/build-sysroot-llvm/lib/armv5te-unknown-wince/libwince-msvc-rt.a"
           # Driver command-line shape (lit is off in this workflow).
           build/bin/clang -### --target=armv5te-unknown-wince \
             --sysroot="$SYSROOT" -fuse-ld=lld \
@@ -964,22 +997,38 @@ jobs:
           # Pure-C hello has no EH personality in .extab; check the
           # EHABI shape on the C++ binary only.
           python3 wince-smoke/check_ehabi.py build-sysroot/cxx-default.exe
-          # Microsoft C++ ABI flavour against the same sysroot:
-          # driver defaults must link libwince-msvc-rt.a from the
-          # shared library directory, not the Itanium
-          # libc++/libc++abi, and the RTTI program must close.
+          # Microsoft C++ ABI flavour against its own
+          # root-separated sysroot (stage S0): C hello via
+          # both the clang and clang-cl entrances, then driver
+          # defaults must link the Microsoft-ABI libc++.a +
+          # libwince-msvc-rt.a from
+          # lib/armv5te-unknown-wince-msvc/, never libc++abi.a
+          # or the Itanium library directory.
+          build/bin/clang --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
+            -o build-sysroot/msvc-hello.exe wince-sysroot/hello.c
+          python3 wince-smoke/check_pe.py build-sysroot/msvc-hello.exe
+          build/bin/clang --driver-mode=cl \
+            --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
+            wince-sysroot/hello.c \
+            /link /OUT:build-sysroot/msvc-hello-cl.exe
+          python3 wince-smoke/check_pe.py build-sysroot/msvc-hello-cl.exe
           build/bin/clang++ -### --target=armv5te-unknown-wince-msvc \
-            --sysroot="$SYSROOT" -fuse-ld=lld \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
             -o build-sysroot/msvc-rtti-sysroot.exe \
             wince-smoke/msvc_rtti_sysroot.cpp \
             2> msvc-rtti-sysroot-driver.txt
           cat msvc-rtti-sysroot-driver.txt
-          grep -q 'lib/armv5te-unknown-wince/libwince-msvc-rt.a' \
+          grep -q 'lib/armv5te-unknown-wince-msvc/libc++.a' \
             msvc-rtti-sysroot-driver.txt
-          ! grep -q 'libc++.a' msvc-rtti-sysroot-driver.txt
+          grep -q 'lib/armv5te-unknown-wince-msvc/libwince-msvc-rt.a' \
+            msvc-rtti-sysroot-driver.txt
           ! grep -q 'libc++abi.a' msvc-rtti-sysroot-driver.txt
+          ! grep -q 'lib/armv5te-unknown-wince/' \
+            msvc-rtti-sysroot-driver.txt
           build/bin/clang++ --target=armv5te-unknown-wince-msvc \
-            --sysroot="$SYSROOT" -fuse-ld=lld \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
             -o build-sysroot/msvc-rtti-sysroot.exe \
             wince-smoke/msvc_rtti_sysroot.cpp
           build/bin/llvm-readobj --file-headers \
@@ -989,12 +1038,10 @@ jobs:
             msvc-rtti-sysroot-readobj.txt
           python3 wince-smoke/check_pe.py \
             build-sysroot/msvc-rtti-sysroot.exe
-          # Microsoft C++ ABI exceptions (stages E1-E3) against the
-          # same sysroot with driver defaults only: crt, libc,
-          # libwince-msvc-rt.a, libunwind and builtins (emutls)
-          # must close a throwing program's link.
+          # Microsoft C++ ABI exceptions (stages E1-E3) against
+          # the msvc sysroot with driver defaults only.
           build/bin/clang++ --target=armv5te-unknown-wince-msvc \
-            --sysroot="$SYSROOT" -fuse-ld=lld \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
             -o build-sysroot/msvc-eh-sysroot.exe \
             wince-smoke/msvc_eh_sysroot.cpp
           build/bin/llvm-readobj --file-headers \
@@ -1006,6 +1053,40 @@ jobs:
             build-sysroot/msvc-eh-sysroot.exe
           python3 wince-smoke/check_ehabi.py \
             build-sysroot/msvc-eh-sysroot.exe
+          # libc++ Microsoft-ABI sysroot smoke (stages S2/S3):
+          # containers/streams, exceptions, exception_ptr,
+          # nested_exception and RTTI through libc++ headers,
+          # plus the Itanium cxx_run source as the control
+          # built for this flavour.  No auto-link pragma may
+          # leak a /DEFAULTLIB:c++.lib into the objects.
+          build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld -std=c++20 \
+            -o build-sysroot/msvc-libcxx-sysroot.exe \
+            wince-smoke/msvc_libcxx_sysroot.cpp
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot/msvc-libcxx-sysroot.exe |
+            tee msvc-libcxx-sysroot-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" \
+            msvc-libcxx-sysroot-readobj.txt
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/msvc-libcxx-sysroot.exe
+          python3 wince-smoke/check_ehabi.py \
+            build-sysroot/msvc-libcxx-sysroot.exe
+          build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld -std=c++20 \
+            -c wince-smoke/msvc_libcxx_sysroot.cpp \
+            -o build-sysroot/msvc-libcxx-sysroot.o
+          ! build/bin/llvm-objdump -s -j .drectve \
+              build-sysroot/msvc-libcxx-sysroot.o 2>/dev/null |
+            grep -q 'c++.lib'
+          build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld -std=c++20 \
+            -o build-sysroot/cxx-run-msvc.exe \
+            wince-smoke/cxx_run.cpp
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/cxx-run-msvc.exe
+          python3 wince-smoke/check_ehabi.py \
+            build-sysroot/cxx-run-msvc.exe
           # C hello must not import ws2 (socket layer not pulled in).
           # hello via driver defaults against the LLVM libc sysroot.
           build/bin/clang -### --target=armv5te-unknown-wince \
@@ -1436,6 +1517,7 @@ jobs:
           done
           cp -r build/lib/clang toolchain/lib/ 2>/dev/null || true
           cp -r build-sysroot-llvm toolchain/armv5te-unknown-wince
+          cp -r build-sysroot-msvc toolchain/armv5te-unknown-wince-msvc
           tar -czf wince-toolchain.tar.gz toolchain
           ls -lh wince-toolchain.tar.gz
       - uses: actions/upload-artifact@v4

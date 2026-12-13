@@ -438,11 +438,13 @@ void tools::CrossWindows::Linker::ConstructJob(
       //
       // libunwind is linked for C programs too: EHABI .exidx
       // entries reference __aeabi_unwind_cpp_pr0/1/2 from it.
-      // libc++/libc++abi are C++-only, and only for the default
-      // Itanium flavour: the Microsoft C++ ABI flavour links
-      // libwince-msvc-rt.a (type_info/RTTI runtime) instead,
-      // because the Itanium libc++ archives cannot satisfy
-      // Microsoft-mangled references.  coredll/ws2 import
+      // libc++/libc++abi are C++-only.  The Microsoft C++ ABI
+      // flavour links its own Microsoft-ABI libc++.a plus
+      // libwince-msvc-rt.a (type_info/RTTI, exceptions over
+      // EHABI, terminate/new registries) instead of
+      // libc++abi.a, whose Itanium contract (__cxa_*,
+      // __gxx_personality_v0) cannot serve Microsoft-mangled
+      // code.  coredll/ws2 import
       // libraries come from the device subtree (ordinal imports
       // are device data); ws2 is linked unconditionally because
       // libc's socket object is only pulled from the archive when
@@ -473,9 +475,10 @@ void tools::CrossWindows::Linker::ConstructJob(
       AddSysrootLib(LibDir, "libc.a");
       AddSysrootLib(LibDir, "libm.a");
       if (TC.ShouldLinkCXXStdlib(Args)) {
-        if (T.isWinCEMSVCEnvironment())
+        if (T.isWinCEMSVCEnvironment()) {
+          AddSysrootLib(LibDir, "libc++.a");
           AddSysrootLib(LibDir, "libwince-msvc-rt.a");
-        else {
+        } else {
           AddSysrootLib(LibDir, "libc++.a");
           AddSysrootLib(LibDir, "libc++abi.a");
         }
@@ -585,19 +588,17 @@ std::string CrossWindowsToolChain::getWinCESysRoot() const {
 
 std::string CrossWindowsToolChain::getWinCELibDir() const {
   SmallString<128> Path(getWinCESysRoot());
-  // The Microsoft C++ ABI flavour shares the default triple's
-  // library directory: the C ABI is identical, the packaged
-  // archives are the same, and libwince-msvc-rt.a sits next to
-  // libc++/libc++abi.a there (the link line picks per flavour).
-  // Naming the directory after the full wince-msvc triple would
-  // require packaging a second, mostly identical sysroot.
-  // (Not Triple::setEnvironment(UnknownEnvironment): that
-  // leaves a trailing '-' in the triple string.)
-  std::string LibTriple = getTriple().str();
-  if (getTriple().isWinCEMSVCEnvironment() &&
-      llvm::StringRef(LibTriple).ends_with("-msvc"))
-    LibTriple.resize(LibTriple.size() - 5);
-  llvm::sys::path::append(Path, "lib", LibTriple);
+  // The library directory is named after the full triple, so
+  // the Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc)
+  // has its own root-separated sysroot: its libc++ is built
+  // for the Microsoft ABI and its include/c++/v1/__config_site
+  // differs from the Itanium flavour's, so the two cannot
+  // share a root (design/msvc-libcxx-sysroot.md section 3.2).
+  // The C archives are identical and are packaged into both
+  // roots; pointing --sysroot at the wrong flavour's root
+  // fails loudly with the missing full path instead of
+  // silently linking the wrong-ABI libc++.
+  llvm::sys::path::append(Path, "lib", getTriple().str());
   return std::string(Path);
 }
 
