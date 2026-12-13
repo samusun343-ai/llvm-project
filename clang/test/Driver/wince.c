@@ -99,6 +99,8 @@
 // RUN:       --implicit-check-not='"-fno-cxx-exceptions"'
 // CHECK-MSVC-ABI: "-fno-rtti" "-fno-rtti-data"
 // CHECK-MSVC-ABI: "-fno-threadsafe-statics"
+// CHECK-MSVC-ABI: "-fno-sized-deallocation"
+// CHECK-MSVC-ABI: "-fno-aligned-allocation"
 // RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -fexceptions -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-EH
@@ -131,6 +133,8 @@
 // CHECK-CL-MSVC: "-fms-compatibility"
 // CHECK-CL-MSVC: "-std=c++17"
 // CHECK-CL-MSVC: "-fno-threadsafe-statics"
+// CHECK-CL-MSVC: "-fno-sized-deallocation"
+// CHECK-CL-MSVC: "-fno-aligned-allocation"
 // Enabling exceptions/RTTI/GS through CL spellings is rejected.
 // RUN: not %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /EHsc -x c++ %s 2>&1 \

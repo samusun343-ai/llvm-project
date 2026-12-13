@@ -8058,15 +8058,30 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                      options::OPT_fno_assume_unique_vtables);
 
   // -fsized-deallocation is on by default in C++14 onwards and otherwise off
-  // by default.
-  Args.addLastArg(CmdArgs, options::OPT_fsized_deallocation,
-                  options::OPT_fno_sized_deallocation);
+  // by default.  WinCE + Microsoft C++ ABI defaults it off at
+  // every language level: the CE-generation runtime exports
+  // only the unsized operator delete/delete[] forms, so the
+  // sized forms the compiler would otherwise reference (e.g.
+  // from scalar deleting destructors) cannot be satisfied.
+  // Explicit -fsized-deallocation still wins.
+  if (IsWinCEMSVC && !Args.hasArg(options::OPT_fsized_deallocation,
+                                  options::OPT_fno_sized_deallocation))
+    CmdArgs.push_back("-fno-sized-deallocation");
+  else
+    Args.addLastArg(CmdArgs, options::OPT_fsized_deallocation,
+                    options::OPT_fno_sized_deallocation);
 
   // -faligned-allocation is on by default in C++17 onwards and otherwise off
-  // by default.
-  if (Arg *A = Args.getLastArg(options::OPT_faligned_allocation,
-                               options::OPT_fno_aligned_allocation,
-                               options::OPT_faligned_new_EQ)) {
+  // by default.  Same WinCE reasoning as sized deallocation:
+  // no aligned operator new/delete forms are exported.
+  if (IsWinCEMSVC &&
+      !Args.hasArg(options::OPT_faligned_allocation,
+                   options::OPT_fno_aligned_allocation,
+                   options::OPT_faligned_new_EQ))
+    CmdArgs.push_back("-fno-aligned-allocation");
+  else if (Arg *A = Args.getLastArg(options::OPT_faligned_allocation,
+                                    options::OPT_fno_aligned_allocation,
+                                    options::OPT_faligned_new_EQ)) {
     if (A->getOption().matches(options::OPT_fno_aligned_allocation))
       CmdArgs.push_back("-fno-aligned-allocation");
     else

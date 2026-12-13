@@ -75,7 +75,8 @@ done
   /c "$SRC" /Fo"$OUT_DIR/unused.obj" 2> "$OUT_DIR/cl-driver.txt" || true
 cat "$OUT_DIR/cl-driver.txt"
 for flag in '"-D_MT"' '"-fms-compatibility"' '"-fno-rtti"' \
-            '"-fno-rtti-data"' '"-fno-threadsafe-statics"'; do
+            '"-fno-rtti-data"' '"-fno-threadsafe-statics"' \
+            '"-fno-sized-deallocation"' '"-fno-aligned-allocation"'; do
   grep -Fq "$flag" "$OUT_DIR/cl-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
