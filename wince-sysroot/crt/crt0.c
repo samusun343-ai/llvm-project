@@ -205,6 +205,21 @@ static void hub_unregister_image(const __wince_unwind_entry *entry) {
   }
 }
 
+/* Foreign-image lookup hook, defined by crt0_dll.c when this object
+ * is linked into a DLL: artifact47 measured that a DLL link pulls
+ * crt0.o in as well (the DLL even exports __wince_unwind_hub_v1),
+ * so this strong definition wins over crt0_dll.c's weak bridge and
+ * the DLL-local registry -- empty, since nothing registers into it
+ * -- plus the PE-header fallback (exe header page unreadable,
+ * artifact39) left every exe frame unfindable: cross-image throws
+ * wedged in terminate even with hub_state=2.  On a registry miss,
+ * delegate to the discovered exe hub through this hook.  Weak: an
+ * exe link has no crt0_dll.o and the reference resolves to NULL
+ * without extracting it from the archive. */
+extern int __wince_hub_lookup_foreign(uintptr_t pc, uintptr_t *exidx_start,
+                                      uintptr_t *exidx_end)
+    __attribute__((weak));
+
 int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
                           uintptr_t *exidx_end) {
   for (int i = 0; i < WINCE_UNWIND_REGISTRY_SLOTS; ++i) {
@@ -224,10 +239,15 @@ int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
       return 1;
     }
   }
-  /* Registry miss: the owning image may never have registered
-   * (hub discovery through the module APIs does not work on CE,
-   * unwind_pe.h).  Its .exidx range is still derivable from the
-   * PE headers at its allocation base. */
+  /* Registry miss: in a DLL link, ask the discovered exe hub
+   * (which holds every registered image, exe included). */
+  if (__wince_hub_lookup_foreign != NULL &&
+      __wince_hub_lookup_foreign(pc, exidx_start, exidx_end))
+    return 1;
+  /* The owning image may never have registered (hub discovery
+   * through the module APIs does not work on CE, unwind_pe.h).
+   * Its .exidx range may still be derivable from the PE headers
+   * at its allocation base. */
   return wince_pe_exidx_for_pc(pc, exidx_start, exidx_end);
 }
 

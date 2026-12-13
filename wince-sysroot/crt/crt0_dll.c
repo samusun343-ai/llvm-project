@@ -762,12 +762,29 @@ static void unwind_hub_detach(void) {
  * member defining it), and crt0.c's strong definition -- the hub
  * registry itself -- must win without a duplicate-symbol warning.
  * In a DLL-only link this weak definition is the one used. */
+/* Hub-side lookup for foreign PCs.  Also called from crt0.c's
+ * __wince_unwind_lookup on a registry miss (weak hook there):
+ * a DLL link pulls crt0.o in too, and its strong lookup definition
+ * wins over the weak one below, so the delegation must be
+ * reachable from crt0.c as well (artifact47).  debug[87]=hub hits,
+ * [88]=hub misses, [89]=last pc asked about. */
+int __wince_hub_lookup_foreign(uintptr_t pc, uintptr_t *exidx_start,
+                               uintptr_t *exidx_end) {
+  __wince_unwind_hub_debug[89] = (unsigned)pc;
+  discover_hub();
+  if (unwind_hub != NULL &&
+      unwind_hub->lookup(pc, exidx_start, exidx_end)) {
+    __wince_unwind_hub_debug[87]++;
+    return 1;
+  }
+  __wince_unwind_hub_debug[88]++;
+  return 0;
+}
+
 __attribute__((weak)) int
 __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
                       uintptr_t *exidx_end) {
-  discover_hub();
-  if (unwind_hub != NULL &&
-      unwind_hub->lookup(pc, exidx_start, exidx_end))
+  if (__wince_hub_lookup_foreign(pc, exidx_start, exidx_end))
     return 1;
   /* No hub (or unregistered image): derive the .exidx range from
    * the owning image's PE headers. */

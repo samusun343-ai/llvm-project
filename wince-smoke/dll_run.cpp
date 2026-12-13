@@ -570,6 +570,13 @@ int main() {
     if (hub_state != 2 || caught != 31 || dtor_after != dtor_before + 1 ||
         std::uncaught_exceptions() != 0 || dll_uncaught != 0)
       fail_mask |= 0x200;
+    if (hub_debug_fn) {
+      std::fprintf(out, "DLL info hub_debug_after_cross");
+      for (int i = 0; i < 96; ++i)
+        std::fprintf(out, " [%d]=0x%x", i, (unsigned)hub_debug_fn(i));
+      std::fprintf(out, "\n");
+      std::fflush(out);
+    }
   }
 
   /* 0x400: exe throw -> DLL catch (callback into the exe). */
