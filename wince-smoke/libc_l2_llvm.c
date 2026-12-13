@@ -490,11 +490,13 @@ static void check_wide_stdio(void) {
     return;
   }
   wchar_t line[16];
+  /* fgetws stops after the newline; 'Z' is the next wide char
+   * (measured on device, probe51: line[5] is the NUL). */
   if (fgetws(line, 16, f) == NULL || line[0] != L'A' || line[1] != 0x3042 ||
       line[2] != 0xD83D || line[3] != 0xDE00 || line[4] != L'\n' ||
-      line[5] != L'Z' || line[6] != 0)
+      line[5] != 0)
     fail_mask |= CHK_WIDE_STDIO;
-  if (ungetwc(L'Q', f) != L'Q' || fgetwc(f) != L'Q')
+  if (fgetwc(f) != L'Z' || ungetwc(L'Q', f) != L'Q' || fgetwc(f) != L'Q')
     fail_mask |= CHK_WIDE_STDIO;
   fclose(f);
 }
