@@ -62,16 +62,26 @@ for bad in '_ZN' '__cxa_' '_CxxThrowException' '??_R' '_Init_thread' \
   fi
 done
 
-# Driver defaults must reach cc1.
+# Driver defaults must reach cc1.  RTTI/threadsafe-statics are
+# disabled with explicit cc1 flags; exceptions are disabled by
+# omission, because -fno-exceptions/-fno-cxx-exceptions are
+# driver-only spellings that cc1 rejects as unknown (their
+# NegFlag has no CC1Option), so assert the enabling forms are
+# absent instead.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ -### \
   -c "$SRC" -o "$OUT_DIR/unused.o" 2> "$OUT_DIR/msvc-abi-driver.txt" || true
 cat "$OUT_DIR/msvc-abi-driver.txt"
-for flag in '"-fno-exceptions"' '"-fno-cxx-exceptions"' \
-            '"-fno-rtti"' '"-fno-rtti-data"' \
+for flag in '"-fno-rtti"' '"-fno-rtti-data"' \
             '"-fno-threadsafe-statics"'; do
   grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt" ||
     fail "driver did not pass $flag to cc1"
+done
+for flag in '"-fexceptions"' '"-fcxx-exceptions"' \
+            '"-fno-exceptions"' '"-fno-cxx-exceptions"'; do
+  if grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt"; then
+    fail "driver passed $flag to cc1 (exceptions must be off by omission)"
+  fi
 done
 
 # Mangling must not change with an explicit MSVC compatibility
@@ -85,6 +95,14 @@ done
 "$NM" "$OUT_DIR/msvc_abi_mangle_v19.o" > "$OUT_DIR/msvc-abi-nm-v19.txt"
 grep -Fq '?add@Sample@@QAAHH@Z' "$OUT_DIR/msvc-abi-nm-v19.txt" ||
   fail "mangling changed with -fms-compatibility-version=19.00"
+
+# Explicitly disabling exceptions (the default) must be
+# accepted: these are driver spellings, claimed by the driver
+# and never forwarded to cc1.
+# shellcheck disable=SC2086
+"$CLANG" $MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -DMSVC_ABI_EXPECTED -fno-exceptions -fno-cxx-exceptions \
+  -c "$SRC" -o "$OUT_DIR/msvc_abi_mangle_noeh.o"
 
 # ---- negative checks -------------------------------------------------
 for opt in -fexceptions -fcxx-exceptions -fasync-exceptions -frtti; do

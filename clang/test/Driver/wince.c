@@ -87,13 +87,19 @@
 // Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc):
 // exceptions and RTTI default off (no SEH/RTTI runtime for WinCE
 // yet), explicit enabling is rejected, and clang-cl mode is
-// rejected for WinCE targets.
+// rejected for WinCE targets.  Exceptions are off by omission:
+// -fno-exceptions/-fno-cxx-exceptions are driver-only spellings
+// that cc1 would reject as unknown, so neither the enabling nor
+// the disabling form may reach cc1.
 // RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI \
+// RUN:       --implicit-check-not='"-fexceptions"' \
+// RUN:       --implicit-check-not='"-fcxx-exceptions"' \
+// RUN:       --implicit-check-not='"-fno-exceptions"' \
+// RUN:       --implicit-check-not='"-fno-cxx-exceptions"'
 // CHECK-MSVC-ABI: "-fno-rtti" "-fno-rtti-data"
 // CHECK-MSVC-ABI: "-fno-threadsafe-statics"
-// CHECK-MSVC-ABI: "-fno-exceptions" "-fno-cxx-exceptions"
 // RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -fexceptions -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-EH

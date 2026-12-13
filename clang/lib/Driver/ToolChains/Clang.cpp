@@ -7897,8 +7897,19 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
         !A->getOption().matches(options::OPT_fno_async_exceptions))
       D.Diag(diag::err_drv_unsupported_opt_for_target)
           << A->getSpelling() << TC.getTripleString();
-    CmdArgs.push_back("-fno-exceptions");
-    CmdArgs.push_back("-fno-cxx-exceptions");
+    // Exceptions stay off by not passing -fexceptions /
+    // -fcxx-exceptions to cc1: unlike -fno-rtti, the negative
+    // forms are driver-only options (their NegFlag has no
+    // CC1Option in Options.td), so pushing "-fno-exceptions"
+    // into CmdArgs makes cc1 reject it as unknown.  Claim the
+    // driver spellings so an explicit -fno-exceptions is
+    // accepted silently instead of warned as unused.
+    Args.ClaimAllArgs(options::OPT_fexceptions);
+    Args.ClaimAllArgs(options::OPT_fno_exceptions);
+    Args.ClaimAllArgs(options::OPT_fcxx_exceptions);
+    Args.ClaimAllArgs(options::OPT_fno_cxx_exceptions);
+    Args.ClaimAllArgs(options::OPT_fasync_exceptions);
+    Args.ClaimAllArgs(options::OPT_fno_async_exceptions);
   } else if (!C.getDriver().IsCLMode())
     EH = addExceptionArgs(Args, InputType, TC, KernelOrKext,
                           IsDeviceOffloadAction, Runtime, CmdArgs);
