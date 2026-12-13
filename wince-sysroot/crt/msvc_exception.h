@@ -117,6 +117,8 @@ struct nothrow_t {
 };
 extern const nothrow_t nothrow;
 
+enum class align_val_t : __SIZE_TYPE__ {};
+
 int uncaught_exceptions() noexcept;
 bool uncaught_exception() noexcept;
 
@@ -145,16 +147,33 @@ new_handler get_new_handler() noexcept;
 } // namespace std
 
 // operator new/delete declarations (the <new> surface this
-// flavour has): unsized forms only, matching the driver
-// defaults (sized/aligned deallocation off).  Definitions are
-// in msvc_new_delete.cpp; a program may define its own
-// instead, in which case that archive member is not pulled.
+// flavour has).  The driver defaults sized/aligned
+// deallocation off for user code, matching the CE-generation
+// runtime surface, but the sized and aligned forms are
+// provided as well: libc++ itself is built with them, and a
+// program may enable them explicitly.  Definitions are in
+// msvc_new_delete.cpp; a program may define its own instead,
+// in which case that archive member is not pulled.
 void *operator new(__SIZE_TYPE__ size);
 void *operator new[](__SIZE_TYPE__ size);
 void *operator new(__SIZE_TYPE__ size, const std::nothrow_t &) noexcept;
 void *operator new[](__SIZE_TYPE__ size, const std::nothrow_t &) noexcept;
+void *operator new(__SIZE_TYPE__ size, std::align_val_t alignment);
+void *operator new[](__SIZE_TYPE__ size, std::align_val_t alignment);
+void *operator new(__SIZE_TYPE__ size, std::align_val_t alignment,
+                   const std::nothrow_t &) noexcept;
+void *operator new[](__SIZE_TYPE__ size, std::align_val_t alignment,
+                     const std::nothrow_t &) noexcept;
 void operator delete(void *ptr) noexcept;
 void operator delete[](void *ptr) noexcept;
+void operator delete(void *ptr, __SIZE_TYPE__ size) noexcept;
+void operator delete[](void *ptr, __SIZE_TYPE__ size) noexcept;
+void operator delete(void *ptr, std::align_val_t alignment) noexcept;
+void operator delete[](void *ptr, std::align_val_t alignment) noexcept;
+void operator delete(void *ptr, __SIZE_TYPE__ size,
+                     std::align_val_t alignment) noexcept;
+void operator delete[](void *ptr, __SIZE_TYPE__ size,
+                       std::align_val_t alignment) noexcept;
 void operator delete(void *ptr, const std::nothrow_t &) noexcept;
 void operator delete[](void *ptr, const std::nothrow_t &) noexcept;
 

@@ -46,7 +46,7 @@ void __wince_msvc_exception_ptr_release(void* __handle) noexcept;
 [[noreturn]] void __wince_msvc_rethrow_exception(void* __handle);
 } // extern "C"
 
-_LIBCPP_BEGIN_UNVERSIONED_NAMESPACE_STD
+namespace std { // purposefully not versioned
 
 exception_ptr::exception_ptr(const exception_ptr& __other) noexcept : __ptr_(__other.__ptr_) {
   __wince_msvc_exception_ptr_addref(__ptr_);
@@ -99,4 +99,4 @@ nested_exception::~nested_exception() noexcept {}
   rethrow_exception(__ptr_);
 }
 
-_LIBCPP_END_UNVERSIONED_NAMESPACE_STD
+} // namespace std
