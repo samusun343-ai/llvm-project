@@ -53,7 +53,10 @@ extern "C" int pthread_key_create(pthread_key_t *key,
 extern "C" void *pthread_getspecific(pthread_key_t key);
 extern "C" int pthread_setspecific(pthread_key_t key, const void *value);
 
-extern "C" thread_local unsigned char __tls_guard;
+// The initializer makes this a definition; a bare
+// extern "C" thread_local declaration would not emit the
+// emutls control variable (__emutls_v.__tls_guard).
+extern "C" thread_local unsigned char __tls_guard = 0;
 
 namespace {
 
