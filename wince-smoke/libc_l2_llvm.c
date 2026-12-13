@@ -439,6 +439,10 @@ static void check_wchar_conv(void) {
                      "b",
              7) != 0)
     fail_mask |= CHK_WCHAR_CONV;
+  /* mbsrtowcs advanced src to NULL; mbstowcs needs the string
+   * again (passing NULL wedged on device, probe48). */
+  src = "a\xF0\x9F\x98\x80"
+        "b";
   if (mbstowcs(wide, src, 8) != 4 || wcstombs(narrow, wide, sizeof(narrow)) != 6)
     fail_mask |= CHK_WCHAR_CONV;
   if (btowc('A') != L'A' || btowc(0xE3) != WEOF || wctob(L'A') != 'A' ||
