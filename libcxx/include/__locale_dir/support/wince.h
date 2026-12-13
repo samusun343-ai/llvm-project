@@ -197,21 +197,34 @@ inline _LIBCPP_HIDE_FROM_ABI const char* __get_locale_encoding(__locale_t __loc)
 
 #  endif // _LIBCPP_BUILDING_LIBRARY
 
+// Same pattern as the other locale support headers (aix.h etc.):
+// the format attribute on a variadic template is clang-only, and
+// -Wgcc-compat is silenced around it.
+_LIBCPP_DIAGNOSTIC_PUSH
+_LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wgcc-compat")
+_LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wformat-nonliteral")
+#  ifdef _LIBCPP_COMPILER_CLANG_BASED
+#    define _LIBCPP_VARIADIC_ATTRIBUTE_FORMAT(...) _LIBCPP_ATTRIBUTE_FORMAT(__VA_ARGS__)
+#  else
+#    define _LIBCPP_VARIADIC_ATTRIBUTE_FORMAT(...) /* nothing */
+#  endif
+
 template <class... _Args>
-// No __format__ attribute: these are templates, not variadic
-// functions, so GCC-compat warns the attribute requires variadic.
-_LIBCPP_HIDE_FROM_ABI int
+_LIBCPP_HIDE_FROM_ABI _LIBCPP_VARIADIC_ATTRIBUTE_FORMAT(__printf__, 4, 5) int
 __snprintf(char* __s, size_t __n, __locale_t __loc, const char* __format, _Args&&... __args) {
   __locale_guard __current(__loc);
   return ::snprintf(__s, __n, __format, __args...);
 }
 
 template <class... _Args>
-_LIBCPP_HIDE_FROM_ABI int
+_LIBCPP_HIDE_FROM_ABI _LIBCPP_VARIADIC_ATTRIBUTE_FORMAT(__printf__, 3, 4) int
 __asprintf(char** __s, __locale_t __loc, const char* __format, _Args&&... __args) {
   __locale_guard __current(__loc);
   return ::asprintf(__s, __format, __args...);
 }
+
+#  undef _LIBCPP_VARIADIC_ATTRIBUTE_FORMAT
+_LIBCPP_DIAGNOSTIC_POP
 
 } // namespace __locale
 _LIBCPP_END_NAMESPACE_STD
