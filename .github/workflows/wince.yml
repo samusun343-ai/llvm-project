@@ -105,6 +105,7 @@ jobs:
           -DLLVM_INCLUDE_DOCS=OFF
           -DCLANG_INCLUDE_DOCS=OFF
           -DLLVM_ENABLE_BINDINGS=OFF
+          -DLLVM_ENABLE_LIBXML2=OFF
           -DLLVM_INCLUDE_UTILS=OFF
       - name: Build clang + lld
         run: |
