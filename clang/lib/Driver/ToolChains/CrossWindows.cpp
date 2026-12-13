@@ -457,15 +457,14 @@ void tools::CrossWindows::Linker::ConstructJob(
       // MSVC-ABI runtime from a clang-cl C++ link.  Desktop
       // clang-cl gets them from header auto-link
       // (#pragma comment(lib, ...)); our libc++ auto-link is
-      // suppressed on WinCE, so key off the input types
-      // instead: a C++ input in CL mode links the C++
-      // runtime line, a C input does not.
-      bool LinkCXXStdlib = TC.ShouldLinkCXXStdlib(Args);
-      if (!LinkCXXStdlib && IsCLWinCE &&
-          !Args.hasArg(options::OPT_nostdlibxx))
-        for (const InputInfo &Input : Inputs)
-          if (types::isCXX(Input.getType()))
-            LinkCXXStdlib = true;
+      // suppressed on WinCE, and by link time the inputs are
+      // object files whose source language is no longer
+      // visible.  MSVC's cl always links the C++ runtime, so
+      // CL mode does too: both archives are static, so a pure
+      // C program pulls no members from them.
+      bool LinkCXXStdlib = TC.ShouldLinkCXXStdlib(Args) ||
+                           (IsCLWinCE &&
+                            !Args.hasArg(options::OPT_nostdlibxx));
       if (LinkCXXStdlib &&
           TC.GetCXXStdlibType(Args) != ToolChain::CST_Libcxx) {
         const llvm::opt::Arg *A =
