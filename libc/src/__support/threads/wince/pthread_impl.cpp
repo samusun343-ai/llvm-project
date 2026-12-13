@@ -1517,6 +1517,25 @@ static int descriptor_is_live(::pthread_t thread) {
   __builtin_unreachable();
 }
 
+/* CreateThread enters the start routine with SP only 4-byte aligned
+ * on this device (measured: worker frame address & 7 == 4, libc-l4
+ * artifact44), violating the AAPCS 8-byte stack alignment that
+ * compiled code assumes at public interfaces.  Most code survives,
+ * but snprintf/printf_core uses 8-byte accesses and the worker
+ * faulted inside snprintf, wedging pthread_join.  Realign SP in a
+ * naked entry shim before any C code runs.  The C trampoline never
+ * returns (thread_finish calls ExitThread); the restore path is
+ * for completeness. */
+static DWORD thread_trampoline(void *param) __asm__("__wince_thread_trampoline");
+__attribute__((naked)) static DWORD thread_trampoline_entry(void *param) {
+  __asm__ volatile(
+      "push {r4, lr}\n"
+      "mov r4, sp\n"
+      "bic sp, sp, #7\n"
+      "bl __wince_thread_trampoline\n"
+      "mov sp, r4\n"
+      "pop {r4, pc}\n");
+}
 static DWORD thread_trampoline(void *param) {
   Descriptor *self = static_cast<Descriptor *>(param);
   /* Register the stack range before any user code (or errno /
@@ -1560,7 +1579,7 @@ int pthread_create(::pthread_t *thread, const ::pthread_attr_t *attr,
    * estimate needs it, and the OS default is unmeasured.  Whether
    * WinCE treats this as reserve or commit size is a QEMU
    * measurement point (design/pthread.md). */
-  t->handle = CreateThread(nullptr, t->stack_size, thread_trampoline, t, 0,
+  t->handle = CreateThread(nullptr, t->stack_size, thread_trampoline_entry, t, 0,
                            &t->tid);
   if (t->handle == nullptr) {
     lock_registry();

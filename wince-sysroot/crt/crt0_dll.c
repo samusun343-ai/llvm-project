@@ -584,6 +584,21 @@ static void discover_hub(void) {
       if (alloc_base == 0 || alloc_base == own_base ||
           cand_info.type != 0x1000000u /* MEM_IMAGE */)
         continue;
+      if (exe_parsed && candidate == alloc_base && alloc_base != own_base) {
+        /* An image-base value itself on the stack (artifact44 saw
+         * 0x40010000, 0x10000, 0x60000): the exe return address may
+         * never appear in the scan, but its base might.  The byte
+         * compare in hub_verify_exe_base protects the call. */
+        void *base_fn = hub_verify_exe_base(
+            alloc_base, alloc_base + hub_exe_text_va);
+        if (base_fn != NULL) {
+          __wince_unwind_hub_debug[3]++;
+          try_hub((hub_fn)base_fn);
+          if (unwind_hub != NULL)
+            break;
+        }
+        continue;
+      }
       if (exe_parsed) {
         uintptr_t off = candidate - alloc_base;
         if (off < hub_exe_text_va ||
