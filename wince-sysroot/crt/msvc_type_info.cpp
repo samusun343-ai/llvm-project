@@ -25,10 +25,9 @@
 // spare field; when the arena fills up, name() falls back to
 // the decorated name instead of allocating.
 //
-// __RTtypeid on a null pointer must throw bad_typeid; the
-// exception runtime does not exist yet, so it terminates
-// instead (never a silent null return).  Stage E3 of the design
-// replaces that with a throw.
+// __RTtypeid on a null pointer throws std::bad_typeid (stage
+// E3, __wince_msvc_throw_bad_typeid in msvc_exception.cpp),
+// never a silent null return.
 //
 //===----------------------------------------------------------------------===//
 
@@ -309,7 +308,7 @@ __SIZE_TYPE__ type_info::hash_code() const {
 
 extern "C" void *__RTtypeid(void *object) {
   if (!object)
-    terminate(); // bad_typeid once exceptions land (stage E3)
+    __wince_msvc_throw_bad_typeid();
   const CompleteObjectLocator *locator = locator_of(object);
   return const_cast<TypeDescriptor *>(locator->typeDescriptor);
 }

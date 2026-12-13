@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stages E1/E2 of design/msvc-eh-rtti.md.  The ARM binary cannot
+// Stages E1-E3 of design/msvc-eh-rtti.md.  The ARM binary cannot
 // run in CI (QEMU measurement is deferred), so this host test
 // links the real runtime TU (wince-sysroot/crt/msvc_eh.cpp,
 // compiled for the host with -fno-exceptions) against fake
@@ -12,20 +12,29 @@
 // with hand-built LSDA tables: handler match by decorated
 // name, catch(...), cleanup-only landing, non-match, foreign
 // exception pass-through, base/pointer adjustment, and the
-// begin/end-catch + rethrow reference counting, and (E2)
-// virtual-base adjustment through the vbptr/vbtable.  It verifies
+// begin/end-catch + rethrow reference counting, (E2)
+// virtual-base adjustment through the vbptr/vbtable, and (E3)
+// the terminate/unexpected/new-handler registries, the
+// std::exception family and its throw helpers (host-compiled
+// msvc_terminate.cpp/msvc_exception.cpp linked in, with fake
+// __cxa_throw capturing what the helpers throw).  It verifies
 // the runtime logic, not ARM code generation; the ARM side is
 // covered by build-msvc-eh.sh (compile + link + PE checks).
 //
 //===----------------------------------------------------------------------===//
 
 #include "msvc_eh_internal.h"
+#include "msvc_exception.h"
 
+#include <csignal>
 #include <csetjmp>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#include <sys/wait.h>
+#include <unistd.h>
 
 using wince_msvc_eh::CatchableType;
 using wince_msvc_eh::CatchableTypeArray;
@@ -40,11 +49,29 @@ extern "C" void *__wince_msvc_begin_catch(void *exn);
 extern "C" void __wince_msvc_end_catch();
 extern "C" int __uncaught_exceptions();
 
-// terminate() under its Microsoft-ABI name: the runtime calls
-// it on uncaught/rethrow-without-handler.  Longjmp back to the
-// test instead of aborting.
+// The real terminate registry (msvc_terminate.cpp) is linked
+// in; main installs this handler first so the runtime's
+// uncaught/rethrow-without-handler terminate calls longjmp
+// back to the test instead of aborting.
 static std::jmp_buf terminateJump;
-void terminate() { std::longjmp(terminateJump, 1); }
+static void terminateLongjmp() { std::longjmp(terminateJump, 1); }
+
+// Fake Itanium throw entry points: the host-compiled
+// msvc_exception.cpp throw helpers use them, and capturing the
+// thrown type name verifies each helper throws its own type.
+static const char *thrownName;
+extern "C" void *__cxa_allocate_exception(std::size_t size) {
+  return std::malloc(size);
+}
+extern "C" void __cxa_free_exception(void *object) { std::free(object); }
+extern "C" void __cxa_throw(void *, void *typeInfo, void (*)(void *)) {
+  thrownName = *reinterpret_cast<const char *const *>(
+      static_cast<char *>(typeInfo) + sizeof(void *));
+  std::longjmp(terminateJump, 1);
+}
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_alloc();
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_cast();
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_typeid();
 
 // ---- fake libunwind ----
 struct FakeContext {
@@ -111,6 +138,9 @@ static void fakeCopyCtor(void *dst, const void *src) {
 // fake raise that captures the unwind block; the runtime then
 // calls terminate(), which longjmps back here.
 static void *throwAndCapture(void *object, const ThrowInfo *info) {
+  // Reinstalling clears terminate's reentrancy latch, which
+  // the handler's longjmp bypassed on the previous capture.
+  std::set_terminate(&terminateLongjmp);
   capturedUnwind = nullptr;
   if (setjmp(terminateJump) == 0) {
     _CxxThrowException(object, info);
@@ -183,6 +213,16 @@ enum {
 enum { US_VIRTUAL = 0, US_STARTING = 1, US_RESUME = 2 };
 
 int main() {
+  // E3 registry state starts empty; installing the longjmp
+  // handler is what the personality checks below rely on.
+  check(std::get_terminate() == nullptr, "no terminate handler initially");
+  check(std::get_unexpected() == nullptr, "no unexpected handler initially");
+  check(std::get_new_handler() == nullptr, "no new handler initially");
+  check(std::set_terminate(&terminateLongjmp) == nullptr,
+        "set_terminate returns previous (null)");
+  check(std::get_terminate() == &terminateLongjmp,
+        "get_terminate returns installed handler");
+
   static FakeTypeDescriptor intTd(".?AH");
   static FakeTypeDescriptor errorTd(".?AVError@@");
   static FakeTypeDescriptor baseTd(".?AVBase@@");
@@ -409,6 +449,7 @@ int main() {
     void *unwind = throwAndCapture(object, &info);
     __wince_msvc_begin_catch(unwind); // outer handler
     // Rethrow: fake raise captures, then terminate longjmps.
+    std::set_terminate(&terminateLongjmp);
     capturedUnwind = nullptr;
     if (setjmp(terminateJump) == 0) {
       _CxxThrowException(nullptr, nullptr);
@@ -430,6 +471,7 @@ int main() {
 
   // ---- rethrow with no active exception terminates ----
   {
+    std::set_terminate(&terminateLongjmp);
     bool terminated = false;
     if (setjmp(terminateJump) == 0) {
       _CxxThrowException(nullptr, nullptr);
@@ -437,6 +479,147 @@ int main() {
       terminated = true;
     }
     check(terminated, "rethrow without handler terminates");
+  }
+
+
+  // ---- E3: handler registries ----
+  {
+    static int unexpectedRuns;
+    unexpectedRuns = 0;
+    check(std::set_unexpected(nullptr) == nullptr,
+          "set_unexpected returns previous (null)");
+    // Default unexpected calls terminate, whose handler
+    // longjmps back here.
+    std::set_terminate(&terminateLongjmp);
+    bool terminated = false;
+    if (setjmp(terminateJump) == 0) {
+      std::unexpected();
+    } else {
+      terminated = true;
+    }
+    check(terminated, "default unexpected reaches terminate handler");
+    // Reinstall after the longjmp (clears the reentrancy latch).
+    std::set_terminate(&terminateLongjmp);
+
+    static void (*handler)() = []() {
+      ++unexpectedRuns;
+      std::longjmp(terminateJump, 1);
+    };
+    check(std::set_unexpected(handler) == nullptr,
+          "set_unexpected installs handler");
+    check(std::get_unexpected() == handler,
+          "get_unexpected returns installed handler");
+    if (setjmp(terminateJump) == 0) {
+      std::unexpected();
+      check(false, "unexpected returned");
+    }
+    check(unexpectedRuns == 1, "unexpected handler ran");
+    check(std::set_unexpected(nullptr) == handler,
+          "set_unexpected(nullptr) returns previous handler");
+    check(std::get_unexpected() == nullptr,
+          "get_unexpected null after restore");
+
+    static void (*newHandler)() = []() {};
+    check(std::set_new_handler(newHandler) == nullptr,
+          "set_new_handler returns previous (null)");
+    check(std::get_new_handler() == newHandler,
+          "get_new_handler returns installed handler");
+    check(std::set_new_handler(nullptr) == newHandler,
+          "set_new_handler(nullptr) returns previous handler");
+    check(std::get_new_handler() == nullptr,
+          "get_new_handler null after restore");
+  }
+
+  // ---- E3: std::exception family ----
+  {
+    std::exception plain;
+    check(std::strcmp(plain.what(), "Unknown exception") == 0,
+          "exception default what");
+    std::exception custom("custom message");
+    std::exception copied = custom;
+    check(std::strcmp(copied.what(), "custom message") == 0 &&
+              copied.what() != custom.what(),
+          "exception message copied, not shared");
+    std::exception assigned;
+    assigned = custom;
+    check(std::strcmp(assigned.what(), "custom message") == 0,
+          "exception assignment copies message");
+    std::bad_alloc badAlloc;
+    std::bad_cast badCast;
+    std::bad_typeid badTypeid;
+    check(std::strcmp(badAlloc.what(), "bad allocation") == 0,
+          "bad_alloc what");
+    check(std::strcmp(badCast.what(), "bad cast") == 0, "bad_cast what");
+    check(std::strcmp(badTypeid.what(), "bad typeid") == 0,
+          "bad_typeid what");
+    const std::exception &base = badCast;
+    check(std::strcmp(base.what(), "bad cast") == 0,
+          "what through exception base");
+  }
+
+  // ---- E3: throw helpers throw their own type ----
+  {
+    struct Helper {
+      void (*throwFn)();
+      const char *name;
+    };
+    const Helper helpers[] = {
+        {reinterpret_cast<void (*)()>(&__wince_msvc_throw_bad_alloc),
+         "bad_alloc"},
+        {reinterpret_cast<void (*)()>(&__wince_msvc_throw_bad_cast),
+         "bad_cast"},
+        {reinterpret_cast<void (*)()>(&__wince_msvc_throw_bad_typeid),
+         "bad_typeid"},
+    };
+    for (const Helper &helper : helpers) {
+      thrownName = nullptr;
+      if (setjmp(terminateJump) == 0) {
+        helper.throwFn();
+        check(false, "throw helper returned");
+      }
+      check(thrownName && std::strstr(thrownName, helper.name),
+            "throw helper throws its own type");
+    }
+  }
+
+  // ---- E3: terminate paths that must abort (forked) ----
+  {
+    auto expectAbort = [](void (*childFn)(), const char *what) {
+      std::fflush(stdout);
+      pid_t pid = fork();
+      if (pid == 0) {
+        childFn();
+        _exit(42); // reached only if terminate returned
+      }
+      int status = 0;
+      waitpid(pid, &status, 0);
+      check(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, what);
+    };
+    expectAbort(
+        []() {
+          std::set_terminate(nullptr);
+          std::terminate();
+        },
+        "default terminate aborts");
+    expectAbort(
+        []() {
+          std::set_terminate([]() {});
+          std::terminate();
+        },
+        "terminate handler returning aborts");
+    expectAbort(
+        []() {
+          std::set_terminate([]() { std::terminate(); });
+          std::terminate();
+        },
+        "terminate handler reentering aborts");
+    expectAbort(
+        []() {
+          std::set_terminate(nullptr);
+          std::set_unexpected([]() {});
+          std::unexpected();
+        },
+        "unexpected handler returning terminates");
   }
 
   if (failures) {

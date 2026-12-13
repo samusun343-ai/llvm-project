@@ -21,10 +21,17 @@
 // std::terminate under its Microsoft-ABI name (?terminate@@YAXXZ).
 // Declared at global scope because that is how the name mangles;
 // defined in msvc_terminate.cpp unless the program provides its
-// own.  The RTTI runtime calls it for the cases that must throw
-// bad_cast/bad_typeid once the exception stage lands; until then
-// they terminate (design/msvc-eh-rtti.md section 3.2).
+// own.
 void terminate();
+
+// Noreturn throw helpers defined in msvc_exception.cpp (stage
+// E3): a failed reference dynamic_cast throws std::bad_cast and
+// typeid of a null pointer throws std::bad_typeid, instead of
+// the terminate the RTTI stages used before the exception
+// runtime existed.
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_cast();
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_typeid();
+extern "C" [[noreturn]] void __wince_msvc_throw_bad_alloc();
 
 namespace wince_msvc_rtti {
 

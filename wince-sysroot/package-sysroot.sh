@@ -196,9 +196,11 @@ fi
 # <io.h>; installed in both flavors so <io.h> behaves the same.
 mkdir -p "$OUT/include/wince"
 cp -R "$SCRIPT_DIR"/ext-include/wince/. "$OUT/include/wince/"
-# type_info declaration for the Microsoft C++ ABI flavour
-# (libc++ <typeinfo> is the Itanium one; see the header).
+# type_info and std::exception declarations for the Microsoft
+# C++ ABI flavour (libc++ <typeinfo>/<exception> are the
+# Itanium ones; see the headers).
 cp "$SCRIPT_DIR/crt/msvc_type_info.h" "$OUT/include/wince/"
+cp "$SCRIPT_DIR/crt/msvc_exception.h" "$OUT/include/wince/"
 cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
 
 # Libraries, under the canonical names the driver links by full
@@ -259,6 +261,7 @@ for f in include/stdio.h include/c++/v1/vector \
          "lib/$TRIPLE/libwince-crt.a" \
          "lib/$TRIPLE/libwince-msvc-rt.a" "lib/$TRIPLE/libc.a" \
          include/wince/msvc_type_info.h \
+         include/wince/msvc_exception.h \
          "lib/$TRIPLE/libm.a" "lib/$TRIPLE/libc++.a" \
          "lib/$TRIPLE/libc++abi.a" "lib/$TRIPLE/libunwind.a" \
          "lib/$TRIPLE/libclang_rt.builtins.a" \

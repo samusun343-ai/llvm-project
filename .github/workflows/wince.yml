@@ -153,13 +153,15 @@ jobs:
           AR=build/bin/llvm-ar READOBJ=build/bin/llvm-readobj \
           OUT_DIR=build-msvc-rtti \
             sh wince-smoke/build-msvc-rtti.sh
-      # Microsoft C++ ABI exception stage E1
+      # Microsoft C++ ABI exception stages E1-E3
       # (design/msvc-eh-rtti.md): Microsoft type system over
       # EHABI landingpads, __wince_msvc_personality_v0 runtime,
-      # exceptions default on, /EHsc accepted, /EHa rejected.
-      # -nostdlib link + PE/EHABI checks + host fake
-      # verification of the personality logic.
-      - name: Smoke test (Microsoft C++ ABI exceptions E1, wince-msvc)
+      # exceptions default on, /EHsc accepted, /EHa rejected;
+      # E2 virtual-base/function-try-block/nested/noexcept and
+      # DLL-crossing checks, E3 std::exception family and
+      # handler registries.  -nostdlib links + PE/EHABI checks
+      # + host fake verification of the runtime logic.
+      - name: Smoke test (Microsoft C++ ABI exceptions E1-E3, wince-msvc)
         run: |
           CLANG=build/bin/clang CLANGXX=build/bin/clang++ \
           NM=build/bin/llvm-nm AR=build/bin/llvm-ar \
@@ -369,30 +371,41 @@ jobs:
             build-sysroot/wctype.o \
             build-sysroot/pthread.o build-sysroot/posix.o \
             build-sysroot/socket.o
-          # Microsoft C++ ABI runtime (RTTI stage R1): compiled
-          # for the wince-msvc flavour, archived separately so
-          # the Itanium sysroot libraries stay unmixed.  The
-          # driver links it instead of libc++/libc++abi for
-          # that flavour; package-sysroot.sh installs it next
-          # to them in lib/armv5te-unknown-wince/.
+          # Microsoft C++ ABI runtime (RTTI R1/R2, exceptions
+          # E1-E3): compiled for the wince-msvc flavour,
+          # archived separately so the Itanium sysroot
+          # libraries stay unmixed.  The driver links it
+          # instead of libc++/libc++abi for that flavour;
+          # package-sysroot.sh installs it next to them in
+          # lib/armv5te-unknown-wince/.  msvc_exception.cpp is
+          # compiled with exceptions (its bad_alloc/bad_cast/
+          # bad_typeid throw helpers are throw expressions);
+          # the rest -fno-exceptions but with unwind tables,
+          # so those throws can unwind through their frames.
           for src in msvc_type_info msvc_dynamic_cast \
                      msvc_terminate msvc_purecall msvc_new_delete \
                      msvc_eh; do
             build/bin/clang++ -target armv5te-unknown-wince-msvc \
               -mfloat-abi=soft -nostdlibinc -nostdinc++ \
               -O2 -Wall -Wextra -Werror -fno-exceptions \
-              -fno-unwind-tables \
               -I wince-sysroot/crt \
               -c "wince-sysroot/crt/$src.cpp" \
               -o "build-sysroot/$src.o"
           done
+          build/bin/clang++ -target armv5te-unknown-wince-msvc \
+            -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+            -O2 -Wall -Wextra -Werror \
+            -I wince-sysroot/crt \
+            -c wince-sysroot/crt/msvc_exception.cpp \
+            -o build-sysroot/msvc_exception.o
           build/bin/llvm-ar rcs build-sysroot/libwince-msvc-rt.a \
             build-sysroot/msvc_type_info.o \
             build-sysroot/msvc_dynamic_cast.o \
             build-sysroot/msvc_terminate.o \
             build-sysroot/msvc_purecall.o \
             build-sysroot/msvc_new_delete.o \
-            build-sysroot/msvc_eh.o
+            build-sysroot/msvc_eh.o \
+            build-sysroot/msvc_exception.o
           build/bin/llvm-nm build-sysroot/libwince-msvc-rt.a |
             tee msvc-rt-nm.txt
           grep -Fq '??_7type_info@@6B@' msvc-rt-nm.txt
@@ -403,6 +416,13 @@ jobs:
           grep -Eq " T _CxxThrowException$" msvc-rt-nm.txt
           grep -Eq " T __wince_msvc_begin_catch$" msvc-rt-nm.txt
           grep -Eq " T __wince_msvc_end_catch$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_throw_bad_alloc$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_throw_bad_cast$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_throw_bad_typeid$" msvc-rt-nm.txt
+          grep -Fq '?set_terminate@std@@' msvc-rt-nm.txt
+          grep -Fq '?set_unexpected@std@@' msvc-rt-nm.txt
+          grep -Fq '?set_new_handler@std@@' msvc-rt-nm.txt
+          grep -Fq '??_7bad_alloc@std@@6B@' msvc-rt-nm.txt
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -873,7 +893,7 @@ jobs:
             msvc-rtti-sysroot-readobj.txt
           python3 wince-smoke/check_pe.py \
             build-sysroot/msvc-rtti-sysroot.exe
-          # Microsoft C++ ABI exceptions (stage E1) against the
+          # Microsoft C++ ABI exceptions (stages E1-E3) against the
           # same sysroot with driver defaults only: crt, libc,
           # libwince-msvc-rt.a, libunwind and builtins (emutls)
           # must close a throwing program's link.

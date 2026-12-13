@@ -1,0 +1,112 @@
+//===-- msvc_exception.h - std::exception for the WinCE MSVC ABI -*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// Minimal declaration of std::exception, std::bad_alloc,
+// std::bad_cast, std::bad_typeid and the terminate/unexpected/
+// new-handler registries for the Microsoft C++ ABI flavour of
+// WinCE (--target=armv5te-unknown-wince-msvc), for code that
+// uses exceptions without a C++ standard library header.  The
+// implementation is self-contained in libwince-msvc-rt.a
+// (msvc_exception.cpp, msvc_terminate.cpp, msvc_new_delete.cpp;
+// stage E3 of design/msvc-eh-rtti.md) and is not imported from
+// the device.  Catch matching is by TypeDescriptor decorated
+// name, so these types match across images built with this
+// toolchain even though each image carries its own runtime
+// copy; exceptions still cannot cross into device-side code.
+//
+// The std::exception layout follows the Microsoft shape
+// (vftable pointer, message pointer, ownership flag) so the
+// what() message handling matches MSVC semantics: a message
+// passed to the const char * constructor is copied, the
+// default messages of bad_alloc/bad_cast/bad_typeid are static
+// strings, and what() never returns null.
+//
+// Do not include this together with libc++ <exception>: that
+// header declares the Itanium-ABI std::exception for the
+// default WinCE triple.  A Microsoft-ABI libc++ sysroot is a
+// separate stage (design/msvc-eh-rtti.md section 3.2); until
+// then this header is the exception declaration for the msvc
+// flavour.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef WINCE_MSVC_EXCEPTION_H
+#define WINCE_MSVC_EXCEPTION_H
+
+namespace std {
+
+class exception {
+public:
+  exception() noexcept;
+  // Microsoft extension, as in MSVC: copies the message.
+  exception(const char *message) noexcept;
+  exception(const exception &other) noexcept;
+  exception &operator=(const exception &other) noexcept;
+  virtual ~exception() noexcept;
+  virtual const char *what() const noexcept;
+
+protected:
+  // Internal: stores the message pointer without copying it.
+  // Used for the static default messages of the derived types,
+  // so throwing bad_alloc does not itself allocate.
+  exception(const char *message, int) noexcept;
+
+private:
+  const char *_What;
+  bool _DoFree;
+};
+
+class bad_alloc : public exception {
+public:
+  bad_alloc() noexcept;
+  bad_alloc(const char *message) noexcept;
+};
+
+class bad_cast : public exception {
+public:
+  bad_cast() noexcept;
+  bad_cast(const char *message) noexcept;
+};
+
+class bad_typeid : public exception {
+public:
+  bad_typeid() noexcept;
+  bad_typeid(const char *message) noexcept;
+};
+
+struct nothrow_t {
+  explicit nothrow_t(int) {}
+};
+extern const nothrow_t nothrow;
+
+int uncaught_exceptions() noexcept;
+bool uncaught_exception() noexcept;
+
+typedef void (*terminate_handler)();
+typedef void (*unexpected_handler)();
+typedef void (*new_handler)();
+
+// Handler registries are process-wide (per image, with the
+// statically linked runtime).  Installing a null terminate or
+// unexpected handler restores the default (abort for
+// terminate, terminate for unexpected); get_terminate and
+// get_unexpected then return a null pointer.  A terminate
+// handler that returns, or that calls terminate again, ends in
+// abort; an unexpected handler that returns calls terminate.
+[[noreturn]] void terminate() noexcept;
+terminate_handler set_terminate(terminate_handler handler) noexcept;
+terminate_handler get_terminate() noexcept;
+
+[[noreturn]] void unexpected();
+unexpected_handler set_unexpected(unexpected_handler handler) noexcept;
+unexpected_handler get_unexpected() noexcept;
+
+new_handler set_new_handler(new_handler handler) noexcept;
+new_handler get_new_handler() noexcept;
+
+} // namespace std
+
+#endif // WINCE_MSVC_EXCEPTION_H

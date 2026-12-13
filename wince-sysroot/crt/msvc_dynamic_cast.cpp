@@ -27,10 +27,9 @@
 // private/protected targets.  Type identity is by decorated
 // name, so descriptors from different modules match.
 //
-// A failed reference cast must throw bad_cast; the exception
-// runtime does not exist yet, so it terminates instead (never a
-// silent null return).  Stage E3 of the design replaces that
-// with a throw.  dynamic_cast on device-side objects is
+// A failed reference cast throws std::bad_cast (stage E3,
+// __wince_msvc_throw_bad_cast in msvc_exception.cpp), never a
+// silent null return.  dynamic_cast on device-side objects is
 // unsupported: their vtables have no CompleteObjectLocator
 // guarantee (the device exports no ??_R descriptors).
 //
@@ -72,7 +71,7 @@ extern "C" void *__RTDynamicCast(void *inptr, int vf_delta,
                                  int is_reference) {
   if (!inptr) {
     if (is_reference)
-      terminate(); // bad_cast once exceptions land (stage E3)
+      __wince_msvc_throw_bad_cast();
     return nullptr;
   }
 
@@ -124,7 +123,7 @@ extern "C" void *__RTDynamicCast(void *inptr, int vf_delta,
   if (!src_found || !src_public || !found || ambiguous ||
       !found_public) {
     if (is_reference)
-      terminate(); // bad_cast once exceptions land (stage E3)
+      __wince_msvc_throw_bad_cast();
     return nullptr;
   }
   return const_cast<char *>(found);

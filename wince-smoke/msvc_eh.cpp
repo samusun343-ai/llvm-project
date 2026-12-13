@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stages E1/E2 of design/msvc-eh-rtti.md: C++ exceptions for
+// Stages E1-E3 of design/msvc-eh-rtti.md: C++ exceptions for
 // --target=armv5te-unknown-wince-msvc, Microsoft type system
 // over EHABI landingpads (__wince_msvc_personality_v0 in
 // libwince-msvc-rt.a).  This source is linked -nostdlib by
@@ -19,15 +19,19 @@
 // E2 adds virtual-base catch adjustment, function-try-blocks
 // (constructor, destructor, plain function), nested handlers,
 // and a noexcept function whose escaping exception must reach
-// std::terminate (compile/link checked here; executing that
-// path needs the set_terminate registry of stage E3, so
-// eh_entry only calls the non-throwing noexcept function).
+// std::terminate.  E3 executes that path under a set_terminate
+// handler (which longjmps back, test scaffolding below) and
+// adds std::exception/bad_alloc/bad_cast/bad_typeid,
+// set_unexpected/unexpected and the new-handler retry loop.
 //
 // Known deviation exercised nowhere here on purpose:
 // catch(T *) also catches a thrown const T * (the landingpad
 // type table has no room for the pointee-const flag).
 //
 //===----------------------------------------------------------------------===//
+
+#include "msvc_exception.h"
+#include "msvc_type_info.h"
 
 // ---- checks --------------------------------------------------------------
 
@@ -324,18 +328,280 @@ static int nested_handlers() {
 }
 
 // noexcept: an exception escaping this function must call
-// std::terminate, never reach a caller's handler.  eh_entry
-// does not execute the throwing call yet (stage E3 adds the
-// set_terminate registry that makes the path observable); the
-// volatile-false call keeps the function, its cleanup
-// landingpad and the terminate reference in the object, which
-// build-msvc-eh.sh checks.
+// std::terminate, never reach a caller's handler.  The E3
+// check below executes it under a set_terminate handler that
+// longjmps back; build-msvc-eh.sh also checks the terminate
+// reference in the object.
 __attribute__((noinline)) static void noexcept_thrower() noexcept {
   throw_int();
 }
 __attribute__((noinline)) static int noexcept_ok() noexcept { return 3; }
 static_assert(noexcept(noexcept_ok()), "noexcept operator");
-static volatile bool run_noexcept_thrower;
+
+
+// ---- E3: std::exception family and handler registries -------------------
+
+static bool str_equal(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+// Minimal AAPCS setjmp/longjmp scaffolding so terminate and
+// unexpected handlers can transfer control back to the check
+// instead of aborting (the -nostdlib link has no libc setjmp).
+// Callee-saved registers r4-r11, sp and lr; soft-float code
+// has no VFP state to save.
+struct JumpBuffer {
+  unsigned regs[10];
+};
+extern "C" int wince_eh_setjmp(JumpBuffer *buffer);
+extern "C" [[noreturn]] void wince_eh_longjmp(JumpBuffer *buffer, int value);
+__asm__(".text\n"
+        ".globl wince_eh_setjmp\n"
+        "wince_eh_setjmp:\n"
+        "  stmia r0, {r4-r11}\n"
+        "  str sp, [r0, #32]\n"
+        "  str lr, [r0, #36]\n"
+        "  mov r0, #0\n"
+        "  bx lr\n"
+        ".globl wince_eh_longjmp\n"
+        "wince_eh_longjmp:\n"
+        "  ldmia r0, {r4-r11}\n"
+        "  ldr sp, [r0, #32]\n"
+        "  ldr lr, [r0, #36]\n"
+        "  movs r0, r1\n"
+        "  moveq r0, #1\n"
+        "  bx lr\n");
+
+static JumpBuffer handler_jump;
+static int terminate_handler_runs;
+static void terminate_handler_fn() {
+  ++terminate_handler_runs;
+  wince_eh_longjmp(&handler_jump, 1);
+}
+
+static int noexcept_terminate() {
+  terminate_handler_runs = 0;
+  std::terminate_handler old = std::set_terminate(&terminate_handler_fn);
+  if (std::get_terminate() != &terminate_handler_fn) {
+    std::set_terminate(old);
+    return -1;
+  }
+  if (wince_eh_setjmp(&handler_jump) == 0) {
+    try {
+      noexcept_thrower();
+    } catch (...) {
+      std::set_terminate(old);
+      return -2; // must terminate, not reach this handler
+    }
+    std::set_terminate(old);
+    return -3; // must not return at all
+  }
+  std::set_terminate(old);
+  if (std::get_terminate() != old)
+    return -4;
+  return terminate_handler_runs == 1 ? 0 : -5;
+}
+
+static int unexpected_handler_runs;
+static void unexpected_handler_fn() {
+  ++unexpected_handler_runs;
+  wince_eh_longjmp(&handler_jump, 1);
+}
+
+static int unexpected_paths() {
+  // Installed unexpected handler runs.
+  unexpected_handler_runs = 0;
+  std::unexpected_handler old_unexpected =
+      std::set_unexpected(&unexpected_handler_fn);
+  if (std::get_unexpected() != &unexpected_handler_fn) {
+    std::set_unexpected(old_unexpected);
+    return -1;
+  }
+  if (wince_eh_setjmp(&handler_jump) == 0) {
+    std::unexpected();
+    std::set_unexpected(old_unexpected);
+    return -2;
+  }
+  std::set_unexpected(old_unexpected);
+  if (unexpected_handler_runs != 1)
+    return -3;
+  // Default unexpected (null handler) calls terminate.
+  terminate_handler_runs = 0;
+  std::terminate_handler old_terminate =
+      std::set_terminate(&terminate_handler_fn);
+  std::set_unexpected(nullptr);
+  if (std::get_unexpected() != nullptr) {
+    std::set_terminate(old_terminate);
+    return -4;
+  }
+  if (wince_eh_setjmp(&handler_jump) == 0) {
+    std::unexpected();
+    std::set_terminate(old_terminate);
+    return -5;
+  }
+  std::set_terminate(old_terminate);
+  std::set_unexpected(old_unexpected);
+  return terminate_handler_runs == 1 ? 0 : -6;
+}
+
+struct CastBase {
+  virtual ~CastBase() {}
+};
+struct CastDerived : CastBase {};
+struct CastOther : CastBase {};
+
+__attribute__((noinline)) static CastBase *make_cast_other() {
+  static CastOther other;
+  return &other;
+}
+
+static int bad_cast_thrown() {
+  try {
+    CastDerived &derived = dynamic_cast<CastDerived &>(*make_cast_other());
+    (void)derived;
+    return -1;
+  } catch (const std::bad_cast &e) {
+    if (!str_equal(e.what(), "bad cast"))
+      return -2;
+  } catch (const std::exception &) {
+    return -3; // bad_cast handler above must win
+  }
+  // The same failure caught by the std::exception base.
+  try {
+    CastDerived &derived = dynamic_cast<CastDerived &>(*make_cast_other());
+    (void)derived;
+    return -4;
+  } catch (const std::exception &e) {
+    if (!str_equal(e.what(), "bad cast"))
+      return -5;
+  }
+  return 0;
+}
+
+__attribute__((noinline)) static const type_info &
+typeid_of(CastBase *object) {
+  return typeid(*object);
+}
+
+static int bad_typeid_thrown() {
+  try {
+    (void)typeid_of(nullptr);
+    return -1;
+  } catch (const std::bad_typeid &e) {
+    if (!str_equal(e.what(), "bad typeid"))
+      return -2;
+  } catch (const std::exception &) {
+    return -3;
+  }
+  return 0;
+}
+
+static int bad_alloc_thrown() {
+  try {
+    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    (void)p;
+    return -1;
+  } catch (const std::bad_alloc &e) {
+    if (!str_equal(e.what(), "bad allocation"))
+      return -2;
+  } catch (const std::exception &) {
+    return -3;
+  }
+  try {
+    int *p = new int[static_cast<__SIZE_TYPE__>(1) << 28];
+    (void)p;
+    return -4;
+  } catch (const std::exception &e) {
+    if (!str_equal(e.what(), "bad allocation"))
+      return -5;
+  }
+  // nothrow forms return null and never throw.
+  if (new (std::nothrow) char[static_cast<__SIZE_TYPE__>(1) << 30])
+    return -6;
+  return 0;
+}
+
+static int new_handler_runs;
+static void throwing_new_handler() {
+  ++new_handler_runs;
+  throw Error(21);
+}
+static void clearing_new_handler() {
+  ++new_handler_runs;
+  std::set_new_handler(nullptr);
+}
+
+static int new_handler_paths() {
+  // A handler that throws: its exception propagates out of
+  // operator new.
+  new_handler_runs = 0;
+  std::new_handler old = std::set_new_handler(&throwing_new_handler);
+  if (std::get_new_handler() != &throwing_new_handler) {
+    std::set_new_handler(old);
+    return -1;
+  }
+  try {
+    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    (void)p;
+    std::set_new_handler(old);
+    return -2;
+  } catch (const Error &e) {
+    if (e.code != 21 || new_handler_runs != 1) {
+      std::set_new_handler(old);
+      return -3;
+    }
+  }
+  // A handler that clears itself and returns: the retry fails
+  // again and operator new throws bad_alloc.
+  new_handler_runs = 0;
+  std::set_new_handler(&clearing_new_handler);
+  try {
+    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    (void)p;
+    std::set_new_handler(old);
+    return -4;
+  } catch (const std::bad_alloc &) {
+    if (new_handler_runs != 1 || std::get_new_handler() != nullptr) {
+      std::set_new_handler(old);
+      return -5;
+    }
+  }
+  std::set_new_handler(old);
+  return 0;
+}
+
+static int exception_messages() {
+  std::exception plain;
+  if (!str_equal(plain.what(), "Unknown exception"))
+    return -1;
+  std::exception custom("custom message");
+  if (!str_equal(custom.what(), "custom message"))
+    return -2;
+  std::exception copied = custom;
+  if (!str_equal(copied.what(), "custom message") ||
+      copied.what() == custom.what())
+    return -3; // message is copied, not shared
+  std::exception assigned;
+  assigned = custom;
+  if (!str_equal(assigned.what(), "custom message"))
+    return -4;
+  std::bad_alloc custom_alloc("custom alloc");
+  if (!str_equal(custom_alloc.what(), "custom alloc"))
+    return -5;
+  try {
+    throw std::exception("thrown message");
+  } catch (const std::exception &e) {
+    if (!str_equal(e.what(), "thrown message"))
+      return -6;
+  }
+  if (std::uncaught_exceptions() != 0)
+    return -7;
+  return 0;
+}
 
 // Referenced so LLD defines them; check_ehabi.py verifies
 // they bound the .exidx section.  libunwind does this in a
@@ -361,7 +627,15 @@ extern "C" int eh_entry() {
   check(function_try_plain(true) == 42, 15);
   check(nested_handlers() == 0, 16);
   check(noexcept_ok() == 3, 17);
-  if (run_noexcept_thrower)
-    noexcept_thrower();
+  check(exception_messages() == 0, 18);
+  check(bad_cast_thrown() == 0, 19);
+  check(bad_typeid_thrown() == 0, 20);
+  check(bad_alloc_thrown() == 0, 21);
+  check(new_handler_paths() == 0, 22);
+  // Terminate paths last: the exception escaping the noexcept
+  // function is still in flight when the handler longjmps out,
+  // which leaves the uncaught count raised.
+  check(noexcept_terminate() == 0, 23);
+  check(unexpected_paths() == 0, 24);
   return failures;
 }

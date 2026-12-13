@@ -6,8 +6,9 @@
 # libwince-msvc-rt.a, the same archive the sysroot carries)
 # provides type_info, __RTtypeid, __RTCastToVoid and
 # __RTDynamicCast (down/cross/virtual-base casts, ambiguous and
-# private-path failures; the reference-failure terminate path
-# is linked but not run here).  The smoke
+# private-path failures; the reference-failure path throws
+# std::bad_cast since stage E3 and is exercised by
+# build-msvc-eh.sh, here it only has to link).  The smoke
 # program is linked -nostdlib with its own malloc/free/abort
 # stubs, so this runs right after the clang build, before the
 # sysroot exists.  Exceptions default on since stage E1 (the
@@ -120,23 +121,40 @@ for opt in -fasync-exceptions -fseh-exceptions; do
 done
 
 # ---- runtime archive -------------------------------------------------
+# The whole runtime, as in build-msvc-eh.sh: since E3 the RTTI
+# members reference the bad_cast/bad_typeid throw helpers, so
+# msvc_exception.o and msvc_eh.o are part of the archive and
+# of this link.  msvc_exception.cpp is compiled with
+# exceptions (its throw helpers are throw expressions); the
+# rest -fno-exceptions but with unwind tables, so a thrown
+# bad_cast can unwind through their frames.  CXXFLAGS carries
+# -fno-exceptions -fno-unwind-tables for the smoke TU, hence
+# the explicit overrides.
 for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
-           msvc_purecall msvc_new_delete; do
+           msvc_purecall msvc_new_delete msvc_eh; do
   # shellcheck disable=SC2086
-  "$CLANGXX" $CXXFLAGS -fno-exceptions \
+  "$CLANGXX" $CXXFLAGS -funwind-tables \
     -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/$src.o"
 done
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -fexceptions -fcxx-exceptions -funwind-tables \
+  -c "$SYSROOT_DIR/crt/msvc_exception.cpp" \
+  -o "$OUT_DIR/msvc_exception.o"
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
   "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_dynamic_cast.o" \
   "$OUT_DIR/msvc_terminate.o" "$OUT_DIR/msvc_purecall.o" \
-  "$OUT_DIR/msvc_new_delete.o"
+  "$OUT_DIR/msvc_new_delete.o" "$OUT_DIR/msvc_eh.o" \
+  "$OUT_DIR/msvc_exception.o"
 "$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
 for sym in '??_7type_info@@6B@' '__RTtypeid' '__RTCastToVoid' \
            '__RTDynamicCast' \
            '?name@type_info@@QBAPBDXZ' '?before@type_info@@QBA_NABV1@@Z' \
            '?hash_code@type_info@@QBAIXZ' '??8type_info@@QBA_NABV0@@Z' \
            '?terminate@@YAXXZ' '__std_terminate' '_purecall' \
-           '??3@YAXPAX@Z' '??2@YAPAXI@Z'; do
+           '??3@YAXPAX@Z' '??2@YAPAXI@Z' \
+           '__wince_msvc_throw_bad_cast' \
+           '__wince_msvc_throw_bad_typeid' \
+           '__wince_msvc_personality_v0' '_CxxThrowException'; do
   grep -Eq " [TDRW] $(printf '%s' "$sym" | sed 's/[?]/\\?/g')\$" \
     "$OUT_DIR/msvc-rt-nm.txt" ||
     fail "runtime archive does not define: $sym"

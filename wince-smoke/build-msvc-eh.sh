@@ -1,5 +1,5 @@
 #!/bin/sh
-# Microsoft C++ ABI exception smoke, stages E1/E2
+# Microsoft C++ ABI exception smoke, stages E1-E3
 # (design/msvc-eh-rtti.md): C++ exceptions for
 # --target=armv5te-unknown-wince-msvc use the Microsoft type
 # system (ThrowInfo/CatchableType/TypeDescriptor) over ARM
@@ -25,7 +25,11 @@
 # exceptions (msvc_eh_dll.cpp throws, msvc_eh_dll_exe.cpp
 # catches by decorated-name match across images), and a noexcept
 # function whose escaping exception must reference
-# std::terminate (executed under set_terminate from E3 on).
+# std::terminate.  E3 executes the noexcept path under a
+# set_terminate handler and adds std::exception/bad_alloc/
+# bad_cast/bad_typeid (dynamic_cast reference failure and
+# typeid(null) throw, operator new failure throws bad_alloc
+# after the new-handler retry loop) and unexpected.
 # Known deviation, not exercised here: catch(T *) also
 # catches a thrown const T * (landingpad type tables have no
 # room for the pointee-const flag).
@@ -72,7 +76,8 @@ fail() {
 "$NM" "$OUT_DIR/msvc_eh.o" | tee "$OUT_DIR/msvc-eh-nm.txt"
 for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
            '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \
-           '__wince_msvc_get_exception_ptr'; do
+           '__wince_msvc_get_exception_ptr' \
+           '__RTDynamicCast' '__RTtypeid'; do
   grep -Fq " U $sym" "$OUT_DIR/msvc-eh-nm.txt" ||
     fail "expected undefined runtime reference missing: $sym"
 done
@@ -87,6 +92,17 @@ done
 grep -Eq ' U (\?terminate@@YAXXZ|__std_terminate)$' \
   "$OUT_DIR/msvc-eh-nm.txt" ||
   fail "noexcept function does not reference terminate"
+# E3 handler registries and exception types are referenced
+# under their Microsoft-ABI names.
+for sym in '?set_terminate@std@@' '?get_terminate@std@@' \
+           '?set_unexpected@std@@' '?get_unexpected@std@@' \
+           '?set_new_handler@std@@' '?get_new_handler@std@@' \
+           '?unexpected@std@@' '?nothrow@std@@' \
+           'bad_alloc@std@@' 'bad_cast@std@@' 'bad_typeid@std@@'; do
+  grep -Fq " U $sym" "$OUT_DIR/msvc-eh-nm.txt" ||
+    grep -Fq "$sym" "$OUT_DIR/msvc-eh-nm.txt" ||
+    fail "expected E3 reference missing: $sym"
+done
 # Nothing from the Itanium or WinEH worlds.
 for bad in '__cxa_' '__gxx_personality' '__CxxFrameHandler' \
            '__C_specific_handler' '_except_handler'; do
@@ -156,30 +172,55 @@ grep -Fq "unsupported option '/EHa' for target" \
   fail "/EHa rejection diagnostic missing"
 
 # ---- runtime archive --------------------------------------------------
-# The runtime itself is compiled -fno-exceptions: nothing in
-# it may throw, and its objects must not reference the
-# personality they provide.
+# The runtime is compiled -fno-exceptions except
+# msvc_exception.cpp, whose throw helpers are ordinary throw
+# expressions so the compiler generates their ThrowInfo
+# tables.  Unwind tables stay on for every runtime TU:
+# exceptions thrown by the helpers (bad_cast out of
+# __RTDynamicCast, bad_alloc out of operator new, a copy
+# constructor throwing through _CxxThrowException, an
+# unexpected handler throwing through std::unexpected) unwind
+# through those frames, which need .exidx entries even though
+# they have no landingpads.
 # rt_ prefix: the runtime's msvc_eh.o must not overwrite the
 # smoke program's msvc_eh.o above.
 for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
            msvc_purecall msvc_new_delete msvc_eh; do
   # shellcheck disable=SC2086
-  "$CLANGXX" $CXXFLAGS -fno-exceptions -fno-unwind-tables \
+  "$CLANGXX" $CXXFLAGS -fno-exceptions \
     -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/rt_$src.o"
 done
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS \
+  -c "$SYSROOT_DIR/crt/msvc_exception.cpp" \
+  -o "$OUT_DIR/rt_msvc_exception.o"
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
   "$OUT_DIR/rt_msvc_type_info.o" "$OUT_DIR/rt_msvc_dynamic_cast.o" \
   "$OUT_DIR/rt_msvc_terminate.o" "$OUT_DIR/rt_msvc_purecall.o" \
-  "$OUT_DIR/rt_msvc_new_delete.o" "$OUT_DIR/rt_msvc_eh.o"
+  "$OUT_DIR/rt_msvc_new_delete.o" "$OUT_DIR/rt_msvc_eh.o" \
+  "$OUT_DIR/rt_msvc_exception.o"
 "$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
 for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
            '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \
            '__wince_msvc_get_exception_ptr' '__uncaught_exceptions' \
            '?uncaught_exceptions@std@@YAHXZ' \
            '?uncaught_exception@std@@YA_NXZ' \
-           '?terminate@@YAXXZ' '__std_terminate'; do
+           '?terminate@@YAXXZ' '__std_terminate' \
+           '?terminate@std@@YAXXZ' '?unexpected@std@@YAXXZ' \
+           '__wince_msvc_throw_bad_alloc' \
+           '__wince_msvc_throw_bad_cast' \
+           '__wince_msvc_throw_bad_typeid' \
+           '??_7bad_alloc@std@@6B@' '??_7bad_cast@std@@6B@' \
+           '??_7bad_typeid@std@@6B@' '??_7exception@std@@6B@'; do
   grep -Eq " [TDRW] $(printf '%s' "$sym" | sed 's/[?]/\\?/g')\$" \
     "$OUT_DIR/msvc-rt-nm.txt" ||
+    fail "runtime archive does not define: $sym"
+done
+for sym in '?set_terminate@std@@' '?get_terminate@std@@' \
+           '?set_unexpected@std@@' '?get_unexpected@std@@' \
+           '?set_new_handler@std@@' '?get_new_handler@std@@' \
+           '?what@exception@std@@' '?nothrow@std@@'; do
+  grep -Fq "$sym" "$OUT_DIR/msvc-rt-nm.txt" ||
     fail "runtime archive does not define: $sym"
 done
 for bad in '_ZTI' '_ZTV' '__cxa_' '__gxx_personality'; do
@@ -252,14 +293,24 @@ python3 "$SCRIPT_DIR/check_ehabi.py" "$OUT_DIR/msvc-eh-dll.exe" ||
   fail "DLL-crossing exe EHABI tables failed check_ehabi.py"
 
 # ---- host fake verification of the personality logic -------------------
-"$HOSTCXX" -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
-  -I"$SYSROOT_DIR/crt" -c "$SYSROOT_DIR/crt/msvc_eh.cpp" \
-  -o "$OUT_DIR/msvc_eh_host.o"
+# msvc_eh.cpp and msvc_terminate.cpp host-compile
+# -fno-exceptions; msvc_exception.cpp keeps exceptions on so
+# its throw helpers really throw (captured by the test's fake
+# __cxa_throw).
+for src in msvc_eh msvc_terminate; do
+  "$HOSTCXX" -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+    -I"$SYSROOT_DIR/crt" -c "$SYSROOT_DIR/crt/$src.cpp" \
+    -o "$OUT_DIR/${src}_host.o"
+done
+"$HOSTCXX" -std=c++17 -Wall -Wextra -Werror \
+  -I"$SYSROOT_DIR/crt" -c "$SYSROOT_DIR/crt/msvc_exception.cpp" \
+  -o "$OUT_DIR/msvc_exception_host.o"
 # -no-pie keeps the hand-built LSDA/TypeDescriptor addresses
 # inside the 32-bit TARGET2 displacement the runtime reads.
 "$HOSTCXX" -std=c++17 -no-pie -Wall -Wextra -Werror \
   -I"$SYSROOT_DIR/crt" "$SCRIPT_DIR/msvc_eh_host_test.cpp" \
-  "$OUT_DIR/msvc_eh_host.o" -o "$OUT_DIR/msvc_eh_host_test"
+  "$OUT_DIR/msvc_eh_host.o" "$OUT_DIR/msvc_terminate_host.o" \
+  "$OUT_DIR/msvc_exception_host.o" -o "$OUT_DIR/msvc_eh_host_test"
 "$OUT_DIR/msvc_eh_host_test" || fail "host fake verification failed"
 
 # ---- control: default triple stays Itanium EH ---------------------------

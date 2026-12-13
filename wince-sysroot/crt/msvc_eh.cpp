@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stages E1/E2 of design/msvc-eh-rtti.md: the Microsoft type system
+// Stages E1-E3 of design/msvc-eh-rtti.md: the Microsoft type system
 // (ThrowInfo / CatchableType / TypeDescriptor name matching)
 // transported over ARM EHABI landingpads.  This is not WinEH
 // and not SEH: there are no funclets, no .pdata/.xdata handler
@@ -558,6 +558,6 @@ extern "C" void __wince_msvc_end_catch() {
 extern "C" int __uncaught_exceptions() { return g_globals.uncaughtCount; }
 
 namespace std {
-int uncaught_exceptions() { return g_globals.uncaughtCount; }
-bool uncaught_exception() { return g_globals.uncaughtCount > 0; }
+int uncaught_exceptions() noexcept { return g_globals.uncaughtCount; }
+bool uncaught_exception() noexcept { return g_globals.uncaughtCount > 0; }
 } // namespace std

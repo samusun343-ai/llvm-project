@@ -9,8 +9,12 @@
 // libwince-msvc-rt.a (wince-sysroot/crt/msvc_*.cpp) supplies
 // type_info, __RTtypeid, __RTCastToVoid and __RTDynamicCast.  This source is
 // linked -nostdlib by build-msvc-rtti.sh, so it provides its
-// own malloc/free/abort/memcpy/memset/strlen stubs; in a real
-// sysroot link those come from libc.  rtti_entry() returns 0
+// own malloc/free/abort/memcpy/memset/strlen stubs, plus the
+// _Unwind_*/emutls stubs the exception runtime members of the
+// archive reference since stage E3 made a failed reference
+// dynamic_cast throw bad_cast (that path is exercised by
+// build-msvc-eh.sh, not here); in a real sysroot link those
+// come from libc/libunwind/compiler-rt.  rtti_entry() returns 0
 // when every check passes, otherwise a small failure code.  CI
 // links and inspects the PE; running it is part of the deferred
 // QEMU pass.
@@ -24,6 +28,40 @@
 extern "C" void abort() {
   for (;;) {
   }
+}
+
+// libunwind/emutls entry points the exception runtime members
+// of libwince-msvc-rt.a reference (pulled in since E3: a
+// failed reference dynamic_cast throws bad_cast through
+// _CxxThrowException).  Real ones come from libunwind.a and
+// compiler-rt builtins in a sysroot link.
+extern "C" int _Unwind_RaiseException(void *) { return 5; }
+extern "C" void _Unwind_Resume(void *) {}
+extern "C" unsigned _Unwind_GetLanguageSpecificData(void *) { return 0; }
+extern "C" unsigned _Unwind_GetRegionStart(void *) { return 0; }
+extern "C" int _Unwind_VRS_Get(void *, int, unsigned, int, void *) {
+  return 0;
+}
+extern "C" int _Unwind_VRS_Set(void *, int, unsigned, int, void *) {
+  return 0;
+}
+extern "C" int __aeabi_unwind_cpp_pr0(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr1(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr2(int, void *, void *) { return 8; }
+struct EmutlsControl {
+  __SIZE_TYPE__ size;
+  __SIZE_TYPE__ align;
+  __SIZE_TYPE__ index;
+  void *templ;
+};
+static char emutls_storage[256];
+extern "C" void *__emutls_get_address(EmutlsControl *control) {
+  char *dst = emutls_storage;
+  const char *src = static_cast<const char *>(control->templ);
+  if (src)
+    for (__SIZE_TYPE__ i = 0; i < control->size; ++i)
+      dst[i] = src[i];
+  return emutls_storage;
 }
 
 static char heap[8192];
@@ -315,8 +353,9 @@ extern "C" int rtti_entry() {
   if (dynamic_cast<Diamond *>(left) != &diamond)
     return 33;
 
-  // Reference cast, success path.  (The failure path terminates
-  // until bad_cast exists; it is not exercised here.)
+  // Reference cast, success path.  (The failure path throws
+  // std::bad_cast since stage E3; build-msvc-eh.sh exercises
+  // it, this TU is compiled -fno-exceptions.)
   Derived &derived_ref = dynamic_cast<Derived &>(*base);
   if (&derived_ref != &derived)
     return 34;

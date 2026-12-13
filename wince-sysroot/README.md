@@ -61,6 +61,10 @@ package.
   include/wince/msvc_type_info.h ::type_info declaration for the
                                  Microsoft C++ ABI flavour (libc++
                                  <typeinfo> is the Itanium one)
+  include/wince/msvc_exception.h std::exception/bad_alloc/
+                                 bad_cast/bad_typeid and the
+                                 terminate/unexpected/new-handler
+                                 declarations for that flavour
   share/zoneinfo/                public: tzfile database (optional;
                                  copy to \Storage Card\zoneinfo on
                                  device, or point TZDIR at it --
@@ -113,11 +117,20 @@ libwince-msvc-rt.a instead of libc++/libc++abi: RTTI
 (typeid/dynamic_cast) and C++ exceptions work there.
 Exceptions use the Microsoft type system over ARM EHABI
 landingpads (__wince_msvc_personality_v0), not WinEH/SEH:
-try/catch/cleanup/rethrow work within code built with this
-toolchain, but hardware exceptions and RaiseException cannot
-be caught, exceptions cannot cross into device-side code,
-and catch(T *) also catches a thrown const T * (known
-deviation).  There is no Microsoft-ABI libc++ yet, so the
+try/catch (including base, virtual-base and pointer
+adjustment), cleanup, rethrow, function-try-blocks, nested
+handlers, noexcept-to-terminate and DLL-crossing exceptions
+between images built with this toolchain work, as do
+std::exception/bad_alloc/bad_cast/bad_typeid,
+set_terminate/set_unexpected/set_new_handler (operator new
+retries through the new handler, then throws bad_alloc; a
+failed reference dynamic_cast throws bad_cast and typeid of
+a null pointer throws bad_typeid).  Hardware exceptions and
+RaiseException cannot be caught, exceptions cannot cross
+into device-side code, catch(T *) also catches a thrown
+const T * (known deviation), and each image's statically
+linked runtime keeps its own handler registries and
+handled-exception stack.  There is no Microsoft-ABI libc++ yet, so the
 libc++ headers in include/c++/v1 do not describe libraries
 that flavour can link.
 
