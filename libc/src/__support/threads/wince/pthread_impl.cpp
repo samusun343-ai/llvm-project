@@ -1531,7 +1531,10 @@ __attribute__((naked)) static DWORD thread_trampoline_entry(void *param) {
   __asm__ volatile(
       "push {r4, lr}\n"
       "mov r4, sp\n"
-      "bic sp, sp, #7\n"
+      "mov r1, sp\n"
+      "lsr r1, r1, #3\n"
+      "lsl r1, r1, #3\n"
+      "mov sp, r1\n"
       "bl __wince_thread_trampoline\n"
       "mov sp, r4\n"
       "pop {r4, pc}\n");
