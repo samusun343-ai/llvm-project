@@ -191,7 +191,7 @@ volatile int __wince_unwind_hub_state;
  * validated as PE images, [3]=export lookups that found the hub,
  * [4]=own image base, [5]=first foreign allocation base,
  * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
-volatile unsigned __wince_unwind_hub_debug[8];
+volatile unsigned __wince_unwind_hub_debug[24];
 
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
@@ -252,6 +252,34 @@ static void discover_hub(void) {
     return;
   }
   uintptr_t own_base = wince_pe_image_base(__wince_text_start);
+  if (__wince_unwind_hub_debug[0] == 0) {
+    /* Raw VirtualQuery dump for a known own-image address and the
+     * stack: artifact38 showed own_base=0 and zero validated bases,
+     * so either the struct layout or the header-mapping assumption
+     * is wrong; these fields distinguish them. */
+    WINCE_MEMORY_BASIC_INFORMATION info;
+    size_t rc = VirtualQuery(__wince_text_start, &info, sizeof(info));
+    __wince_unwind_hub_debug[8] = (unsigned)rc;
+    __wince_unwind_hub_debug[9] = (unsigned)(uintptr_t)info.base_address;
+    __wince_unwind_hub_debug[10] = (unsigned)(uintptr_t)info.allocation_base;
+    __wince_unwind_hub_debug[11] = (unsigned)info.allocation_protect;
+    __wince_unwind_hub_debug[12] = (unsigned)info.region_size;
+    __wince_unwind_hub_debug[13] = (unsigned)info.state;
+    __wince_unwind_hub_debug[14] = (unsigned)info.protect;
+    __wince_unwind_hub_debug[15] = (unsigned)info.type;
+    if (info.allocation_base != NULL && info.state == 0x1000)
+      __wince_unwind_hub_debug[16] =
+          *(const volatile unsigned *)info.allocation_base;
+    volatile uintptr_t stack_marker = 0;
+    rc = VirtualQuery((const void *)&stack_marker, &info, sizeof(info));
+    __wince_unwind_hub_debug[17] = (unsigned)rc;
+    __wince_unwind_hub_debug[18] = (unsigned)(uintptr_t)info.base_address;
+    __wince_unwind_hub_debug[19] = (unsigned)(uintptr_t)info.allocation_base;
+    __wince_unwind_hub_debug[20] = (unsigned)info.region_size;
+    __wince_unwind_hub_debug[21] = (unsigned)info.state;
+    __wince_unwind_hub_debug[22] = (unsigned)(uintptr_t)__wince_text_start;
+    __wince_unwind_hub_debug[23] = (unsigned)(uintptr_t)&stack_marker;
+  }
   __wince_unwind_hub_debug[0]++;
   __wince_unwind_hub_debug[4] = (unsigned)own_base;
   volatile uintptr_t marker = 0;

@@ -99,6 +99,12 @@ namespace pthread_impl {
 
 using Descriptor = ::__wince_pthread;
 
+/* Registration diagnostics (libc-l4 tls hang): [0]=exact-extent
+ * registrations, [1]=estimate, [2]=minimal window, [3]=gave up
+ * unregistered, [4]=main registered, [5..6]=main range,
+ * [7..8]=last child range, [9]=query_stack_extent ok, [10]=failed. */
+extern "C" volatile unsigned __wince_pthread_debug[16] = {};
+
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
 /* ------------------------------------------------------------------ */
@@ -363,19 +369,35 @@ static void register_current_stack(Descriptor *t) {
    * microseconds, so retry briefly before giving up. */
   for (int attempt = 0; attempt < 200; ++attempt) {
     stack_addr_t low, high;
-    if (query_stack_extent(sp, &low, &high) && register_range(t, low, high))
+    int extent_ok = query_stack_extent(sp, &low, &high);
+    if (attempt == 0)
+      __wince_pthread_debug[extent_ok ? 9 : 10]++;
+    if (extent_ok && register_range(t, low, high)) {
+      __wince_pthread_debug[0]++;
+      __wince_pthread_debug[7] = (unsigned)t->stack_low;
+      __wince_pthread_debug[8] = (unsigned)t->stack_high;
       return;
+    }
     size_t size = t->stack_size != 0 ? t->stack_size : 256u * 1024u;
     low = sp > size ? sp - size : 4096;
     high = sp + 64u * 1024u;
-    if (register_range(t, low, high))
+    if (register_range(t, low, high)) {
+      __wince_pthread_debug[1]++;
+      __wince_pthread_debug[7] = (unsigned)t->stack_low;
+      __wince_pthread_debug[8] = (unsigned)t->stack_high;
       return;
+    }
     low = sp > 64u * 1024u ? sp - 64u * 1024u : 4096;
     high = sp + 16u * 1024u;
-    if (register_range(t, low, high))
+    if (register_range(t, low, high)) {
+      __wince_pthread_debug[2]++;
+      __wince_pthread_debug[7] = (unsigned)t->stack_low;
+      __wince_pthread_debug[8] = (unsigned)t->stack_high;
       return;
+    }
     Sleep(1);
   }
+  __wince_pthread_debug[3]++;
 }
 
 void pthread_init_main() {
@@ -391,8 +413,12 @@ void pthread_init_main() {
   stack_addr_t sp = current_sp();
   stack_addr_t low, high;
   if (query_stack_extent(sp, &low, &high) &&
-      high - low <= 8u * 1024u * 1024u)
-    (void)register_range(&main_thread, low, high);
+      high - low <= 8u * 1024u * 1024u &&
+      register_range(&main_thread, low, high)) {
+    __wince_pthread_debug[4] = 1;
+    __wince_pthread_debug[5] = (unsigned)main_thread.stack_low;
+    __wince_pthread_debug[6] = (unsigned)main_thread.stack_high;
+  }
 }
 
 /* ------------------------------------------------------------------ */

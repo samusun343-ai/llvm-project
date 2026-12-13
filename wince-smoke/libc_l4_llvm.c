@@ -416,11 +416,14 @@ static int deep_recurse(int depth) {
 
 static void *tls_fn(void *arg) {
   long id = (long)(uintptr_t)arg;
+  append_line("LIBC-L4-LLVM tls_fn entry\n");
   tls_value = (int)(1000 + id);
   errno = (int)(2000 + id);
   snprintf(tls_buf, sizeof(tls_buf), "thread-%ld", id);
+  append_line("LIBC-L4-LLVM tls_fn snprintf done\n");
   /* 32 KiB of stack: the emutls range must still contain us. */
   int r = deep_recurse(32);
+  append_line("LIBC-L4-LLVM tls_fn recurse done\n");
   if (r != tls_value + errno)
     return (void *)(uintptr_t)1;
   if (tls_value != 1000 + id || errno != 2000 + id)
@@ -432,17 +435,34 @@ static void *tls_fn(void *arg) {
   return NULL;
 }
 
+extern volatile unsigned __wince_pthread_debug[16];
 static void check_tls_errno(void) {
   tls_value = 111;
   errno = 222;
+  {
+    char line[256];
+    snprintf(line, sizeof(line),
+             "LIBC-L4-LLVM pthread_debug exact=%u est=%u min=%u fail=%u "
+             "main_reg=%u main=%x-%x child=%x-%x extent_ok=%u extent_fail=%u\n",
+             __wince_pthread_debug[0], __wince_pthread_debug[1],
+             __wince_pthread_debug[2], __wince_pthread_debug[3],
+             __wince_pthread_debug[4], __wince_pthread_debug[5],
+             __wince_pthread_debug[6], __wince_pthread_debug[7],
+             __wince_pthread_debug[8], __wince_pthread_debug[9],
+             __wince_pthread_debug[10]);
+    append_line(line);
+  }
   pthread_t th[4];
-  for (long i = 0; i < 4; i++)
+  for (long i = 0; i < 4; i++) {
     if (pthread_create(&th[i], NULL, tls_fn, (void *)(uintptr_t)i) != 0)
       goto fail;
+    stage_line("tls_created");
+  }
   for (int i = 0; i < 4; i++) {
     void *r = NULL;
     if (pthread_join(th[i], &r) != 0 || r != NULL)
       goto fail;
+    stage_line("tls_joined");
   }
   if (tls_value != 111 || errno != 222)
     goto fail;
