@@ -426,30 +426,45 @@ fail:
 }
 
 static void check_trunc_sync_time(void) {
+  stage_line("trunc-1");
   int fd = open(file_b, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  stage_line("trunc-2");
   if (fd < 0 || write_all(fd, "0123456789") != 0)
     goto fail;
+  stage_line("trunc-3");
   if (ftruncate(fd, 4) != 0 || fsync(fd) != 0 || fdatasync(fd) != 0)
     goto fail;
+  stage_line("trunc-4");
   struct stat st;
+  stage_line("trunc-5");
   if (fstat(fd, &st) != 0 || st.st_size != 4)
     goto fail;
+  stage_line("trunc-6");
   if (truncate(file_b, 8) != 0 || stat(file_b, &st) != 0 || st.st_size != 8)
     goto fail;
+  stage_line("trunc-7");
   struct timespec times[2] = {{1700000000, 0}, {1700000000, 500000000}};
+  stage_line("trunc-8");
   if (futimens(fd, times) != 0 || fstat(fd, &st) != 0 ||
       st.st_mtime != 1700000000)
     goto fail;
+  stage_line("trunc-9");
   close(fd);
+  stage_line("trunc-10");
   if (utimensat(AT_FDCWD, file_b, times, 0) != 0)
     goto fail;
+  stage_line("trunc-11");
   struct timeval tv[2] = {{1700000100, 0}, {1700000100, 0}};
+  stage_line("trunc-12");
   if (utimes(file_b, tv) != 0 || stat(file_b, &st) != 0 ||
       st.st_mtime != 1700000100)
     goto fail;
+  stage_line("trunc-13");
   fd = open(file_b, O_RDONLY);
+  stage_line("trunc-14");
   if (fd < 0 || futimes(fd, tv) != 0)
     goto fail;
+  stage_line("trunc-15");
   close(fd);
   return;
 fail:
