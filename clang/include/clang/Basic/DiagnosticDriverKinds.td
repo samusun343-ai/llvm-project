@@ -496,6 +496,9 @@ def warn_drv_preprocessed_input_file_unused : Warning<
 def warn_drv_unused_argument : Warning<
   "argument unused during compilation: '%0'">,
   InGroup<UnusedCommandLineArgument>;
+def warn_drv_wince_no_dll_crt : Warning<
+  "'%0' treated as the static runtime model: WinCE has no DLL CRT, "
+  "so _DLL is not defined and no desktop CRT library is referenced">;
 def warn_drv_unused_x : Warning<
   "'-x %0' after last input file has no effect">,
   InGroup<UnusedCommandLineArgument>;

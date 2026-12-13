@@ -130,6 +130,18 @@ jobs:
           CLANG=build/bin/clang++ NM=build/bin/llvm-nm \
           OUT_DIR=build-msvc-abi \
             sh wince-smoke/build-msvc-abi-mangle.sh
+      # clang-cl mode for the wince-msvc triple: MSVC spellings
+      # accepted with desktop-MSVC defaults guarded, /link
+      # translation links a real exe/DLL.  Compile+link only,
+      # no sysroot/runtime, so it also runs right after the
+      # clang build.
+      - name: Smoke test (clang-cl mode, wince-msvc)
+        run: |
+          CLANG=build/bin/clang CLANGXX=build/bin/clang++ \
+          NM=build/bin/llvm-nm AR=build/bin/llvm-ar \
+          READOBJ=build/bin/llvm-readobj \
+          OUT_DIR=build-msvc-clang-cl \
+            sh wince-smoke/build-msvc-clang-cl.sh
       # Phase 1a: compiler-rt builtins for armv5te-unknown-wince, built
       # standalone with the just-built clang. CMAKE_SYSTEM_NAME=Windows
       # (COFF/PE); the builtins CMake derives WINCE from the triple and

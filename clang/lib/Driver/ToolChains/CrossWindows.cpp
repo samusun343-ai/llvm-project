@@ -118,9 +118,170 @@ void tools::CrossWindows::Linker::ConstructJob(
   const bool IsWinCE = T.isOSWinCE();
   const bool NoStdLib = Args.hasArg(options::OPT_nostdlib);
   const bool NoStartFiles = Args.hasArg(options::OPT_nostartfiles);
-  const bool NoDefaultLibs = Args.hasArg(options::OPT_nodefaultlibs);
 
-  if (Args.hasArg(options::OPT_shared)) {
+  // clang-cl mode with the WinCE + Microsoft C++ ABI triple:
+  // translate the MSVC linker spellings that reach this
+  // GNU-style (lld MinGW driver) link line.  /LD and /link
+  // /DLL select a DLL, /link options are mapped to their lld
+  // equivalents below, and anything unrecognised is an error
+  // rather than silently dropped.  Desktop-only options with
+  // no WinCE meaning (/DEBUG, /OPT:REF, /INCREMENTAL:NO,
+  // /MANIFEST, /SAFESEH, ...) are claimed and ignored: they
+  // request desktop loader/debug features, not code or library
+  // selection, so ignoring them cannot change what the program
+  // links against.  /SUBSYSTEM values other than windowsce are
+  // rejected: WinCE has no console/windows subsystem split.
+  const bool IsCLWinCE = IsWinCE && D.IsCLMode();
+  bool LinkShared = false;
+  bool LinkNoDefaultLibs = false;
+  ArgStringList LinkLibPathArgs;
+  ArgStringList LinkOverrideArgs;
+  ArgStringList LinkInputArgs;
+  if (IsCLWinCE) {
+    Args.ClaimAllArgs(options::OPT__SLASH_LD);
+    Args.ClaimAllArgs(options::OPT__SLASH_LDd);
+    for (const std::string &Value :
+         Args.getAllArgValues(options::OPT__SLASH_link)) {
+      StringRef S(Value);
+      // GNU-style spellings pass through: -L before the inputs,
+      // everything else with the inputs.
+      if (S.starts_with("-L")) {
+        LinkLibPathArgs.push_back(Args.MakeArgString(S));
+        continue;
+      }
+      if (S.starts_with("-")) {
+        LinkInputArgs.push_back(Args.MakeArgString(S));
+        continue;
+      }
+      if (!S.starts_with("/")) {
+        // Plain input file (foo.lib, foo.obj, path/to/foo.def).
+        LinkInputArgs.push_back(Args.MakeArgString(S));
+        continue;
+      }
+      StringRef Name = S.drop_front();
+      StringRef OptValue;
+      bool HasValue = Name.contains(':');
+      if (HasValue)
+        std::tie(Name, OptValue) = Name.split(':');
+      auto Unsupported = [&]() {
+        D.Diag(diag::err_drv_unsupported_opt_for_target)
+            << S.str() << T.str();
+      };
+      if (Name.equals_insensitive("LIBPATH") && HasValue) {
+        LinkLibPathArgs.push_back(Args.MakeArgString("-L" + OptValue));
+      } else if (Name.equals_insensitive("OUT") && HasValue) {
+        LinkOverrideArgs.push_back("-o");
+        LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("ENTRY") && HasValue) {
+        LinkOverrideArgs.push_back("--entry");
+        LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("IMPLIB") && HasValue) {
+        LinkOverrideArgs.push_back(
+            Args.MakeArgString("--out-implib=" + OptValue));
+      } else if (Name.equals_insensitive("SUBSYSTEM") && HasValue) {
+        StringRef Sub = OptValue.split(',').first;
+        StringRef Ver = OptValue.split(',').second;
+        if (!Sub.equals_insensitive("windowsce")) {
+          Unsupported();
+        } else {
+          LinkOverrideArgs.push_back("--subsystem");
+          LinkOverrideArgs.push_back(Args.MakeArgString(
+              "windowsce:" + (Ver.empty() ? StringRef("6.0") : Ver)));
+        }
+      } else if (Name.equals_insensitive("STACK") && HasValue) {
+        LinkOverrideArgs.push_back("--stack");
+        LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("HEAP") && HasValue) {
+        LinkOverrideArgs.push_back("--heap");
+        LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("BASE") && HasValue) {
+        LinkOverrideArgs.push_back("--image-base");
+        LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("DEF") && HasValue) {
+        LinkInputArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("DEFAULTLIB") && HasValue) {
+        if (OptValue.contains('/') || OptValue.contains('\\')) {
+          LinkInputArgs.push_back(Args.MakeArgString(OptValue));
+        } else {
+          StringRef Lib = OptValue;
+          if (Lib.ends_with_insensitive(".lib"))
+            Lib = Lib.drop_back(4);
+          LinkInputArgs.push_back(Args.MakeArgString("-l" + Lib));
+        }
+      } else if (Name.equals_insensitive("NODEFAULTLIB")) {
+        if (!HasValue) {
+          LinkNoDefaultLibs = true;
+        } else if (OptValue.equals_insensitive("libcmt") ||
+                   OptValue.equals_insensitive("libcmtd") ||
+                   OptValue.equals_insensitive("msvcrt") ||
+                   OptValue.equals_insensitive("msvcrtd") ||
+                   OptValue.equals_insensitive("oldnames")) {
+          // Desktop CRT defaults are never added for WinCE, so
+          // excluding them is already satisfied.
+        } else {
+          D.Diag(diag::warn_drv_unused_argument) << S.str();
+        }
+      } else if (Name.equals_insensitive("DLL")) {
+        LinkShared = true;
+      } else if (Name.equals_insensitive("MACHINE") && HasValue) {
+        if (!OptValue.equals_insensitive("ARM") &&
+            !OptValue.equals_insensitive("THUMB") &&
+            !OptValue.equals_insensitive("ARMNT"))
+          Unsupported();
+      } else if (Name.equals_insensitive("EXPORT") && HasValue) {
+        LinkInputArgs.push_back("--export");
+        LinkInputArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("INCLUDE") && HasValue) {
+        LinkInputArgs.push_back("--undefined");
+        LinkInputArgs.push_back(Args.MakeArgString(OptValue));
+      } else if (Name.equals_insensitive("WHOLEARCHIVE") && HasValue) {
+        LinkInputArgs.push_back("--whole-archive");
+        LinkInputArgs.push_back(Args.MakeArgString(OptValue));
+        LinkInputArgs.push_back("--no-whole-archive");
+      } else if (Name.equals_insensitive("VERBOSE")) {
+        LinkOverrideArgs.push_back("--verbose");
+      } else if (Name.equals_insensitive("DEBUG") ||
+                 Name.equals_insensitive("OPT") ||
+                 Name.equals_insensitive("INCREMENTAL") ||
+                 Name.equals_insensitive("MANIFEST") ||
+                 Name.equals_insensitive("MANIFESTFILE") ||
+                 Name.equals_insensitive("PDB") ||
+                 Name.equals_insensitive("SAFESEH") ||
+                 Name.equals_insensitive("NXCOMPAT") ||
+                 Name.equals_insensitive("DYNAMICBASE") ||
+                 Name.equals_insensitive("LARGEADDRESSAWARE") ||
+                 Name.equals_insensitive("GUARD") ||
+                 Name.equals_insensitive("LTCG") ||
+                 Name.equals_insensitive("RELEASE") ||
+                 Name.equals_insensitive("MAP") ||
+                 Name.equals_insensitive("PROFILE") ||
+                 Name.equals_insensitive("FIXED") ||
+                 Name.equals_insensitive("FORCE") ||
+                 Name.equals_insensitive("VERSION") ||
+                 Name.equals_insensitive("TSAWARE") ||
+                 Name.equals_insensitive("NOLOGO")) {
+        // Claimed and ignored; see the comment above.
+      } else if (S.ends_with_insensitive(".lib") ||
+                 S.ends_with_insensitive(".obj") ||
+                 S.ends_with_insensitive(".def") ||
+                 S.ends_with_insensitive(".a")) {
+        // Absolute POSIX path to an input file, not an option.
+        LinkInputArgs.push_back(Args.MakeArgString(S));
+      } else {
+        Unsupported();
+      }
+    }
+    Args.ClaimAllArgs(options::OPT__SLASH_link);
+  }
+  const bool NoDefaultLibs =
+      Args.hasArg(options::OPT_nodefaultlibs) || LinkNoDefaultLibs;
+  const bool Shared =
+      Args.hasArg(options::OPT_shared) ||
+      (IsCLWinCE && (Args.hasArg(options::OPT__SLASH_LD,
+                                 options::OPT__SLASH_LDd) ||
+                     LinkShared));
+
+  if (Shared) {
     if (IsWinCE) {
       // No leading underscore on ARM WinCE (mainCRTStartup has none
       // either).  Provided by wince-sysroot/crt/crt0_dll.c in
@@ -215,7 +376,7 @@ void tools::CrossWindows::Linker::ConstructJob(
   CmdArgs.push_back("-o");
   CmdArgs.push_back(Output.getFilename());
 
-  if (Args.hasArg(options::OPT_shared) || Args.hasArg(options::OPT_rdynamic)) {
+  if (Shared || Args.hasArg(options::OPT_rdynamic)) {
     SmallString<261> ImpLib(Output.getFilename());
     llvm::sys::path::replace_extension(ImpLib, ".lib");
 
@@ -224,6 +385,9 @@ void tools::CrossWindows::Linker::ConstructJob(
   }
 
   Args.AddAllArgs(CmdArgs, options::OPT_L);
+  // /link /LIBPATH: directories are user library paths, so they
+  // come before the sysroot directories below.
+  CmdArgs.append(LinkLibPathArgs.begin(), LinkLibPathArgs.end());
   TC.AddFilePathLibArgs(Args, CmdArgs);
   if (IsWinCE) {
     // Sysroot library directories after the user's -L paths (user
@@ -236,7 +400,13 @@ void tools::CrossWindows::Linker::ConstructJob(
     CmdArgs.push_back(
         Args.MakeArgString("-L" + TC.getWinCEDeviceLibDir()));
   }
+  // /link overrides (/OUT, /ENTRY, /SUBSYSTEM, /IMPLIB, ...)
+  // come after the defaults above so the last occurrence wins
+  // in lld, and /link input files/libraries come after the
+  // compilation inputs but before the default runtime line.
+  CmdArgs.append(LinkOverrideArgs.begin(), LinkOverrideArgs.end());
   AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
+  CmdArgs.append(LinkInputArgs.begin(), LinkInputArgs.end());
 
   if (IsWinCE) {
     if (!NoStdLib && !NoDefaultLibs) {

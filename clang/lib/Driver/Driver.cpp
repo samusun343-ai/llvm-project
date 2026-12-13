@@ -1597,14 +1597,18 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
 
   if (const Arg *A = Args.getLastArg(options::OPT_target))
     TargetTriple = A->getValue();
-  if (IsCLMode() && llvm::Triple(TargetTriple).isOSWinCE()) {
-    // clang-cl mode injects desktop-MSVC defaults that are wrong
-    // for WinCE (--dependent-lib=libcmt, /GS stack protector,
-    // /EHsc exception enabling) and none of them are guarded for
-    // WinCE yet.  Reject CL mode for WinCE targets instead of
-    // silently producing desktop-flavoured code; the supported
-    // entry point is clang++ --target=armv5te-unknown-wince-msvc
-    // for the Microsoft C++ ABI flavour.
+  if (IsCLMode() && llvm::Triple(TargetTriple).isOSWinCE() &&
+      !llvm::Triple(TargetTriple).isWinCEMSVCEnvironment()) {
+    // clang-cl mode implies the Microsoft C++ ABI, so for WinCE
+    // it is only supported with the opt-in Microsoft-ABI triple
+    // (armv5te-unknown-wince-msvc), where the desktop-MSVC
+    // defaults CL mode would otherwise inject
+    // (--dependent-lib=libcmt, /GS stack protector, /EHsc
+    // exception enabling, _DLL) are guarded in
+    // Clang::AddClangCLArgs and the CrossWindows linker.  CL mode
+    // with the default (Itanium + EHABI) WinCE triple would mix
+    // MSVC spellings with the Itanium ABI, so reject it and make
+    // the user name the flavour explicitly.
     Diag(diag::err_drv_unsupported_opt_for_target)
         << "--driver-mode=cl" << TargetTriple;
   }

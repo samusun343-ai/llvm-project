@@ -5147,6 +5147,53 @@ static void ProcessVSRuntimeLibrary(const ToolChain &TC, const ArgList &Args,
     CmdArgs.push_back("--dependent-lib=softintrin");
 }
 
+// Runtime-library selection for the WinCE + Microsoft C++ ABI
+// flavour (armv5te-unknown-wince-msvc) in clang-cl mode.  WinCE
+// has no desktop CRT split: there is no libcmt/msvcrt/oldnames to
+// name in a --dependent-lib directive (the runtime is the WinCE
+// sysroot archives plus the coredll import library, selected by
+// the CrossWindows link line) and no DLL CRT, so /MD cannot mean
+// what it means on desktop Windows.  Accept the /MT family as
+// the (only) static model, accept /MD with a warning that it is
+// treated as static, and define only the macros that are true
+// on WinCE: _MT always, _DEBUG for the debug variants, never
+// _DLL.
+static void ProcessWinCEMSVCRuntimeLibrary(const Driver &D,
+                                           const ArgList &Args,
+                                           ArgStringList &CmdArgs) {
+  unsigned RTOptionID = options::OPT__SLASH_MT;
+
+  if (Args.hasArg(options::OPT__SLASH_LDd))
+    RTOptionID = options::OPT__SLASH_MTd;
+
+  if (Arg *A = Args.getLastArg(options::OPT__SLASH_M_Group))
+    RTOptionID = A->getOption().getID();
+  Args.ClaimAllArgs(options::OPT__SLASH_M_Group);
+
+  if (Arg *A = Args.getLastArg(options::OPT_fms_runtime_lib_EQ)) {
+    RTOptionID = llvm::StringSwitch<unsigned>(A->getValue())
+                     .Case("static", options::OPT__SLASH_MT)
+                     .Case("static_dbg", options::OPT__SLASH_MTd)
+                     .Case("dll", options::OPT__SLASH_MD)
+                     .Case("dll_dbg", options::OPT__SLASH_MDd)
+                     .Default(options::OPT__SLASH_MT);
+  }
+
+  const bool IsDLLCRT = RTOptionID == options::OPT__SLASH_MD ||
+                        RTOptionID == options::OPT__SLASH_MDd;
+  const bool IsDebugCRT = RTOptionID == options::OPT__SLASH_MTd ||
+                          RTOptionID == options::OPT__SLASH_MDd;
+  if (IsDLLCRT)
+    D.Diag(diag::warn_drv_wince_no_dll_crt)
+        << (RTOptionID == options::OPT__SLASH_MD ? "/MD" : "/MDd");
+
+  CmdArgs.push_back("-D_MT");
+  if (IsDebugCRT)
+    CmdArgs.push_back("-D_DEBUG");
+  if (Args.hasArg(options::OPT_fms_omit_default_lib))
+    CmdArgs.push_back("-D_VC_NODEFAULTLIB");
+}
+
 void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                          const InputInfo &Output, const InputInfoList &Inputs,
                          const ArgList &Args, const char *LinkingOutput) const {
@@ -6770,7 +6817,13 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
       } else
         ImplyVCPPCVer = true;
     }
-    else if (IsWindowsMSVC)
+    else if (IsWindowsMSVC ||
+             (IsWinCEMSVC && D.IsCLMode() &&
+              Args.hasArg(options::OPT__SLASH_std)))
+      // clang-cl /std:c++NN for WinCE + Microsoft C++ ABI.  Only
+      // when /std is actually given: without it the flavour
+      // keeps the ordinary clang C++ default instead of the
+      // desktop-MSVC c++11/c++14 defaulting below.
       ImplyVCPPCXXVer = true;
 
     if (IsSYCL && types::isCXX(InputType) &&
@@ -7588,11 +7641,20 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
                    IsWindowsMSVC || IsUEFI || RawTriple.isOSWinCE()))
     CmdArgs.push_back("-fms-extensions");
 
-  // -fms-compatibility=0 is default.
+  // -fms-compatibility=0 is default.  Exceptions: desktop MSVC,
+  // and clang-cl mode with the WinCE + Microsoft C++ ABI triple,
+  // where choosing CL mode is itself the opt-in to MSVC
+  // compatibility semantics.  This does not define _MSC_VER by
+  // itself: that still requires an explicit
+  // -fms-compatibility-version / -fmsc-version, so no desktop
+  // Visual C version is invented for a CE-generation target.
+  // The non-CL clang++ entry point for the same triple keeps
+  // the Phase 1 default (no MSVC compatibility).
   bool IsMSVCCompat = Args.hasFlag(
       options::OPT_fms_compatibility, options::OPT_fno_ms_compatibility,
-      (IsWindowsMSVC && Args.hasFlag(options::OPT_fms_extensions,
-                                     options::OPT_fno_ms_extensions, true)));
+      ((IsWindowsMSVC || (IsWinCEMSVC && D.IsCLMode())) &&
+       Args.hasFlag(options::OPT_fms_extensions,
+                    options::OPT_fno_ms_extensions, true)));
   if (IsMSVCCompat) {
     CmdArgs.push_back("-fms-compatibility");
     if (!types::isCXX(Input.getType()) &&
@@ -7658,9 +7720,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   if (auto MSAnonOpt = MSAnonymousStructsOptionToUseOrNull(Args))
     CmdArgs.push_back(MSAnonOpt);
 
-  if (Triple.isWindowsMSVCEnvironment() && !D.IsCLMode() &&
-      Args.hasArg(options::OPT_fms_runtime_lib_EQ))
-    ProcessVSRuntimeLibrary(getToolChain(), Args, CmdArgs);
+  if (!D.IsCLMode() && Args.hasArg(options::OPT_fms_runtime_lib_EQ)) {
+    if (Triple.isWindowsMSVCEnvironment())
+      ProcessVSRuntimeLibrary(getToolChain(), Args, CmdArgs);
+    else if (IsWinCEMSVC)
+      ProcessWinCEMSVCRuntimeLibrary(D, Args, CmdArgs);
+  }
 
   // Handle -fgcc-version, if present.
   VersionTuple GNUCVer;
@@ -8902,8 +8967,22 @@ static EHFlags parseClangCLEHFlags(const Driver &D, const ArgList &Args,
 void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
                            ArgStringList &CmdArgs) const {
   bool isNVPTX = getToolChain().getTriple().isNVPTX();
+  // WinCE + Microsoft C++ ABI flavour
+  // (armv5te-unknown-wince-msvc): clang-cl spellings are
+  // accepted, but the desktop-MSVC defaults behind several of
+  // them do not exist on WinCE and are guarded below (no
+  // --dependent-lib=libcmt/msvcrt/oldnames, no /GS stack
+  // protector, no exception/RTTI enabling).  The default
+  // Itanium WinCE triple never reaches here in CL mode; the
+  // driver rejects that combination in BuildCompilation.
+  const bool IsWinCEMSVC =
+      getToolChain().getTriple().isWinCEMSVCEnvironment();
+  const Driver &D = getToolChain().getDriver();
 
-  ProcessVSRuntimeLibrary(getToolChain(), Args, CmdArgs);
+  if (IsWinCEMSVC)
+    ProcessWinCEMSVCRuntimeLibrary(D, Args, CmdArgs);
+  else
+    ProcessVSRuntimeLibrary(getToolChain(), Args, CmdArgs);
 
   if (Arg *ShowIncludes =
           Args.getLastArg(options::OPT__SLASH_showIncludes,
@@ -8914,30 +8993,63 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   }
 
   // This controls whether or not we emit RTTI data for polymorphic types.
+  // WinCE + Microsoft C++ ABI has no RTTI runtime yet (exceptions
+  // and RTTI default off in ConstructJob), so /GR- is accepted
+  // and explicit /GR is rejected instead of silently leaving
+  // RTTI on.
+  if (IsWinCEMSVC) {
+    if (const Arg *A =
+            Args.getLastArg(options::OPT__SLASH_GR, options::OPT__SLASH_GR_);
+        A && A->getOption().matches(options::OPT__SLASH_GR))
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << "/GR" << getToolChain().getTripleString();
+  }
   if (Args.hasFlag(options::OPT__SLASH_GR_, options::OPT__SLASH_GR,
                    /*Default=*/false))
     CmdArgs.push_back("-fno-rtti-data");
 
   // This controls whether or not we emit stack-protector instrumentation.
-  // In MSVC, Buffer Security Check (/GS) is on by default.
-  if (!isNVPTX && Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
-                               /*Default=*/true)) {
+  // In MSVC, Buffer Security Check (/GS) is on by default.  WinCE
+  // has no __security_cookie runtime, so there /GS defaults off
+  // (/GS- is accepted) and explicit /GS is rejected rather than
+  // emitting references nothing can satisfy.
+  if (IsWinCEMSVC) {
+    if (const Arg *A =
+            Args.getLastArg(options::OPT__SLASH_GS, options::OPT__SLASH_GS_);
+        A && A->getOption().matches(options::OPT__SLASH_GS))
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << "/GS" << getToolChain().getTripleString();
+  } else if (!isNVPTX &&
+             Args.hasFlag(options::OPT__SLASH_GS, options::OPT__SLASH_GS_,
+                          /*Default=*/true)) {
     CmdArgs.push_back("-stack-protector");
     CmdArgs.push_back(Args.MakeArgString(Twine(LangOptions::SSPStrong)));
   }
 
-  const Driver &D = getToolChain().getDriver();
-
   bool IsWindowsMSVC = getToolChain().getTriple().isWindowsMSVCEnvironment();
-  EHFlags EH = parseClangCLEHFlags(D, Args, IsWindowsMSVC);
-  if (!isNVPTX && (EH.Synch || EH.Asynch)) {
+  // Pass IsWinCEMSVC as well so /EHa is parsed as enabling (and
+  // then rejected below) instead of warned as unused.
+  EHFlags EH = parseClangCLEHFlags(D, Args, IsWindowsMSVC || IsWinCEMSVC);
+  if (IsWinCEMSVC && (EH.Synch || EH.Asynch)) {
+    // Microsoft-ABI exceptions are SEH-based and WinCE has no
+    // such runtime yet; enabling them would mix an EHABI/GNU
+    // personality with Microsoft throw generation.  Reject
+    // /EHsc, /EHs, /EHa and /GX; the disabling forms
+    // (/EHs-c-, /EHc-, /EHa-, /GX-) are accepted and match the
+    // exceptions-off default.
+    const Arg *A =
+        Args.getLastArg(options::OPT__SLASH_EH, options::OPT__SLASH_GX);
+    D.Diag(diag::err_drv_unsupported_opt_for_target)
+        << (A ? A->getAsString(Args) : std::string("/EH"))
+        << getToolChain().getTripleString();
+  } else if (!isNVPTX && (EH.Synch || EH.Asynch)) {
     if (types::isCXX(InputType))
       CmdArgs.push_back("-fcxx-exceptions");
     CmdArgs.push_back("-fexceptions");
     if (EH.Asynch)
       CmdArgs.push_back("-fasync-exceptions");
   }
-  if (types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)
+  if (!IsWinCEMSVC && types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)
     CmdArgs.push_back("-fexternc-nounwind");
 
   // /EP should expand to -E -P.

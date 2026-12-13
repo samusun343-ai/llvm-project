@@ -86,8 +86,7 @@
 
 // Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc):
 // exceptions and RTTI default off (no SEH/RTTI runtime for WinCE
-// yet), explicit enabling is rejected, and clang-cl mode is
-// rejected for WinCE targets.  Exceptions are off by omission:
+// yet) and explicit enabling is rejected.  Exceptions are off by omission:
 // -fno-exceptions/-fno-cxx-exceptions are driver-only spellings
 // that cc1 would reject as unknown, so neither the enabling nor
 // the disabling form may reach cc1.
@@ -108,7 +107,71 @@
 // RUN:   -frtti -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-RTTI
 // CHECK-MSVC-ABI-RTTI: unsupported option '-frtti' for target 'armv5te-unknown-wince-msvc'
+// clang-cl mode with the wince-msvc triple: MSVC spellings are
+// accepted (/EHs-c-, /GR-, /GS-, /MT) but desktop-MSVC defaults
+// must not leak in (no --dependent-lib=libcmt/msvcrt/oldnames,
+// no _DLL, no /GS stack protector, no exception enabling).
+// -fms-compatibility defaults on in CL mode; _MSC_VER is still
+// not invented (no -fms-compatibility-version is passed).
+// RUN: %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc \
+// RUN:   /EHs-c- /GR- /GS- /MT /std:c++17 -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-MSVC \
+// RUN:       --implicit-check-not="dependent-lib" \
+// RUN:       --implicit-check-not="libcmt" \
+// RUN:       --implicit-check-not="msvcrt" \
+// RUN:       --implicit-check-not="oldnames" \
+// RUN:       --implicit-check-not='"-D_DLL"' \
+// RUN:       --implicit-check-not='"-stack-protector"' \
+// RUN:       --implicit-check-not='"-fexceptions"' \
+// RUN:       --implicit-check-not='"-fcxx-exceptions"' \
+// RUN:       --implicit-check-not="-fms-compatibility-version"
+// CHECK-CL-MSVC: "-D_MT"
+// CHECK-CL-MSVC: "-fno-rtti" "-fno-rtti-data"
+// CHECK-CL-MSVC: "-fms-compatibility"
+// CHECK-CL-MSVC: "-std=c++17"
+// CHECK-CL-MSVC: "-fno-threadsafe-statics"
+// Enabling exceptions/RTTI/GS through CL spellings is rejected.
 // RUN: not %clang --driver-mode=cl -### -c \
-// RUN:   --target=armv5te-unknown-wince-msvc %s 2>&1 \
+// RUN:   --target=armv5te-unknown-wince-msvc /EHsc -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-EHSC
+// CHECK-CL-EHSC: unsupported option '/EHsc' for target 'armv5te-unknown-wince-msvc'
+// RUN: not %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc /GR -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-GR
+// CHECK-CL-GR: unsupported option '/GR' for target 'armv5te-unknown-wince-msvc'
+// RUN: not %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc /GS -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-GS
+// CHECK-CL-GS: unsupported option '/GS' for target 'armv5te-unknown-wince-msvc'
+// /MD warns instead of defining _DLL or naming msvcrt.
+// RUN: %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc /MD -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-MD \
+// RUN:       --implicit-check-not='"-D_DLL"' \
+// RUN:       --implicit-check-not="dependent-lib"
+// CHECK-CL-MD: '/MD' treated as the static runtime model: WinCE has no DLL CRT
+// /link options are translated to the lld MinGW-driver line.
+// RUN: %clang --driver-mode=cl -### \
+// RUN:   --target=armv5te-unknown-wince-msvc \
+// RUN:   /clang:-nostdlib /clang:-nostartfiles /clang:-fuse-ld=lld \
+// RUN:   %s /link /LIBPATH:/wince-libs /DEFAULTLIB:clhelper \
+// RUN:   /ENTRY:cl_entry /SUBSYSTEM:windowsce /OUT:cl.exe 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-LINK
+// CHECK-CL-LINK: "-L/wince-libs"
+// CHECK-CL-LINK: "-o" "cl.exe" "--entry" "cl_entry" "--subsystem" "windowsce:6.0"
+// CHECK-CL-LINK: "-lclhelper"
+// Desktop subsystem values are rejected, not mapped.
+// RUN: not %clang --driver-mode=cl -### \
+// RUN:   --target=armv5te-unknown-wince-msvc \
+// RUN:   /clang:-nostdlib /clang:-nostartfiles /clang:-fuse-ld=lld \
+// RUN:   %s /link /SUBSYSTEM:console 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-SUBSYSTEM
+// CHECK-CL-SUBSYSTEM: unsupported option '/SUBSYSTEM:console' for target 'armv5te-unknown-wince-msvc'
+// clang-cl with the default Itanium WinCE triple stays rejected:
+// CL mode implies the Microsoft ABI, so the flavour must be
+// named explicitly.
+// RUN: not %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-WINCE
-// CHECK-CL-WINCE: unsupported option '--driver-mode=cl' for target 'armv5te-unknown-wince-msvc'
+// CHECK-CL-WINCE: unsupported option '--driver-mode=cl' for target 'armv5te-unknown-wince'

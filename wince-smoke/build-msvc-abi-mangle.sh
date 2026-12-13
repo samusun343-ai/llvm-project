@@ -4,9 +4,11 @@
 # verify Microsoft mangling + Microsoft record layout, with
 # exceptions/RTTI defaulted off by the driver.  Compile-only: no
 # sysroot, no runtime, no link.  Also verifies the negative
-# cases (explicit -fexceptions/-frtti and clang-cl mode are
-# rejected) and the control case (default WinCE triple still
-# produces Itanium names).
+# cases (explicit -fexceptions/-frtti are rejected, as is
+# clang-cl mode with the default triple) and the control case
+# (default WinCE triple still produces Itanium names).
+# clang-cl mode with the wince-msvc triple is covered by
+# build-msvc-clang-cl.sh.
 #
 # Inputs (environment, defaults match the CI layout):
 #   CLANG   just-built clang++ (default: build/bin/clang++)
@@ -117,12 +119,14 @@ for opt in -fexceptions -fcxx-exceptions -fasync-exceptions -frtti; do
     fail "rejection diagnostic for $opt missing"
 done
 
-# clang-cl mode + WinCE triple is rejected (entry point is
-# clang++ --target=...-msvc).
+# clang-cl mode is supported for the wince-msvc triple (see
+# build-msvc-clang-cl.sh) but still rejected for the default
+# Itanium WinCE triple: CL mode implies the Microsoft ABI, so
+# the flavour must be named explicitly.
 # shellcheck disable=SC2086
-if "$CLANG" --driver-mode=cl $MSVC_TARGET -nostdlibinc -nostdinc++ \
+if "$CLANG" --driver-mode=cl $DEFAULT_TARGET -nostdlibinc -nostdinc++ \
      -c "$SRC" -o "$OUT_DIR/negative-cl.o" 2> "$OUT_DIR/negative-cl.txt"; then
-  fail "clang-cl mode must be rejected for WinCE targets"
+  fail "clang-cl mode must be rejected for the default WinCE triple"
 fi
 cat "$OUT_DIR/negative-cl.txt"
 grep -Fq "unsupported option '--driver-mode=cl' for target" \
