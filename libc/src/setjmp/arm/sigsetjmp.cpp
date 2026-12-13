@@ -35,6 +35,7 @@ LLVM_LIBC_FUNCTION(int, sigsetjmp,
       bne .Ldosave
       ldr r3, .Lsetjmp_addr
       bx r3
+      .balign 4
 .Lsetjmp_addr:
       .word %c[setjmp]
 .Ldosave:
@@ -50,6 +51,7 @@ LLVM_LIBC_FUNCTION(int, sigsetjmp,
       ldr r4, [r0, #%c[extra]]
       ldr r3, .Lepilogue_addr
       bx r3
+      .balign 4
 .Lepilogue_addr:
       .word %c[epilogue]
   )" ::[retaddr] "i"(offsetof(__jmp_buf, sig_retaddr)),
