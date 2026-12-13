@@ -81,6 +81,16 @@ static int append_line(const char *line) {
   return rc == EOF ? -1 : 0;
 }
 
+
+/* Stage line per check so a QEMU hang/fail localises to one check
+ * (the DONE line alone did not, artifact25). */
+static void stage_line(const char *name) {
+  char line[96];
+  snprintf(line, sizeof(line), "LIBC-L3-LLVM stage %s fail_mask=0x%x\n", name,
+           fail_mask);
+  append_line(line);
+}
+
 static void atexit_trailer(void) {
   char line[64];
   snprintf(line, sizeof(line), "LIBC-L3-LLVM DONE pass=%d fail_mask=0x%x\n",
@@ -561,17 +571,29 @@ int main(void) {
     fail_mask |= CHK_DIR;
 
   check_open_io();
+  stage_line("check_open_io");
   check_stat();
+  stage_line("check_stat");
   check_dir();
+  stage_line("check_dir");
   check_dup_fcntl();
+  stage_line("check_dup_fcntl");
   check_locks();
+  stage_line("check_locks");
   check_trash();
+  stage_line("check_trash");
   check_cwd();
+  stage_line("check_cwd");
   check_trunc_sync_time();
+  stage_line("check_trunc_sync_time");
   check_misc();
+  stage_line("check_misc");
   check_mmap();
+  stage_line("check_mmap");
   check_dlopen();
+  stage_line("check_dlopen");
   check_tmp();
+  stage_line("check_tmp");
 
   char line[96];
   snprintf(line, sizeof(line), "LIBC-L3-LLVM checks done fail_mask=0x%x\n",

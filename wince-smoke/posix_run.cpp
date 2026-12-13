@@ -68,6 +68,7 @@ static unsigned fail_mask;
 static void check(unsigned bit, const char *name, bool ok) {
   std::fprintf(out, "POSIX %s %s errno=%d\n", name, ok ? "ok" : "FAIL",
                errno);
+  std::fflush(out);
   if (!ok)
     fail_mask |= bit;
 }
