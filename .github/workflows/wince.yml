@@ -1190,6 +1190,21 @@ jobs:
             | tee hello-thumb-llvm-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[13579BDFbdf]$" \
             hello-thumb-llvm-readobj.txt
+      - name: Package toolchain for local use
+        run: |
+          set -x
+          mkdir -p toolchain/bin toolchain/lib
+          for b in clang clang++ lld ld.lld llvm-dlltool llvm-ar llvm-nm llvm-readobj llvm-objdump llvm-lib; do
+            [ -e "build/bin/$b" ] && cp -L "build/bin/$b" toolchain/bin/ || true
+          done
+          cp -r build/lib/clang toolchain/lib/ 2>/dev/null || true
+          cp -r build-sysroot-llvm toolchain/armv5te-unknown-wince
+          tar -czf wince-toolchain.tar.gz toolchain
+          ls -lh wince-toolchain.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wince-toolchain
+          path: wince-toolchain.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: wince-smoke
