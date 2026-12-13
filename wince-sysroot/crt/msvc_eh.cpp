@@ -119,6 +119,19 @@ struct UnwindControlBlock {
 
 extern "C" UnwindReasonCode _Unwind_RaiseException(UnwindControlBlock *);
 extern "C" void _Unwind_Resume(UnwindControlBlock *);
+// libunwind's frame stepper for EHABI personalities: interprets
+// this frame's unwind opcodes and advances the VRS to the
+// caller.  EHABI 7.3/7.4 require the personality itself to do
+// this before returning URC_CONTINUE_UNWIND -- libunwind's
+// phase 1/2 loops call the personality again on whatever frame
+// the VRS then describes, so returning CONTINUE without
+// stepping re-presents the same frame forever (the QEMU wedge
+// on every throw that crossed a cleanup or non-matching frame;
+// a handler in the throwing frame itself worked).  This is
+// exactly what libc++abi's __gxx_personality_v0 does through
+// its continue_unwind helper.
+extern "C" UnwindReasonCode __gnu_unwind_frame(UnwindControlBlock *,
+                                                UnwindContext *);
 extern "C" unsigned int _Unwind_GetLanguageSpecificData(UnwindContext *);
 extern "C" unsigned int _Unwind_GetRegionStart(UnwindContext *);
 extern "C" int _Unwind_VRS_Get(UnwindContext *, int, unsigned int, int,
@@ -439,6 +452,17 @@ __wince_msvc_personality_v0(UnwindState state, UnwindControlBlock *unwind,
                         _Unwind_GetRegionStart(context));
   ScanResult scan = scanLsda(lsda, ip, header);
 
+  // Step the VRS to the caller frame, then tell libunwind to
+  // keep going (see __gnu_unwind_frame above).  End of stack
+  // and step failure propagate as-is, matching
+  // __gxx_personality_v0: phase 1 turns them into a fatal
+  // phase-1 error, which _CxxThrowException turns into
+  // terminate for an uncaught exception.
+  auto continueUnwind = [unwind, context]() {
+    UnwindReasonCode stepped = __gnu_unwind_frame(unwind, context);
+    return stepped == URC_NO_REASON ? URC_CONTINUE_UNWIND : stepped;
+  };
+
   switch (state & US_ACTION_MASK) {
   case US_VIRTUAL_UNWIND_FRAME:
     // Phase 1: report whether this frame handles the exception.
@@ -449,12 +473,12 @@ __wince_msvc_personality_v0(UnwindState state, UnwindControlBlock *unwind,
       unwind->barrierCache.sp = getGR(context, 13);
       return URC_HANDLER_FOUND;
     }
-    return URC_CONTINUE_UNWIND;
+    return continueUnwind();
   case US_UNWIND_FRAME_STARTING:
     // Phase 2, first visit: land if there is a handler or a
     // cleanup to run in this frame.
     if (!scan.landingPad)
-      return URC_CONTINUE_UNWIND;
+      return continueUnwind();
     if (header && scan.matched) {
       header->matched = scan.matched;
       header->adjustedPtr = adjustForMatch(header, scan.matched);
@@ -465,8 +489,9 @@ __wince_msvc_personality_v0(UnwindState state, UnwindControlBlock *unwind,
     return URC_INSTALL_CONTEXT;
   case US_UNWIND_FRAME_RESUME:
     // Phase 2 after a cleanup in this frame resumed unwinding:
-    // nothing more to do here.
-    return URC_CONTINUE_UNWIND;
+    // nothing more to do here, but the VRS still describes
+    // this frame, so step to the caller before continuing.
+    return continueUnwind();
   default:
     return URC_FAILURE;
   }

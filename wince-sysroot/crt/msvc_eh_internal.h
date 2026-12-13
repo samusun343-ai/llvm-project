@@ -48,7 +48,16 @@ struct CatchableType {
 
 struct CatchableTypeArray {
   int numEntries;
-  const CatchableType *const *entries;
+  // Inline array of numEntries pointers, NOT a pointer to an
+  // array: MicrosoftCXXABI::getCatchableTypeArrayType emits
+  // { int, [N x ptr] } and ThrowInfo points at that object.
+  // Declaring this as a pointer made entries[0] dereference
+  // the first CatchableType's flags word as an address, so
+  // every throw faulted in copyExceptionObject before
+  // unwinding even started (QEMU wedge, 2026-12-14; the host
+  // fake test hand-built the pointer form and so agreed with
+  // the wrong layout).
+  const CatchableType *const entries[1]; // numEntries in the real object
 };
 
 struct ThrowInfo {

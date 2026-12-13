@@ -85,6 +85,16 @@ extern "C" int _Unwind_RaiseException(void *unwind) {
   return 5; // _URC_END_OF_STACK: no handler in the fake world
 }
 extern "C" void _Unwind_Resume(void *) {}
+// The personality must step the VRS to the caller before
+// returning CONTINUE (EHABI 7.3/7.4); count the steps so the
+// checks below can verify every CONTINUE path stepped --
+// without it libunwind re-presents the same frame forever
+// (the on-device throw wedge).
+static int unwindFrameSteps;
+extern "C" int __gnu_unwind_frame(void *, void *) {
+  ++unwindFrameSteps;
+  return 0; // _URC_OK
+}
 extern "C" unsigned _Unwind_GetLanguageSpecificData(void *context) {
   return static_cast<FakeContext *>(context)->lsda;
 }
@@ -105,6 +115,19 @@ extern "C" int _Unwind_VRS_Set(void *context, int, unsigned reg, int,
 }
 
 // ---- test scaffolding ----
+// The real CatchableTypeArray is { int, [N x ptr] } with the
+// entries inline (MicrosoftCXXABI::getCatchableTypeArrayType);
+// hand-build exactly that layout.  (An earlier version of
+// this test built a pointer-to-array, matching a wrong
+// runtime struct declaration, and every real throw faulted
+// on device while this test passed.)
+template <int N> struct FakeCatchableTypeArray {
+  int numEntries;
+  const CatchableType *entries[N];
+  const CatchableTypeArray *get() const {
+    return reinterpret_cast<const CatchableTypeArray *>(this);
+  }
+};
 static int failures;
 static void check(bool ok, const char *what) {
   if (!ok) {
@@ -232,9 +255,8 @@ int main() {
   // ---- scalar throw, matching catch ----
   {
     CatchableType entry{1, intTd.get(), 0, -1, 0, 4, nullptr};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, nullptr, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, nullptr, nullptr, array.get()};
     int value = 42;
     void *unwind = throwAndCapture(&value, &info);
     check(__uncaught_exceptions() == 1, "uncaught count after throw");
@@ -261,9 +283,8 @@ int main() {
   // ---- non-matching catch, no cleanup: pass through ----
   {
     CatchableType entry{1, intTd.get(), 0, -1, 0, 4, nullptr};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, nullptr, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, nullptr, nullptr, array.get()};
     int value = 1;
     void *unwind = throwAndCapture(&value, &info);
     unsigned char actions[] = {1, 0};
@@ -283,9 +304,8 @@ int main() {
   // ---- non-matching catch with cleanup action: land, selector 0 ----
   {
     CatchableType entry{1, intTd.get(), 0, -1, 0, 4, nullptr};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, nullptr, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, nullptr, nullptr, array.get()};
     int value = 1;
     void *unwind = throwAndCapture(&value, &info);
     // (typeIndex 1, next +2) then (typeIndex 0 = cleanup, next 0)
@@ -307,9 +327,8 @@ int main() {
   {
     CatchableType entry{0, errorTd.get(), 0, -1, 0, 16,
                         reinterpret_cast<void *>(&fakeCopyCtor)};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, &fakeCleanup, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, &fakeCleanup, nullptr, array.get()};
     char object[16] = {7};
     cleanupCalls = 0;
     copyCalls = 0;
@@ -333,9 +352,8 @@ int main() {
     // Same catch(...) LSDA, foreign exception class: cleanups
     // only, never caught.
     CatchableType entry{1, intTd.get(), 0, -1, 0, 4, nullptr};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, nullptr, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, nullptr, nullptr, array.get()};
     int value = 3;
     void *unwind = throwAndCapture(&value, &info);
     std::memcpy(unwind, "GNUCC++\0", 8); // foreign class
@@ -357,9 +375,8 @@ int main() {
   {
     CatchableType derived{0, errorTd.get(), 0, -1, 0, 16, nullptr};
     CatchableType base{0, baseTd.get(), 8, -1, 0, 8, nullptr};
-    const CatchableType *entries[] = {&derived, &base};
-    CatchableTypeArray array{2, entries};
-    ThrowInfo info{0, &fakeCleanup, nullptr, &array};
+    FakeCatchableTypeArray<2> array{2, {&derived, &base}};
+    ThrowInfo info{0, &fakeCleanup, nullptr, array.get()};
     int object[4] = {10, 11, 12, 13};
     cleanupCalls = 0;
     void *unwind = throwAndCapture(object, &info);
@@ -383,9 +400,8 @@ int main() {
                           static_cast<int>(sizeof(void *)), nullptr};
     CatchableType rightPtr{1, rightPtrTd.get(), 8, -1, 0,
                            static_cast<int>(sizeof(void *)), nullptr};
-    const CatchableType *entries[] = {&bothPtr, &rightPtr};
-    CatchableTypeArray array{2, entries};
-    ThrowInfo info{0, nullptr, nullptr, &array};
+    FakeCatchableTypeArray<2> array{2, {&bothPtr, &rightPtr}};
+    ThrowInfo info{0, nullptr, nullptr, array.get()};
     int pointee[4] = {20, 21, 22, 23};
     void *pointer = pointee;
     void *unwind = throwAndCapture(&pointer, &info);
@@ -412,9 +428,8 @@ int main() {
     static FakeTypeDescriptor vbaseTd(".?AVVBase@@");
     CatchableType derived{0, errorTd.get(), 0, -1, 0, 32, nullptr};
     CatchableType vbase{4, vbaseTd.get(), 4, 8, 4, 8, nullptr};
-    const CatchableType *entries[] = {&derived, &vbase};
-    CatchableTypeArray array{2, entries};
-    ThrowInfo info{0, &fakeCleanup, nullptr, &array};
+    FakeCatchableTypeArray<2> array{2, {&derived, &vbase}};
+    ThrowInfo info{0, &fakeCleanup, nullptr, array.get()};
     static const int vbtable[2] = {0, 16};
     int object[8] = {0};
     *reinterpret_cast<const int **>(reinterpret_cast<char *>(object) + 8) =
@@ -441,9 +456,8 @@ int main() {
   // ---- rethrow reference counting ----
   {
     CatchableType entry{0, errorTd.get(), 0, -1, 0, 16, nullptr};
-    const CatchableType *entries[] = {&entry};
-    CatchableTypeArray array{1, entries};
-    ThrowInfo info{0, &fakeCleanup, nullptr, &array};
+    FakeCatchableTypeArray<1> array{1, {&entry}};
+    ThrowInfo info{0, &fakeCleanup, nullptr, array.get()};
     char object[16] = {9};
     cleanupCalls = 0;
     void *unwind = throwAndCapture(object, &info);
@@ -621,6 +635,12 @@ int main() {
         },
         "unexpected handler returning terminates");
   }
+
+  // Every CONTINUE above must have stepped the frame (the
+  // non-matching, foreign and cleanup-resume paths all go
+  // through __gnu_unwind_frame); zero steps is the on-device
+  // infinite-loop wedge.
+  check(unwindFrameSteps > 0, "CONTINUE paths step the frame");
 
   if (failures) {
     std::printf("msvc-eh-host: %d failure(s)\n", failures);
