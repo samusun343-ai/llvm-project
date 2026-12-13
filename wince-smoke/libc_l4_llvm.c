@@ -425,6 +425,8 @@ static void *tls_fn(void *arg) {
     char *tls_buf_ptr = tls_buf;
     append_line("LIBC-L4-LLVM tls_fn tls_buf addr done\n");
     char local_buf[64];
+    snprintf(local_buf, sizeof(local_buf), "thread-x");
+    append_line("LIBC-L4-LLVM tls_fn snprintf noconv done\n");
     snprintf(local_buf, sizeof(local_buf), "thread-%ld", id);
     append_line("LIBC-L4-LLVM tls_fn snprintf local done\n");
     memcpy(tls_buf_ptr, local_buf, sizeof(local_buf));

@@ -418,6 +418,24 @@ static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
    * artifact41 found exactly one foreign base (0x90000, plausibly
    * the exe itself in its slot) but the byte compare failed. */
   __wince_unwind_hub_debug[33] = (unsigned)candidate;
+  {
+    WINCE_MEMORY_BASIC_INFORMATION ci;
+    if (VirtualQuery((const void *)candidate, &ci, sizeof(ci)) != 0) {
+      __wince_unwind_hub_debug[42] = (unsigned)(uintptr_t)ci.base_address;
+      __wince_unwind_hub_debug[43] = (unsigned)ci.region_size;
+      __wince_unwind_hub_debug[44] = (unsigned)ci.state;
+      __wince_unwind_hub_debug[45] = (unsigned)ci.protect;
+      __wince_unwind_hub_debug[46] = (unsigned)ci.type;
+    }
+    WINCE_MEMORY_BASIC_INFORMATION fi;
+    if (VirtualQuery((const void *)fn_addr, &fi, sizeof(fi)) != 0) {
+      __wince_unwind_hub_debug[47] = (unsigned)(uintptr_t)fi.base_address;
+      __wince_unwind_hub_debug[48] = (unsigned)fi.region_size;
+      __wince_unwind_hub_debug[49] = (unsigned)fi.state;
+      __wince_unwind_hub_debug[50] = (unsigned)fi.protect;
+      __wince_unwind_hub_debug[51] = (unsigned)fi.type;
+    }
+  }
   for (unsigned i = 0; i < 16; i += 4)
     __wince_unwind_hub_debug[34 + i / 4] =
         (unsigned)mem[i] | ((unsigned)mem[i + 1] << 8) |
@@ -520,6 +538,20 @@ static void discover_hub(void) {
         continue;
       }
       uintptr_t alloc_base = (uintptr_t)cand_info.allocation_base;
+      if (candidate >= 0x400000 && candidate < 0x500000 &&
+          __wince_unwind_hub_debug[52] == 0) {
+        __wince_unwind_hub_debug[52] = (unsigned)candidate;
+        __wince_unwind_hub_debug[53] = (unsigned)alloc_base;
+        __wince_unwind_hub_debug[54] = (unsigned)cand_info.type;
+        __wince_unwind_hub_debug[55] = (unsigned)cand_info.state;
+      }
+      if (candidate >= 0x40000000 && candidate < 0x42000000 &&
+          __wince_unwind_hub_debug[56] == 0) {
+        __wince_unwind_hub_debug[56] = (unsigned)candidate;
+        __wince_unwind_hub_debug[57] = (unsigned)alloc_base;
+        __wince_unwind_hub_debug[58] = (unsigned)cand_info.type;
+        __wince_unwind_hub_debug[59] = (unsigned)cand_info.state;
+      }
       if (alloc_base == 0 || alloc_base == own_base ||
           cand_info.type != 0x1000000u /* MEM_IMAGE */)
         continue;
