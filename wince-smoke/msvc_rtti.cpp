@@ -78,6 +78,18 @@ extern "C" void *malloc(__SIZE_TYPE__ size) {
 
 extern "C" void free(void *) {}
 
+// calloc: the emutls control for the exception runtime's
+// per-thread state references it (msvc_eh.o, pulled in since
+// E3).  Defined after memset below via a forward declaration
+// of the stub heap allocator pattern used there.
+extern "C" void *memset(void *dst, int c, __SIZE_TYPE__ n);
+extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size) {
+  void *p = malloc(n * size);
+  if (p)
+    memset(p, 0, n * size);
+  return p;
+}
+
 extern "C" void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
   char *d = static_cast<char *>(dst);
   const char *s = static_cast<const char *>(src);
