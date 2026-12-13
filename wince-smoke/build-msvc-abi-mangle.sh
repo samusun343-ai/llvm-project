@@ -2,13 +2,14 @@
 # Microsoft C++ ABI Phase 1 smoke (design/msvc-abi.md): compile
 # msvc_abi_mangle.cpp for --target=armv5te-unknown-wince-msvc and
 # verify Microsoft mangling + Microsoft record layout, with
-# exceptions defaulted off by the driver and RTTI defaulted on
-# (stage R1, design/msvc-eh-rtti.md; the RTTI runtime itself is
-# covered by build-msvc-rtti.sh).  Compile-only: no sysroot, no
-# runtime, no link.  Also verifies the negative cases (explicit
-# -fexceptions is rejected, as is clang-cl mode with the default
-# triple) and the control case (default WinCE triple still
-# produces Itanium names).
+# exceptions and RTTI defaulted on by the driver (stages R1/E1,
+# design/msvc-eh-rtti.md; the RTTI runtime is covered by
+# build-msvc-rtti.sh, the exception runtime by
+# build-msvc-eh.sh).  Compile-only: no sysroot, no runtime, no
+# link.  Also verifies the negative cases (-fasync-exceptions
+# and -fseh-exceptions are rejected, as is clang-cl mode with
+# the default triple) and the control case (default WinCE
+# triple still produces Itanium names).
 # clang-cl mode with the wince-msvc triple is covered by
 # build-msvc-clang-cl.sh.
 #
@@ -69,25 +70,25 @@ for bad in '_ZN' '__cxa_' '_CxxThrowException' '_Init_thread' \
 done
 
 # Driver defaults must reach cc1.  Threadsafe-statics are
-# disabled with an explicit cc1 flag; exceptions are disabled by
-# omission, because -fno-exceptions/-fno-cxx-exceptions are
-# driver-only spellings that cc1 rejects as unknown (their
-# NegFlag has no CC1Option), so assert the enabling forms are
-# absent instead.  RTTI defaults on, so neither -fno-rtti nor
+# disabled with an explicit cc1 flag; C++ exceptions default on
+# (stage E1, EHABI transport), so -fexceptions and
+# -fcxx-exceptions must appear and their negative forms must
+# not.  RTTI defaults on, so neither -fno-rtti nor
 # -fno-rtti-data may appear.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ -### \
   -c "$SRC" -o "$OUT_DIR/unused.o" 2> "$OUT_DIR/msvc-abi-driver.txt" || true
 cat "$OUT_DIR/msvc-abi-driver.txt"
-for flag in '"-fno-threadsafe-statics"'; do
+for flag in '"-fno-threadsafe-statics"' '"-fexceptions"' \
+            '"-fcxx-exceptions"'; do
   grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
-for flag in '"-fexceptions"' '"-fcxx-exceptions"' \
-            '"-fno-exceptions"' '"-fno-cxx-exceptions"' \
+for flag in '"-fno-exceptions"' '"-fno-cxx-exceptions"' \
+            '"-fasync-exceptions"' \
             '"-fno-rtti"' '"-fno-rtti-data"'; do
   if grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt"; then
-    fail "driver passed $flag to cc1 (exceptions off by omission, RTTI on)"
+    fail "driver passed $flag to cc1 (exceptions and RTTI default on)"
   fi
 done
 
@@ -103,16 +104,15 @@ done
 grep -Fq '?add@Sample@@QAAHH@Z' "$OUT_DIR/msvc-abi-nm-v19.txt" ||
   fail "mangling changed with -fms-compatibility-version=19.00"
 
-# Explicitly disabling exceptions (the default) must be
-# accepted: these are driver spellings, claimed by the driver
-# and never forwarded to cc1.
+# Explicitly disabling exceptions must be accepted and must
+# turn the default off.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
   -DMSVC_ABI_EXPECTED -fno-exceptions -fno-cxx-exceptions \
   -c "$SRC" -o "$OUT_DIR/msvc_abi_mangle_noeh.o"
 
 # ---- negative checks -------------------------------------------------
-for opt in -fexceptions -fcxx-exceptions -fasync-exceptions; do
+for opt in -fasync-exceptions -fseh-exceptions; do
   # shellcheck disable=SC2086
   if "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ "$opt" \
        -c "$SRC" -o "$OUT_DIR/negative.o" 2> "$OUT_DIR/negative.txt"; then

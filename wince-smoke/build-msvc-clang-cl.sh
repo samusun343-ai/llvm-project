@@ -8,9 +8,11 @@
 #     are accepted; /MD warns (WinCE has no DLL CRT) and neither
 #     _DLL nor --dependent-lib=libcmt/msvcrt/oldnames appears.
 #     RTTI defaults on (stage R1); /GR- turns it fully off.
-#   * /EHsc, /EHa, /GX, /GS (enabling exceptions or the stack
-#     protector, neither of which has a WinCE runtime yet) are
-#     rejected.
+#   * /EHsc, /EHs and /GX enable C++ exceptions (stage E1,
+#     EHABI transport; the runtime itself is covered by
+#     build-msvc-eh.sh); /EHa (SEH) and /GS (stack protector,
+#     no WinCE runtime) are rejected.  No /EH spelling stays
+#     exceptions-off, matching MSVC.
 #   * Microsoft mangling is produced, _MSC_VER is not invented,
 #     and no desktop defines (_DLL, _M_ARM_NT, _WIN64) appear.
 #   * /link translation: /LIBPATH:, /DEFAULTLIB:, /ENTRY:,
@@ -135,8 +137,23 @@ grep -Fq '"-D_DEBUG"' "$OUT_DIR/cl-driver-mtd.txt" ||
 grep -Fq '??_R4Shape@@6B@' "$OUT_DIR/cl-gr-nm.txt" ||
   fail "/GR did not emit RTTI data (??_R4Shape@@6B@ missing)"
 
-# ---- negative checks: enabling EH/GS is rejected -------------------
-for opt in /EHsc /EHs /EHa /GX /GS; do
+# /EHsc, /EHs and /GX are accepted and reach cc1 as
+# -fexceptions/-fcxx-exceptions (never -fasync-exceptions).
+for opt in /EHsc /EHs /GX; do
+  # shellcheck disable=SC2086
+  "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU "$opt" -### \
+    /c "$SRC" /Fo"$OUT_DIR/unused.obj" \
+    2> "$OUT_DIR/cl-driver-eh.txt" || true
+  cat "$OUT_DIR/cl-driver-eh.txt"
+  grep -Fq '"-fcxx-exceptions"' "$OUT_DIR/cl-driver-eh.txt" ||
+    fail "$opt did not enable C++ exceptions"
+  if grep -Fq '"-fasync-exceptions"' "$OUT_DIR/cl-driver-eh.txt"; then
+    fail "$opt leaked -fasync-exceptions into cc1 line"
+  fi
+done
+
+# ---- negative checks: /EHa (SEH) and /GS are rejected ---------------
+for opt in /EHa /GS; do
   # shellcheck disable=SC2086
   if "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU "$opt" \
        /c "$SRC" /Fo"$OUT_DIR/negative.obj" \

@@ -123,6 +123,8 @@ const EHPersonality
 EHPersonality::MSVC_C_specific_handler = { "__C_specific_handler", nullptr };
 const EHPersonality
 EHPersonality::MSVC_CxxFrameHandler3 = { "__CxxFrameHandler3", nullptr };
+const EHPersonality EHPersonality::WinCE_MSVC_CPlusPlus = {
+    "__wince_msvc_personality_v0", nullptr};
 const EHPersonality
 EHPersonality::GNU_Wasm_CPlusPlus = { "__gxx_wasm_personality_v0", nullptr };
 const EHPersonality EHPersonality::XL_CPlusPlus = {"__xlcxx_personality_v1",
@@ -135,6 +137,8 @@ static const EHPersonality &getCPersonality(const TargetInfo &Target,
   const llvm::Triple &T = Target.getTriple();
   if (T.isWindowsMSVCEnvironment())
     return EHPersonality::MSVC_CxxFrameHandler3;
+  if (T.isWinCEMSVCEnvironment())
+    return EHPersonality::WinCE_MSVC_CPlusPlus;
   if (CGOpts.hasSjLjExceptions())
     return EHPersonality::GNU_C_SJLJ;
   if (CGOpts.hasDWARFExceptions())
@@ -180,6 +184,8 @@ static const EHPersonality &getCXXPersonality(const TargetInfo &Target,
   const llvm::Triple &T = Target.getTriple();
   if (T.isWindowsMSVCEnvironment())
     return EHPersonality::MSVC_CxxFrameHandler3;
+  if (T.isWinCEMSVCEnvironment())
+    return EHPersonality::WinCE_MSVC_CPlusPlus;
   if (T.isOSAIX())
     return EHPersonality::XL_CPlusPlus;
   if (CGOpts.hasSjLjExceptions())

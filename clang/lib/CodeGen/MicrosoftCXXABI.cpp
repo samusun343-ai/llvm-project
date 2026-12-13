@@ -140,6 +140,11 @@ public:
 
   /// MSVC needs an extra flag to indicate a catchall.
   CatchTypeInfo getCatchAllTypeInfo() override {
+    // WinCE Microsoft ABI uses landingpads (EHABI transport),
+    // which cannot carry catch handler flags; a null RTTI
+    // clause is the catch-all there.
+    if (CGM.getTarget().getTriple().isWinCEMSVCEnvironment())
+      return CatchTypeInfo{nullptr, 0};
     // For -EHa catch(...) must handle HW exception
     // Adjective = HT_IsStdDotDot (0x40), only catch C++ exceptions
     if (getContext().getLangOpts().EHAsynch)
@@ -935,8 +940,185 @@ void MicrosoftCXXABI::emitRethrow(CodeGenFunction &CGF, bool isNoReturn) {
     CGF.EmitRuntimeCallOrInvoke(Fn, Args);
 }
 
+//===----------------------------------------------------------------------===//
+// WinCE Microsoft ABI begin/end catch (EHABI transport)
+//
+// The desktop Microsoft ABI hands the catch variable to the
+// runtime through a funclet catchpad and lets the runtime copy
+// into it.  The WinCE flavour instead uses landingpads, so the
+// frontend does the same work the Itanium frontend does, against
+// the self-contained runtime in libwince-msvc-rt.a
+// (design/msvc-eh-rtti.md section 4.2-2):
+//
+//   void *__wince_msvc_begin_catch(void *exn);
+//     Registers the handled exception and returns a pointer to
+//     the (base-adjusted) exception object.  For a pointer
+//     exception it returns a pointer to a slot holding the
+//     adjusted pointer value, so the frontend always loads or
+//     binds through one level of indirection.
+//   void *__wince_msvc_get_exception_ptr(void *exn);
+//     The same adjusted pointer, without registering; used to
+//     copy-construct a by-value catch parameter before
+//     begin_catch, matching the Itanium ordering.
+//   void __wince_msvc_end_catch();
+//     Pops the handled exception, destroying and freeing it
+//     when the last handler for it exits.
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+llvm::FunctionCallee getWinCEBeginCatchFn(CodeGenModule &CGM) {
+  llvm::FunctionType *FTy = llvm::FunctionType::get(
+      CGM.Int8PtrTy, CGM.Int8PtrTy, /*isVarArg=*/false);
+  return CGM.CreateRuntimeFunction(FTy, "__wince_msvc_begin_catch");
+}
+
+llvm::FunctionCallee getWinCEEndCatchFn(CodeGenModule &CGM) {
+  llvm::FunctionType *FTy =
+      llvm::FunctionType::get(CGM.VoidTy, /*isVarArg=*/false);
+  return CGM.CreateRuntimeFunction(FTy, "__wince_msvc_end_catch");
+}
+
+llvm::FunctionCallee getWinCEGetExceptionPtrFn(CodeGenModule &CGM) {
+  llvm::FunctionType *FTy = llvm::FunctionType::get(
+      CGM.Int8PtrTy, CGM.Int8PtrTy, /*isVarArg=*/false);
+  return CGM.CreateRuntimeFunction(FTy, "__wince_msvc_get_exception_ptr");
+}
+
+struct WinCECallEndCatch final : EHScopeStack::Cleanup {
+  WinCECallEndCatch(bool MightThrow) : MightThrow(MightThrow) {}
+  bool MightThrow;
+
+  void Emit(CodeGenFunction &CGF, Flags flags) override {
+    if (!MightThrow) {
+      CGF.EmitNounwindRuntimeCall(getWinCEEndCatchFn(CGF.CGM));
+      return;
+    }
+    CGF.EmitRuntimeCallOrInvoke(getWinCEEndCatchFn(CGF.CGM));
+  }
+};
+
+llvm::Value *callWinCEBeginCatch(CodeGenFunction &CGF, llvm::Value *Exn,
+                                 bool EndMightThrow) {
+  llvm::CallInst *Call =
+      CGF.EmitNounwindRuntimeCall(getWinCEBeginCatchFn(CGF.CGM), Exn);
+  CGF.EHStack.pushCleanup<WinCECallEndCatch>(
+      NormalAndEHCleanup,
+      EndMightThrow && !CGF.CGM.getLangOpts().AssumeNothrowExceptionDtor);
+  return Call;
+}
+
+void initWinCECatchParam(CodeGenFunction &CGF, const VarDecl &CatchParam,
+                         Address ParamAddr, SourceLocation Loc) {
+  llvm::Value *Exn = CGF.getExceptionFromSlot();
+  CanQualType CatchType =
+      CGF.CGM.getContext().getCanonicalType(CatchParam.getType());
+  llvm::Type *LLVMCatchTy = CGF.ConvertTypeForMem(CatchType);
+
+  // Catching by reference binds directly to the adjusted
+  // exception object (or, for a pointer exception, to the slot
+  // holding the adjusted pointer value).
+  if (isa<ReferenceType>(CatchType)) {
+    QualType CaughtType = cast<ReferenceType>(CatchType)->getPointeeType();
+    bool EndCatchMightThrow = CaughtType->isRecordType();
+    llvm::Value *AdjustedExn =
+        callWinCEBeginCatch(CGF, Exn, EndCatchMightThrow);
+    llvm::Value *ExnCast =
+        CGF.Builder.CreateBitCast(AdjustedExn, LLVMCatchTy, "exn.byref");
+    CGF.Builder.CreateStore(ExnCast, ParamAddr);
+    return;
+  }
+
+  // Scalars (including pointers, whose adjusted value sits in
+  // the slot begin_catch points at) load through the adjusted
+  // pointer.
+  TypeEvaluationKind TEK = CGF.getEvaluationKind(CatchType);
+  if (TEK != TEK_Aggregate) {
+    llvm::Value *AdjustedExn = callWinCEBeginCatch(CGF, Exn, false);
+    LValue SrcLV = CGF.MakeNaturalAlignAddrLValue(AdjustedExn, CatchType);
+    LValue DestLV = CGF.MakeAddrLValue(ParamAddr, CatchType);
+    switch (TEK) {
+    case TEK_Complex:
+      CGF.EmitStoreOfComplex(CGF.EmitLoadOfComplex(SrcLV, Loc), DestLV,
+                             /*init=*/true);
+      return;
+    case TEK_Scalar: {
+      llvm::Value *ExnLoad = CGF.EmitLoadOfScalar(SrcLV, Loc);
+      CGF.EmitStoreOfScalar(ExnLoad, DestLV, /*init=*/true);
+      return;
+    }
+    case TEK_Aggregate:
+      llvm_unreachable("evaluation kind filtered out!");
+    }
+    llvm_unreachable("bad evaluation kind");
+  }
+
+  assert(isa<RecordType>(CatchType) && "unexpected catch type!");
+  auto *CatchRD = CatchType->getAsCXXRecordDecl();
+  CharUnits CaughtExnAlignment = CGF.CGM.getClassPointerAlignment(CatchRD);
+
+  const Expr *CopyExpr = CatchParam.getInit();
+  if (!CopyExpr) {
+    llvm::Value *RawAdjustedExn = callWinCEBeginCatch(CGF, Exn, true);
+    Address AdjustedExn(
+        CGF.Builder.CreateBitCast(RawAdjustedExn, CGF.DefaultPtrTy),
+        LLVMCatchTy, CaughtExnAlignment);
+    LValue Dest = CGF.MakeAddrLValue(ParamAddr, CatchType);
+    LValue Src = CGF.MakeAddrLValue(AdjustedExn, CatchType);
+    CGF.EmitAggregateCopy(Dest, Src, CatchType,
+                          AggValueSlot::DoesNotOverlap);
+    return;
+  }
+
+  // Copy-construct from the adjusted object before registering
+  // the handler, in a terminate scope: a throwing copy
+  // constructor for the catch parameter calls terminate.
+  llvm::CallInst *RawAdjustedExn = CGF.EmitNounwindRuntimeCall(
+      getWinCEGetExceptionPtrFn(CGF.CGM), Exn);
+  Address AdjustedExn(
+      CGF.Builder.CreateBitCast(RawAdjustedExn, CGF.DefaultPtrTy),
+      LLVMCatchTy, CaughtExnAlignment);
+  CodeGenFunction::OpaqueValueMapping Opaque(
+      CGF, OpaqueValueExpr::findInCopyConstruct(CopyExpr),
+      CGF.MakeAddrLValue(AdjustedExn, CatchParam.getType()));
+  CGF.EHStack.pushTerminate();
+  CGF.EmitAggExpr(CopyExpr,
+                  AggValueSlot::forAddr(ParamAddr, Qualifiers(),
+                                        AggValueSlot::IsNotDestructed,
+                                        AggValueSlot::DoesNotNeedGCBarriers,
+                                        AggValueSlot::IsNotAliased,
+                                        AggValueSlot::DoesNotOverlap));
+  CGF.EHStack.popTerminate();
+  Opaque.pop();
+
+  callWinCEBeginCatch(CGF, Exn, true);
+}
+
+} // namespace
+
 void MicrosoftCXXABI::emitBeginCatch(CodeGenFunction &CGF,
                                      const CXXCatchStmt *S) {
+  // WinCE Microsoft ABI: landingpad transport, frontend-side
+  // catch variable initialization (see above).  Ordering
+  // matches the Itanium frontend: construct the catch variable,
+  // then begin_catch, then the end_catch cleanup, then the
+  // variable's own destructor cleanup.
+  if (CGM.getTarget().getTriple().isWinCEMSVCEnvironment()) {
+    VarDecl *CatchParam = S->getExceptionDecl();
+    if (!CatchParam) {
+      callWinCEBeginCatch(CGF, CGF.getExceptionFromSlot(), true);
+      return;
+    }
+    CodeGenFunction::AutoVarEmission Var = CGF.EmitAutoVarAlloca(*CatchParam);
+    {
+      ApplyAtomGroup Grp(CGF.getDebugInfo());
+      initWinCECatchParam(CGF, *CatchParam, Var.getObjectAddress(CGF),
+                          S->getBeginLoc());
+    }
+    CGF.EmitAutoVarCleanups(Var);
+    return;
+  }
+
   // In the MS ABI, the runtime handles the copy, and the catch handler is
   // responsible for destruction.
   VarDecl *CatchParam = S->getExceptionDecl();
@@ -4021,6 +4203,19 @@ MicrosoftCXXABI::getAddrOfCXXCatchHandlerType(QualType Type,
       decomposeTypeForEH(getContext(), Type, IsConst, IsVolatile, IsUnaligned);
 
   bool IsReference = CatchHandlerType->isReferenceType();
+
+  // WinCE Microsoft ABI transports exceptions over EHABI
+  // landingpads, whose type table has no room for the
+  // const/volatile/reference flags.  The reference flag is not
+  // needed by the personality (the frontend knows), but the
+  // pointee-const distinction is lost: catch(T *) also catches
+  // a thrown const T * in this flavour.  That is a known,
+  // documented deviation (design/msvc-eh-rtti.md section
+  // 4.2-3); ThrowInfo keeps the const flag, so a future LSDA
+  // extension could recover it.
+  if (CGM.getTarget().getTriple().isWinCEMSVCEnvironment())
+    return CatchTypeInfo{getAddrOfRTTIDescriptor(Type)->stripPointerCasts(),
+                         0};
 
   uint32_t Flags = 0;
   if (IsConst)

@@ -690,6 +690,11 @@ struct EHPersonality {
   static const EHPersonality MSVC_except_handler;
   static const EHPersonality MSVC_C_specific_handler;
   static const EHPersonality MSVC_CxxFrameHandler3;
+  // WinCE Microsoft C++ ABI flavour: Microsoft type system
+  // (ThrowInfo/CatchableType/TypeDescriptor) transported over
+  // ARM EHABI landingpads, not WinEH funclets.  See
+  // design/msvc-eh-rtti.md section 2.3.
+  static const EHPersonality WinCE_MSVC_CPlusPlus;
   static const EHPersonality GNU_Wasm_CPlusPlus;
   static const EHPersonality XL_CPlusPlus;
   static const EHPersonality ZOS_CPlusPlus;
@@ -708,6 +713,10 @@ struct EHPersonality {
   bool isWasmPersonality() const { return this == &GNU_Wasm_CPlusPlus; }
 
   bool isMSVCXXPersonality() const { return this == &MSVC_CxxFrameHandler3; }
+
+  bool isWinCEMSVCPersonality() const {
+    return this == &WinCE_MSVC_CPlusPlus;
+  }
 };
 }
 }

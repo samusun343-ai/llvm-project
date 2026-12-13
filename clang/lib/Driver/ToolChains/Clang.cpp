@@ -7576,8 +7576,7 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // stages R1/R2), so the
   // ??_R tables the compiler emits have a runtime to read them.
   // -fno-rtti still opts out (cc1 then
-  // defaults RTTI data off with it).  Exceptions remain off and
-  // rejected below; that is a separate stage.
+  // defaults RTTI data off with it).
   if (KernelOrKext || (types::isCXX(InputType) &&
                        (RTTIMode == ToolChain::RM_Disabled)))
     CmdArgs.push_back("-fno-rtti");
@@ -7939,37 +7938,24 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   // Handle GCC-style exception args.
   bool EH = false;
-  if (IsWinCEMSVC) {
-    // Microsoft C++ ABI exceptions are SEH-based
-    // (_CxxThrowException + ThrowInfo + a frame handler); WinCE
-    // has no such runtime yet and its unwind model is ARM EHABI.
-    // Leaving exceptions on would mix an EHABI/GNU personality
-    // with Microsoft throw generation -- code that links and
-    // then breaks at run time.  Default exceptions off and
-    // reject explicit enabling instead.
-    if (const Arg *A = Args.getLastArg(
-            options::OPT_fexceptions, options::OPT_fno_exceptions,
-            options::OPT_fcxx_exceptions, options::OPT_fno_cxx_exceptions,
-            options::OPT_fasync_exceptions,
-            options::OPT_fno_async_exceptions);
-        A && !A->getOption().matches(options::OPT_fno_exceptions) &&
-        !A->getOption().matches(options::OPT_fno_cxx_exceptions) &&
-        !A->getOption().matches(options::OPT_fno_async_exceptions))
+  if (IsWinCEMSVC && !C.getDriver().IsCLMode()) {
+    // WinCE Microsoft C++ ABI exceptions use the Microsoft type
+    // system (ThrowInfo/CatchableType/TypeDescriptor) over ARM
+    // EHABI landingpads with the __wince_msvc_personality_v0
+    // runtime in libwince-msvc-rt.a (design/msvc-eh-rtti.md
+    // stage E1).  Exceptions default on for C++, like the
+    // Itanium flavour; -fno-exceptions opts out.  Asynchronous
+    // (SEH) exceptions do not exist in this transport and stay
+    // rejected, as does -fseh-exceptions below.
+    if (const Arg *A = Args.getLastArg(options::OPT_fasync_exceptions,
+                                       options::OPT_fno_async_exceptions);
+        A && A->getOption().matches(options::OPT_fasync_exceptions))
       D.Diag(diag::err_drv_unsupported_opt_for_target)
           << A->getSpelling() << TC.getTripleString();
-    // Exceptions stay off by not passing -fexceptions /
-    // -fcxx-exceptions to cc1: unlike -fno-rtti, the negative
-    // forms are driver-only options (their NegFlag has no
-    // CC1Option in Options.td), so pushing "-fno-exceptions"
-    // into CmdArgs makes cc1 reject it as unknown.  Claim the
-    // driver spellings so an explicit -fno-exceptions is
-    // accepted silently instead of warned as unused.
-    Args.ClaimAllArgs(options::OPT_fexceptions);
-    Args.ClaimAllArgs(options::OPT_fno_exceptions);
-    Args.ClaimAllArgs(options::OPT_fcxx_exceptions);
-    Args.ClaimAllArgs(options::OPT_fno_cxx_exceptions);
     Args.ClaimAllArgs(options::OPT_fasync_exceptions);
     Args.ClaimAllArgs(options::OPT_fno_async_exceptions);
+    EH = addExceptionArgs(Args, InputType, TC, KernelOrKext,
+                          IsDeviceOffloadAction, Runtime, CmdArgs);
   } else if (!C.getDriver().IsCLMode())
     EH = addExceptionArgs(Args, InputType, TC, KernelOrKext,
                           IsDeviceOffloadAction, Runtime, CmdArgs);
@@ -8982,7 +8968,8 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // accepted, but the desktop-MSVC defaults behind several of
   // them do not exist on WinCE and are guarded below (no
   // --dependent-lib=libcmt/msvcrt/oldnames, no /GS stack
-  // protector, no exception enabling; RTTI is on).  The default
+  // protector; RTTI is on, /EHsc enables C++ exceptions,
+  // /EHa is rejected).  The default
   // Itanium WinCE triple never reaches here in CL mode; the
   // driver rejects that combination in BuildCompilation.
   const bool IsWinCEMSVC =
@@ -9039,26 +9026,31 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // Pass IsWinCEMSVC as well so /EHa is parsed as enabling (and
   // then rejected below) instead of warned as unused.
   EHFlags EH = parseClangCLEHFlags(D, Args, IsWindowsMSVC || IsWinCEMSVC);
-  if (IsWinCEMSVC && (EH.Synch || EH.Asynch)) {
-    // Microsoft-ABI exceptions are SEH-based and WinCE has no
-    // such runtime yet; enabling them would mix an EHABI/GNU
-    // personality with Microsoft throw generation.  Reject
-    // /EHsc, /EHs, /EHa and /GX; the disabling forms
-    // (/EHs-c-, /EHc-, /EHa-, /GX-) are accepted and match the
-    // exceptions-off default.
+  if (IsWinCEMSVC && EH.Asynch) {
+    // /EHa asks for asynchronous (SEH) exceptions.  The WinCE
+    // Microsoft ABI transport is EHABI landingpads carrying
+    // C++ exceptions only; hardware exceptions and
+    // RaiseException cannot be caught by it, so /EHa stays
+    // rejected instead of silently degrading to /EHsc.
     const Arg *A =
         Args.getLastArg(options::OPT__SLASH_EH, options::OPT__SLASH_GX);
     D.Diag(diag::err_drv_unsupported_opt_for_target)
-        << (A ? A->getAsString(Args) : std::string("/EH"))
+        << (A ? A->getAsString(Args) : std::string("/EHa"))
         << getToolChain().getTripleString();
   } else if (!isNVPTX && (EH.Synch || EH.Asynch)) {
+    // /EHsc, /EHs and /GX enable C++ exceptions.  For the
+    // WinCE flavour they select the EHABI-transport runtime
+    // (__wince_msvc_personality_v0), not WinEH.
     if (types::isCXX(InputType))
       CmdArgs.push_back("-fcxx-exceptions");
     CmdArgs.push_back("-fexceptions");
     if (EH.Asynch)
       CmdArgs.push_back("-fasync-exceptions");
   }
-  if (!IsWinCEMSVC && types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)
+  // No /EH spelling at all stays exceptions-off in clang-cl
+  // mode, matching MSVC; the GCC-style driver defaults C++
+  // exceptions on for this flavour (see ConstructJob).
+  if (types::isCXX(InputType) && EH.Synch && EH.NoUnwindC)
     CmdArgs.push_back("-fexternc-nounwind");
 
   // /EP should expand to -E -P.

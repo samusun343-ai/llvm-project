@@ -98,28 +98,32 @@
 // CHECK-NON-WINCE-SAME: "-lmsvcrt"
 
 // Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc):
-// exceptions default off (no SEH runtime for WinCE yet) and
-// explicit enabling is rejected; RTTI defaults on (the runtime
-// is libwince-msvc-rt.a) and -fno-rtti opts out.  Exceptions are off by omission:
-// -fno-exceptions/-fno-cxx-exceptions are driver-only spellings
-// that cc1 would reject as unknown, so neither the enabling nor
-// the disabling form may reach cc1.
+// C++ exceptions default on (EHABI transport with the
+// __wince_msvc_personality_v0 runtime in libwince-msvc-rt.a,
+// design/msvc-eh-rtti.md stage E1) and -fno-exceptions opts
+// out; asynchronous/SEH exceptions stay rejected.  RTTI
+// defaults on and -fno-rtti opts out.
 // RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI \
-// RUN:       --implicit-check-not='"-fexceptions"' \
-// RUN:       --implicit-check-not='"-fcxx-exceptions"' \
 // RUN:       --implicit-check-not='"-fno-exceptions"' \
 // RUN:       --implicit-check-not='"-fno-cxx-exceptions"' \
+// RUN:       --implicit-check-not='"-fasync-exceptions"' \
 // RUN:       --implicit-check-not='"-fno-rtti"' \
 // RUN:       --implicit-check-not='"-fno-rtti-data"'
 // CHECK-MSVC-ABI: "-fno-threadsafe-statics"
+// CHECK-MSVC-ABI: "-fcxx-exceptions"
+// CHECK-MSVC-ABI: "-fexceptions"
 // CHECK-MSVC-ABI: "-fno-sized-deallocation"
 // CHECK-MSVC-ABI: "-fno-aligned-allocation"
 // RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
-// RUN:   -fexceptions -x c++ %s 2>&1 \
+// RUN:   -fasync-exceptions -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-EH
-// CHECK-MSVC-ABI-EH: unsupported option '-fexceptions' for target 'armv5te-unknown-wince-msvc'
+// CHECK-MSVC-ABI-EH: unsupported option '-fasync-exceptions' for target 'armv5te-unknown-wince-msvc'
+// RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -fseh-exceptions -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-SEH
+// CHECK-MSVC-ABI-SEH: unsupported option '-fseh-exceptions' for target 'armv5te-unknown-wince-msvc'
 // RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -fno-rtti -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-RTTI
@@ -127,7 +131,8 @@
 // clang-cl mode with the wince-msvc triple: MSVC spellings are
 // accepted (/EHs-c-, /GR-, /GS-, /MT) but desktop-MSVC defaults
 // must not leak in (no --dependent-lib=libcmt/msvcrt/oldnames,
-// no _DLL, no /GS stack protector, no exception enabling).
+// no _DLL, no /GS stack protector; /EHs-c- keeps exceptions
+// off, as no /EH spelling would).
 // -fms-compatibility defaults on in CL mode; _MSC_VER is still
 // not invented (no -fms-compatibility-version is passed).
 // RUN: %clang --driver-mode=cl -### -c \
@@ -150,12 +155,19 @@
 // CHECK-CL-MSVC: "-fno-threadsafe-statics"
 // CHECK-CL-MSVC: "-fno-sized-deallocation"
 // CHECK-CL-MSVC: "-fno-aligned-allocation"
-// Enabling exceptions/GS through CL spellings is rejected;
-// /GR is accepted (RTTI on, no -fno-rtti reaches cc1).
-// RUN: not %clang --driver-mode=cl -### -c \
+// /EHsc enables C++ exceptions (EHABI transport); /EHa (SEH)
+// and /GS are rejected.  /GR is accepted (RTTI on, no
+// -fno-rtti reaches cc1).
+// RUN: %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /EHsc -x c++ %s 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=CHECK-CL-EHSC
-// CHECK-CL-EHSC: unsupported option '/EHsc' for target 'armv5te-unknown-wince-msvc'
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-EHSC \
+// RUN:       --implicit-check-not='"-fasync-exceptions"'
+// CHECK-CL-EHSC: "-fcxx-exceptions" "-fexceptions"
+// CHECK-CL-EHSC: "-fexternc-nounwind"
+// RUN: not %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc /EHa -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-EHA
+// CHECK-CL-EHA: unsupported option '/EHa' for target 'armv5te-unknown-wince-msvc'
 // RUN: %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /GR -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-GR \

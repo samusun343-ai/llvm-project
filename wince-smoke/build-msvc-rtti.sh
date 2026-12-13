@@ -10,9 +10,12 @@
 # is linked but not run here).  The smoke
 # program is linked -nostdlib with its own malloc/free/abort
 # stubs, so this runs right after the clang build, before the
-# sysroot exists.  Exceptions must still be rejected, -fno-rtti
-# must still opt out completely, and the default WinCE triple
-# must still produce Itanium names (control).
+# sysroot exists.  Exceptions default on since stage E1 (the
+# exception runtime is covered by build-msvc-eh.sh; this TU
+# throws nothing and is compiled -fno-unwind-tables, so no
+# personality reference may appear), -fno-rtti must still opt
+# out completely, and the default WinCE triple must still
+# produce Itanium names (control).
 #
 # Inputs (environment, defaults match the CI layout):
 #   CLANGXX just-built clang++ (default: build/bin/clang++)
@@ -64,9 +67,10 @@ for sym in '__RTtypeid' '__RTCastToVoid' '__RTDynamicCast' \
   grep -Fq " U $sym" "$OUT_DIR/msvc-rtti-nm.txt" ||
     fail "expected undefined runtime reference missing: $sym"
 done
-# Nothing from the Itanium world, and no exception runtime yet.
+# Nothing from the Itanium world, and no exception runtime
+# reference from a TU that throws nothing.
 for bad in '_ZTI' '_ZTV' '__cxa_' '_CxxThrowException' \
-           '__gxx_personality'; do
+           '__gxx_personality' '__wince_msvc_personality'; do
   if grep -Fq "$bad" "$OUT_DIR/msvc-rtti-nm.txt"; then
     fail "forbidden symbol substring present: $bad"
   fi
@@ -94,8 +98,13 @@ if grep -Fq '??_R' "$OUT_DIR/msvc-nortti-nm.txt"; then
   fail "-fno-rtti still emitted ??_R RTTI data"
 fi
 
-# Exceptions are still rejected (separate stage).
-for opt in -fexceptions -fcxx-exceptions; do
+# Asynchronous/SEH exceptions stay rejected (EHABI transport
+# carries C++ exceptions only); -fexceptions itself is
+# accepted since stage E1.
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -fexceptions -c "$SRC" \
+  -o "$OUT_DIR/msvc_rtti_fexceptions.o"
+for opt in -fasync-exceptions -fseh-exceptions; do
   # shellcheck disable=SC2086
   if "$CLANGXX" $MSVC_TARGET -nostdlibinc -nostdinc++ "$opt" \
        -c "$SRC" -o "$OUT_DIR/negative.o" 2> "$OUT_DIR/negative.txt"; then
