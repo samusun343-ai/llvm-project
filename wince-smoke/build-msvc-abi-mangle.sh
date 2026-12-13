@@ -151,4 +151,31 @@ if grep -Fq '?add@Sample@@QAAHH@Z' "$OUT_DIR/msvc-abi-nm-itanium.txt"; then
   fail "default triple contaminated by Microsoft mangling"
 fi
 
+# Entry points must not be mangled in the Microsoft flavour:
+# crt0 references main/WinMain (and crt0_dll DllMain) by their
+# plain names, so a mangled ?main@@YAHXZ leaves the startup's weak
+# reference NULL and the process exits before main (QEMU
+# artifact25: every MSVC-ABI C++ sample failed this way while the
+# C samples passed).  FunctionDecl::isMSVCRTEntryPoint must
+# recognise the WinCE MSVC environment.
+cat > "$OUT_DIR/msvc_entry_points.cpp" <<'EOF'
+typedef void *HINSTANCE;
+int main() { return 0; }
+int WinMain(HINSTANCE, HINSTANCE, char *, int) { return 0; }
+int DllMain(HINSTANCE, unsigned long, void *) { return 1; }
+EOF
+# shellcheck disable=SC2086
+"$CLANG" $MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -c "$OUT_DIR/msvc_entry_points.cpp" -o "$OUT_DIR/msvc_entry_points.o"
+"$NM" "$OUT_DIR/msvc_entry_points.o" | tee "$OUT_DIR/msvc-entry-nm.txt"
+for sym in main WinMain DllMain; do
+  grep -Eq " T $sym\$" "$OUT_DIR/msvc-entry-nm.txt" ||
+    fail "entry point $sym not emitted unmangled"
+done
+for bad in '?main@@' '?WinMain@@' '?DllMain@@'; do
+  if grep -Fq "$bad" "$OUT_DIR/msvc-entry-nm.txt"; then
+    fail "entry point mangled: $bad"
+  fi
+done
+
 echo "msvc-abi-mangle: OK"

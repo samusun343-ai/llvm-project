@@ -3361,9 +3361,18 @@ bool FunctionDecl::isMSVCRTEntryPoint() const {
   // Even though we aren't really targeting MSVCRT if we are freestanding,
   // semantic analysis for these functions remains the same.
 
-  // MSVCRT entry points only exist on MSVCRT targets.
-  if (!TUnit->getASTContext().getTargetInfo().getTriple().isOSMSVCRT() &&
-      !TUnit->getASTContext().getTargetInfo().getTriple().isUEFI())
+  // MSVCRT entry points only exist on MSVCRT targets.  The WinCE
+  // Microsoft-ABI flavour (armv5te-unknown-wince-msvc) has the same
+  // entry-point contract -- main/WinMain/DllMain are unmangled and
+  // the CRT startup references them by their plain names -- even
+  // though WinCE is deliberately not isOSWindows()/isOSMSVCRT()
+  // (see Triple::isOSWinCE).  Without this, a C++ main is mangled
+  // to ?main@@YAHXZ, the startup's weak reference to main resolves
+  // to NULL, and the process exits before reaching main.
+  const llvm::Triple &Triple =
+      TUnit->getASTContext().getTargetInfo().getTriple();
+  if (!Triple.isOSMSVCRT() && !Triple.isUEFI() &&
+      !Triple.isWinCEMSVCEnvironment())
     return false;
 
   // Nameless functions like constructors cannot be entry points.
