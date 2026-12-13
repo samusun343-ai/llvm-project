@@ -70,9 +70,12 @@ for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
   grep -Fq " U $sym" "$OUT_DIR/msvc-eh-nm.txt" ||
     fail "expected undefined runtime reference missing: $sym"
 done
-# ThrowInfo/CatchableType tables are ??_R* globals.
-grep -Eq '\?\?_R' "$OUT_DIR/msvc-eh-nm.txt" ||
-  fail "no ??_R ThrowInfo/CatchableType tables emitted"
+# ThrowInfo (_TI*), CatchableTypeArray (_CTA*) and
+# TypeDescriptor (??_R0*) tables are emitted.
+for sym in '_TI' '_CTA' '??_R0'; do
+  grep -Fq "$sym" "$OUT_DIR/msvc-eh-nm.txt" ||
+    fail "no $sym exception table emitted"
+done
 # Nothing from the Itanium or WinEH worlds.
 for bad in '__cxa_' '__gxx_personality' '__CxxFrameHandler' \
            '__C_specific_handler' '_except_handler'; do

@@ -50,7 +50,7 @@
 
 extern "C" void *malloc(__SIZE_TYPE__);
 extern "C" void free(void *);
-extern "C" void abort();
+extern "C" [[noreturn]] void abort();
 
 // std::terminate under its Microsoft-ABI name, defined in
 // msvc_terminate.cpp unless the program provides its own.
