@@ -148,16 +148,18 @@ grep -Fq "unsupported option '/EHa' for target" \
 # The runtime itself is compiled -fno-exceptions: nothing in
 # it may throw, and its objects must not reference the
 # personality they provide.
+# rt_ prefix: the runtime's msvc_eh.o must not overwrite the
+# smoke program's msvc_eh.o above.
 for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
            msvc_purecall msvc_new_delete msvc_eh; do
   # shellcheck disable=SC2086
   "$CLANGXX" $CXXFLAGS -fno-exceptions -fno-unwind-tables \
-    -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/$src.o"
+    -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/rt_$src.o"
 done
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
-  "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_dynamic_cast.o" \
-  "$OUT_DIR/msvc_terminate.o" "$OUT_DIR/msvc_purecall.o" \
-  "$OUT_DIR/msvc_new_delete.o" "$OUT_DIR/msvc_eh.o"
+  "$OUT_DIR/rt_msvc_type_info.o" "$OUT_DIR/rt_msvc_dynamic_cast.o" \
+  "$OUT_DIR/rt_msvc_terminate.o" "$OUT_DIR/rt_msvc_purecall.o" \
+  "$OUT_DIR/rt_msvc_new_delete.o" "$OUT_DIR/rt_msvc_eh.o"
 "$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
 for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
            '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \
