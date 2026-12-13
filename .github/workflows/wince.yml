@@ -749,7 +749,7 @@ jobs:
           build/bin/llvm-nm "$LIBCXX_MSVC" > libcxx-msvc-nm.txt
           # Microsoft-mangled surface present (chrono,
           # exception_ptr/current_exception, nested_exception).
-          for sym in '?now@steady_clock@chrono@std@@' \
+          for sym in '?now@steady_clock@chrono@__1@std@@' \
                      '?current_exception@std@@' \
                      '?rethrow_exception@std@@' \
                      '??_7nested_exception@std@@6B@'; do
