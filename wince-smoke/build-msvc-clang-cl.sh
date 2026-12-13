@@ -100,7 +100,7 @@ done
 # ---- predefined macros: WinCE set, no desktop set ------------------
 # shellcheck disable=SC2086
 "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU /MT \
-  /E /clang:-dM "$SRC" > "$OUT_DIR/cl-defines.txt"
+  /DALLOW_MSC_VER /E /clang:-dM "$SRC" > "$OUT_DIR/cl-defines.txt"
 for def in '#define UNDER_CE' '#define _WIN32_WCE' '#define _MT' \
            '#define _M_ARM 5' '#define _MSC_VER 1933'; do
   grep -Fq "$def" "$OUT_DIR/cl-defines.txt" ||
