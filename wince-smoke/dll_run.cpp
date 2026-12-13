@@ -95,7 +95,7 @@ struct WinceCrossError {
 extern "C" char __ImageBase;
 extern "C" int __wince_exidx_state; /* crt0_dll.c */
 extern "C" volatile int __wince_unwind_hub_state; /* crt0_dll.c */
-extern "C" volatile unsigned __wince_unwind_hub_debug[96]; /* crt0_dll.c */
+extern "C" volatile unsigned __wince_unwind_hub_debug[384]; /* crt0_dll.c */
 
 namespace {
 
@@ -253,7 +253,7 @@ extern "C" DLL_EXPORT int wince_dll_hub_state() {
 }
 
 extern "C" DLL_EXPORT unsigned wince_dll_hub_debug(int index) {
-  return index >= 0 && index < 96 ? __wince_unwind_hub_debug[index] : 0;
+  return index >= 0 && index < 384 ? __wince_unwind_hub_debug[index] : 0;
 }
 
 extern "C" DLL_EXPORT int wince_dll_dtor_count() { return dtor_log_count; }
@@ -382,6 +382,30 @@ int main() {
                                     'l', 'l', 0};
   DWORD got = GetModuleFileNameW(nullptr, exe_path, 512);
   std::fprintf(out, "DLL info exe_path_units=%lu\n", (unsigned long)got);
+  /* Ground truth for hub discovery (artifact46: DLL-side walk found
+   * no exe image): where does this exe actually sit, and what does
+   * VirtualQuery say about its allocation? */
+  {
+    extern "C" const void *__wince_unwind_hub_v1();
+    const void *hub_fn_addr = (const void *)&__wince_unwind_hub_v1;
+    WINCE_MEMORY_BASIC_INFORMATION info;
+    std::size_t rc = VirtualQuery(hub_fn_addr, &info, sizeof(info));
+    std::fprintf(out,
+                 "DLL info exe_hub_fn=%p exe_thrower=%p mod_null=%p "
+                 "vq_rc=%u base=%p alloc=%p alloc_prot=0x%lx "
+                 "region=0x%lx state=0x%lx protect=0x%lx type=0x%lx\n",
+                 hub_fn_addr, (const void *)&exe_thrower,
+                 (void *)GetModuleHandleW(nullptr), (unsigned)rc,
+                 info.base_address, info.allocation_base,
+                 (unsigned long)info.allocation_protect,
+                 (unsigned long)info.region_size,
+                 (unsigned long)info.state, (unsigned long)info.protect,
+                 (unsigned long)info.type);
+    const unsigned *words = (const unsigned *)hub_fn_addr;
+    std::fprintf(out, "DLL info exe_hub_words %08x %08x %08x %08x\n",
+                 words[0], words[1], words[2], words[3]);
+    std::fflush(out);
+  }
   int dll_path_ok = 0;
   if (got > 0 && got < 512) {
     int last_sep = -1;
@@ -515,7 +539,7 @@ int main() {
   one_fn hub_debug_fn = (one_fn)GetProcAddressA(mod, "wince_dll_hub_debug");
   if (hub_debug_fn) {
     std::fprintf(out, "DLL info hub_debug");
-    for (int i = 0; i < 96; ++i)
+    for (int i = 0; i < 384; ++i)
       std::fprintf(out, " [%d]=0x%x", i, (unsigned)hub_debug_fn(i));
     std::fprintf(out, "\n");
   }

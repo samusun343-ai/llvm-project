@@ -191,7 +191,10 @@ volatile int __wince_unwind_hub_state;
  * validated as PE images, [3]=export lookups that found the hub,
  * [4]=own image base, [5]=first foreign allocation base,
  * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
-volatile unsigned __wince_unwind_hub_debug[96];
+/* [96..335]: address-space walk allocation records, 5 words each
+ * (base, first region_size, type, state | protect<<20, first word
+ * at base+fn_rva or 0 when not safely readable), up to 48. */
+volatile unsigned __wince_unwind_hub_debug[384];
 
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
@@ -397,9 +400,25 @@ static int hub_parse_exe_file(void) {
   return ok;
 }
 
+/* First word at alloc_base+fn_rva from the last verify attempt
+ * (0 when the page was not safely readable); the walk records it
+ * per allocation so the exe's real placement is visible even when
+ * every verify fails. */
+static unsigned hub_last_fn_word;
+
 /* Verify alloc_base is the exe image the file parse described, and
- * return the hub getter address, or NULL. */
+ * return the hub getter address, or NULL.  The allocation type is
+ * deliberately not required to be MEM_IMAGE: artifact46 walked 30
+ * MEM_IMAGE bases with zero byte matches and the exe (preferred
+ * base 0x400000) never appeared, so the exe allocation may report
+ * a different type and the old type check rejected it before the
+ * byte compare ever ran.  The 16-byte compare is the protection;
+ * the guard below only decides whether dereferencing is safe.
+ * MEM_IMAGE pages measured readable even when VirtualQuery says
+ * MEM_RESERVE/PAGE_NOACCESS (artifact39/46, coredll); other types
+ * are read only when committed with a readable protection. */
 static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
+  hub_last_fn_word = 0;
   if (!hub_parse_exe_file())
     return NULL;
   uintptr_t off = candidate - alloc_base;
@@ -410,9 +429,23 @@ static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
   uintptr_t fn_addr = alloc_base + hub_exe_fn_rva;
   WINCE_MEMORY_BASIC_INFORMATION info;
   if (VirtualQuery((const void *)fn_addr, &info, sizeof(info)) == 0 ||
-      (uintptr_t)info.allocation_base != alloc_base ||
-      info.type != 0x1000000u /* MEM_IMAGE */)
+      (uintptr_t)info.allocation_base != alloc_base)
     return NULL;
+  if (info.type != 0x1000000u /* MEM_IMAGE */ &&
+      (info.state != 0x1000u /* MEM_COMMIT */ ||
+       (info.protect & 0x100u) != 0 /* PAGE_GUARD */ ||
+       ((info.protect & 0xFFu) != 0x02u /* READONLY */ &&
+        (info.protect & 0xFFu) != 0x04u /* READWRITE */ &&
+        (info.protect & 0xFFu) != 0x08u /* WRITECOPY */ &&
+        (info.protect & 0xFFu) != 0x20u /* EXECUTE_READ */ &&
+        (info.protect & 0xFFu) != 0x40u /* EXECUTE_READWRITE */ &&
+        (info.protect & 0xFFu) != 0x80u /* EXECUTE_WRITECOPY */))) {
+    __wince_unwind_hub_debug[83]++; /* guard rejects */
+    __wince_unwind_hub_debug[84] = (unsigned)info.type;
+    __wince_unwind_hub_debug[85] =
+        (unsigned)info.state | ((unsigned)info.protect << 20);
+    return NULL;
+  }
   const unsigned char *mem = (const unsigned char *)fn_addr;
   /* Record candidate + actual bytes at base+fn_rva at [33..37]:
    * artifact41 found exactly one foreign base (0x90000, plausibly
@@ -446,6 +479,7 @@ static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
         ((unsigned)hub_exe_fn_bytes[i + 1] << 8) |
         ((unsigned)hub_exe_fn_bytes[i + 2] << 16) |
         ((unsigned)hub_exe_fn_bytes[i + 3] << 24);
+  hub_last_fn_word = __wince_unwind_hub_debug[34];
   for (unsigned i = 0; i < sizeof(hub_exe_fn_bytes); ++i)
     if (mem[i] != hub_exe_fn_bytes[i])
       return NULL;
@@ -531,7 +565,7 @@ static void discover_hub(void) {
             (unsigned)(uintptr_t)next_info.allocation_base;
       }
     }
-    uintptr_t seen[32];
+    uintptr_t seen[64];
     unsigned seen_count = 0;
     /* Parse the exe file once up front so the scan can filter
      * candidates by .text offset before deduplicating by base: a
@@ -568,8 +602,7 @@ static void discover_hub(void) {
         __wince_unwind_hub_debug[58] = (unsigned)cand_info.type;
         __wince_unwind_hub_debug[59] = (unsigned)cand_info.state;
       }
-      if (alloc_base != 0 && alloc_base != own_base &&
-          cand_info.type == 0x1000000u /* MEM_IMAGE */) {
+      if (alloc_base != 0 && alloc_base != own_base) {
         /* All foreign image candidate/alloc pairs at [64..79]. */
         for (unsigned k = 0; k < 8; ++k) {
           if (__wince_unwind_hub_debug[64 + k * 2] == (unsigned)candidate)
@@ -581,8 +614,7 @@ static void discover_hub(void) {
           }
         }
       }
-      if (alloc_base == 0 || alloc_base == own_base ||
-          cand_info.type != 0x1000000u /* MEM_IMAGE */)
+      if (alloc_base == 0 || alloc_base == own_base)
         continue;
       if (exe_parsed && candidate == alloc_base && alloc_base != own_base) {
         /* An image-base value itself on the stack (artifact44 saw
@@ -649,8 +681,13 @@ static void discover_hub(void) {
      * directly and byte-verify each as the exe.  VirtualQuery
      * reports free/reserved spans as single regions, so the walk
      * steps region by region; the cap bounds loader-context cost.
-     * debug[80]=regions walked, [81]=image bases tried,
-     * [82]=last base tried. */
+     * debug[80]=regions walked, [81]=allocation bases tried,
+     * [82]=last base tried, [86]=allocations recorded at [96..].
+     * Every allocation is tried, not only MEM_IMAGE ones: the exe
+     * allocation may report another type (see hub_verify_exe_base),
+     * and the per-allocation record (base/size/type/state/fn word)
+     * identifies its real placement if verification still fails. */
+    __wince_unwind_hub_debug[86] = 0;
     uintptr_t addr = 0x10000;
     for (unsigned iter = 0; iter < 200000 && addr < 0x80000000u &&
                             unwind_hub == NULL;
@@ -664,11 +701,29 @@ static void discover_hub(void) {
       uintptr_t base = (uintptr_t)info.base_address;
       uintptr_t alloc = (uintptr_t)info.allocation_base;
       uintptr_t next = base + info.region_size;
-      if (info.type == 0x1000000u /* MEM_IMAGE */ && alloc != 0 &&
-          alloc == base && alloc != own_base) {
+      if (alloc != 0 && alloc == base && alloc != own_base) {
         __wince_unwind_hub_debug[81]++;
         __wince_unwind_hub_debug[82] = (unsigned)alloc;
         void *fn = hub_verify_exe_base(alloc, alloc + hub_exe_text_va);
+        unsigned rec = __wince_unwind_hub_debug[86];
+        /* Record the first few allocations plus every interesting
+         * one (non-MEM_IMAGE, or fn word already matching): the
+         * exe allocation is unlikely to be among the first 48 in
+         * ascending order. */
+        unsigned want_word = (unsigned)hub_exe_fn_bytes[0] |
+                             ((unsigned)hub_exe_fn_bytes[1] << 8) |
+                             ((unsigned)hub_exe_fn_bytes[2] << 16) |
+                             ((unsigned)hub_exe_fn_bytes[3] << 24);
+        if (rec < 48 && (rec < 16 || info.type != 0x1000000u ||
+                         hub_last_fn_word == want_word)) {
+          unsigned *slot = (unsigned *)&__wince_unwind_hub_debug[96 + rec * 5];
+          slot[0] = (unsigned)alloc;
+          slot[1] = (unsigned)info.region_size;
+          slot[2] = (unsigned)info.type;
+          slot[3] = (unsigned)info.state | ((unsigned)info.protect << 20);
+          slot[4] = hub_last_fn_word;
+          __wince_unwind_hub_debug[86] = rec + 1;
+        }
         if (fn != NULL) {
           __wince_unwind_hub_debug[3]++;
           try_hub((hub_fn)fn);
