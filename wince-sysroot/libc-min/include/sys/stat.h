@@ -19,6 +19,10 @@
 #include <sys/types.h>
 #include <time.h>
 
+/* Layout matches LLVM libc's struct stat exactly: libc++ is
+ * built against these headers but linked into LLVM-libc samples,
+ * so any divergence corrupts filesystem status/file_size
+ * (measured: ino_t 64 vs 32 bits shifted st_mode, probe46). */
 struct stat {
   dev_t st_dev;
   ino_t st_ino;
@@ -28,11 +32,11 @@ struct stat {
   gid_t st_gid;
   dev_t st_rdev;
   long long st_size;
-  blksize_t st_blksize;
-  blkcnt_t st_blocks;
   struct timespec st_atim;
   struct timespec st_mtim;
   struct timespec st_ctim;
+  blksize_t st_blksize;
+  blkcnt_t st_blocks;
 };
 #define st_atime st_atim.tv_sec
 #define st_mtime st_mtim.tv_sec

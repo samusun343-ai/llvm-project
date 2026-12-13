@@ -20,14 +20,14 @@ typedef intptr_t ssize_t;
  * (the eMMC image itself is one), so off_t must not wrap at 2GiB. */
 typedef long long off_t;
 typedef uint32_t mode_t;
-typedef uint64_t ino_t;
+typedef uint32_t ino_t; /* matches LLVM libc ino_t (uintptr_t) */
 typedef uint64_t dev_t;
 typedef uint32_t nlink_t;
 typedef uint32_t uid_t;
 typedef uint32_t gid_t;
 typedef int32_t pid_t;
 typedef int32_t blksize_t;
-typedef long long blkcnt_t;
+typedef int32_t blkcnt_t; /* matches LLVM libc blkcnt_t (intptr_t) */
 typedef long clock_t;
 typedef int clockid_t;
 
