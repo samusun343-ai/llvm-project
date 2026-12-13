@@ -265,7 +265,14 @@ static int catch_all() {
   return -1;
 }
 
+// Referenced so LLD defines them; check_ehabi.py verifies
+// they bound the .exidx section.  libunwind does this in a
+// sysroot link.
+extern "C" char __exidx_start;
+extern "C" char __exidx_end;
+
 extern "C" int eh_entry() {
+  check(&__exidx_start < &__exidx_end, 9);
   check(catch_scalar() == 42, 1);
   check(catch_class_by_ref() == 7, 2);
   check(catch_class_by_value() == 7 && error_copies > 0, 3);
