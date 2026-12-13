@@ -42,9 +42,9 @@ struct _WINCE_FILE {
   int pushback_plus1; /* 0 = none, else ungetc byte + 1 */
 };
 
-static struct _WINCE_FILE stdin_obj = {0, 0, 0, 1, 0, {0}};
-static struct _WINCE_FILE stdout_obj = {1, 0, 0, 0, 0, {0}};
-static struct _WINCE_FILE stderr_obj = {2, 0, 0, 1, 0, {0}};
+static struct _WINCE_FILE stdin_obj = {0, 0, 0, 1, 0, {0}, 0};
+static struct _WINCE_FILE stdout_obj = {1, 0, 0, 0, 0, {0}, 0};
+static struct _WINCE_FILE stderr_obj = {2, 0, 0, 1, 0, {0}, 0};
 FILE *stdin = &stdin_obj;
 FILE *stdout = &stdout_obj;
 FILE *stderr = &stderr_obj;

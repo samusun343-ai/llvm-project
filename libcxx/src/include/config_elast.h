@@ -41,6 +41,10 @@
 #  define _LIBCPP_ELAST 1160
 #elif defined(_LIBCPP_MSVCRT_LIKE)
 #  define _LIBCPP_ELAST (_sys_nerr - 1)
+#elif defined(__WINCE__)
+// Largest errno in the WinCE libc (ECANCELED); see
+// libc/include/llvm-libc-macros/wince/error-number-macros.h.
+#  define _LIBCPP_ELAST 125
 #elif defined(_AIX)
 #  define _LIBCPP_ELAST 127
 #else

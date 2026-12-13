@@ -1451,6 +1451,11 @@ WindowsARMTargetInfo::checkCallingConvention(CallingConv CC) const {
   case CC_X86VectorCall:
     return CCCR_Ignore;
   case CC_C:
+  // __pcs__("aapcs") is the native convention (compiler-rt builtins
+  // annotate every AEABI entry point with it); accept it instead of
+  // warning on each declaration.
+  case CC_AAPCS:
+  case CC_AAPCS_VFP:
   case CC_DeviceKernel:
   case CC_PreserveMost:
   case CC_PreserveAll:

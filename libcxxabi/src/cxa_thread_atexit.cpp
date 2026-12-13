@@ -119,6 +119,11 @@ namespace {
 // exit (design/pthread.md).
 #if defined(__linux__) || defined(__Fuchsia__) || defined(__WINCE__)
 extern "C" {
+#if defined(__WINCE__)
+  // No libc header declares this on WinCE (libc++abi provides it);
+  // declare it here so the definition has a previous prototype.
+  _LIBCXXABI_FUNC_VIS int __cxa_thread_atexit(Dtor, void*, void*) throw();
+#endif
 
   _LIBCXXABI_FUNC_VIS int __cxa_thread_atexit(Dtor dtor, void* obj, void* dso_symbol) throw() {
 #if defined(HAVE___CXA_THREAD_ATEXIT_IMPL) && !defined(__WINCE__)

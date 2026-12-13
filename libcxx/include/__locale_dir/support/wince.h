@@ -198,14 +198,16 @@ inline _LIBCPP_HIDE_FROM_ABI const char* __get_locale_encoding(__locale_t __loc)
 #  endif // _LIBCPP_BUILDING_LIBRARY
 
 template <class... _Args>
-_LIBCPP_HIDE_FROM_ABI _LIBCPP_ATTRIBUTE_FORMAT(__printf__, 4, 5) int
+// No __format__ attribute: these are templates, not variadic
+// functions, so GCC-compat warns the attribute requires variadic.
+_LIBCPP_HIDE_FROM_ABI int
 __snprintf(char* __s, size_t __n, __locale_t __loc, const char* __format, _Args&&... __args) {
   __locale_guard __current(__loc);
   return ::snprintf(__s, __n, __format, __args...);
 }
 
 template <class... _Args>
-_LIBCPP_HIDE_FROM_ABI _LIBCPP_ATTRIBUTE_FORMAT(__printf__, 3, 4) int
+_LIBCPP_HIDE_FROM_ABI int
 __asprintf(char** __s, __locale_t __loc, const char* __format, _Args&&... __args) {
   __locale_guard __current(__loc);
   return ::asprintf(__s, __format, __args...);

@@ -124,6 +124,17 @@ long InterlockedExchange(volatile long *dest, long value) {
   return prev;
 }
 
+// The builtins objects were compiled against dllimport declarations
+// of the WinCE API, so they reference __imp_<name> as well as <name>.
+// Provide the import pointers locally so the link does not warn
+// LNK4217 (locally defined symbol imported) for each stub.
+void *__imp_InitializeCriticalSection = (void *)InitializeCriticalSection;
+void *__imp_EnterCriticalSection = (void *)EnterCriticalSection;
+void *__imp_LeaveCriticalSection = (void *)LeaveCriticalSection;
+void *__imp_DeleteCriticalSection = (void *)DeleteCriticalSection;
+void *__imp_InterlockedCompareExchange = (void *)InterlockedCompareExchange;
+void *__imp_InterlockedExchange = (void *)InterlockedExchange;
+
 // Sleep is deliberately not stubbed: it resolves through coredll.lib
 // (ordinal 496), which also satisfies the plain Sleep references from
 // emutls/atomic.

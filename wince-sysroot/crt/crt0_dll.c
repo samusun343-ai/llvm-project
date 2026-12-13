@@ -226,9 +226,15 @@ static void unwind_hub_detach(void) {
 
 /* libunwind bridge: foreign-PC .exidx discovery for this image's
  * unwinder.  Also covers sibling DLLs, because the hub registry
- * holds every registered image, not just the exe. */
-int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
-                          uintptr_t *exidx_end) {
+ * holds every registered image, not just the exe.  Weak: a DLL
+ * link also pulls crt0.o out of libwince-crt.a (libunwind's
+ * reference to this symbol is satisfied by the first archive
+ * member defining it), and crt0.c's strong definition -- the hub
+ * registry itself -- must win without a duplicate-symbol warning.
+ * In a DLL-only link this weak definition is the one used. */
+__attribute__((weak)) int
+__wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
+                      uintptr_t *exidx_end) {
   if (unwind_hub == NULL)
     return 0;
   return unwind_hub->lookup(pc, exidx_start, exidx_end);

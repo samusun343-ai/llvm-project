@@ -111,8 +111,9 @@ void dll_atexit_handler() {
    * Absolute path: this image's cwd is its own business. */
   std::FILE *f = std::fopen("\\Storage Card\\RESULT-DLL-ATEXIT.TXT", "a");
   if (f) {
-    std::fprintf(f, "DLL-ATEXIT ctor_count=%d attach=%d detach=%d\n",
-                 ctor_count, dllmain_attach_count, dllmain_detach_count);
+    std::fprintf(f, "DLL-ATEXIT ctor_count=%d attach=%d detach=%d thread=%d\n",
+                 ctor_count, dllmain_attach_count, dllmain_detach_count,
+                 dllmain_thread_count);
     std::fclose(f);
   }
 }

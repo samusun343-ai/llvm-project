@@ -74,6 +74,10 @@ unsigned thread::hardware_concurrency() noexcept {
   if (result < 0)
     return 0;
   return static_cast<unsigned>(result);
+#elif defined(__WINCE__)
+  // No processor-count API in the WinCE surface we target; 0 means
+  // "not computable" [thread.thread.static].
+  return 0;
 #elif defined(_LIBCPP_WIN32API)
   return static_cast<unsigned>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
 #else // defined(CTL_HW) && defined(HW_NCPU)
