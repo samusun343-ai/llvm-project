@@ -42,6 +42,13 @@ extern "C" void *malloc(__SIZE_TYPE__ size) {
 }
 
 extern "C" void free(void *) {}
+extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size);
+extern "C" __SIZE_TYPE__ strlen(const char *s) {
+  __SIZE_TYPE__ n = 0;
+  while (s[n])
+    ++n;
+  return n;
+}
 extern "C" void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
   char *d = static_cast<char *>(dst);
   const char *s = static_cast<const char *>(src);
@@ -68,6 +75,13 @@ extern "C" void __aeabi_memclr(void *dst, __SIZE_TYPE__ n) {
   memset(dst, 0, n);
 }
 
+extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size) {
+  void *p = malloc(n * size);
+  if (p)
+    memset(p, 0, n * size);
+  return p;
+}
+
 // libunwind entry points the personality/throw runtime
 // reference.  Real ones come from libunwind.a in a sysroot
 // link; these stubs only close the -nostdlib link.
@@ -81,6 +95,11 @@ extern "C" int _Unwind_VRS_Get(void *, int, unsigned, int, void *) {
 extern "C" int _Unwind_VRS_Set(void *, int, unsigned, int, void *) {
   return 0;
 }
+// Compact-model personalities for frames without landing
+// pads; libunwind provides the real ones in a sysroot link.
+extern "C" int __aeabi_unwind_cpp_pr0(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr1(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr2(int, void *, void *) { return 8; }
 
 // emulated TLS for the runtime's per-thread state.  The real
 // __emutls_get_address comes from compiler-rt builtins; this
