@@ -240,12 +240,24 @@ __attribute__((noreturn)) void longjmp(jmp_buf env, int val) {
 }
 #endif
 
+/* Tail branches, not C wrappers: a wrapper frame between the
+ * caller and setjmp/longjmp wedges on the second return
+ * (measured on device, probe40; same fix in LLVM libc). */
+#if defined(__arm__) || defined(__thumb__)
+__attribute__((naked, returns_twice)) int _setjmp(jmp_buf env) {
+  __asm__ volatile("b setjmp\n");
+}
+__attribute__((naked, noreturn)) void _longjmp(jmp_buf env, int val) {
+  __asm__ volatile("b longjmp\n");
+}
+#else
 __attribute__((returns_twice)) int _setjmp(jmp_buf env) {
   return setjmp(env);
 }
 __attribute__((noreturn)) void _longjmp(jmp_buf env, int val) {
   longjmp(env, val);
 }
+#endif
 __attribute__((returns_twice)) int sigsetjmp(sigjmp_buf env, int savesigs) {
   (void)savesigs; /* no asynchronous delivery, nothing to save */
   return setjmp(env);
