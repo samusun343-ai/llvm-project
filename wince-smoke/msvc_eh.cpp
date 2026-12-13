@@ -266,9 +266,12 @@ static int function_try_ctor() {
   return 0;
 }
 
-// Function-try-block on a destructor: the handler catches what
-// the destructor body throws, so nothing escapes the (implicitly
-// noexcept) destructor.
+// Function-try-block on a destructor: the handler runs for
+// what the destructor body throws, but completing the handler
+// implicitly rethrows (as with a constructor), and the
+// rethrown exception escaping the implicitly noexcept
+// destructor calls std::terminate.  The E3 check below
+// executes that path under a set_terminate handler.
 static int dtor_handler_runs;
 struct DtorTry {
   ~DtorTry() try {
@@ -278,15 +281,6 @@ struct DtorTry {
       ++dtor_handler_runs;
   }
 };
-
-static int function_try_dtor() {
-  dtor_handler_runs = 0;
-  {
-    DtorTry value;
-    (void)value;
-  }
-  return dtor_handler_runs == 1 ? 0 : -1;
-}
 
 // Function-try-block on a plain function.
 __attribute__((noinline)) static int function_try_plain(bool fail) try {
@@ -404,6 +398,22 @@ static int noexcept_terminate() {
   if (std::get_terminate() != old)
     return -4;
   return terminate_handler_runs == 1 ? 0 : -5;
+}
+
+static int dtor_try_terminate() {
+  dtor_handler_runs = 0;
+  terminate_handler_runs = 0;
+  std::terminate_handler old = std::set_terminate(&terminate_handler_fn);
+  if (wince_eh_setjmp(&handler_jump) == 0) {
+    {
+      DtorTry value;
+      (void)value;
+    }
+    std::set_terminate(old);
+    return -1; // handler rethrows out of the noexcept destructor
+  }
+  std::set_terminate(old);
+  return dtor_handler_runs == 1 && terminate_handler_runs == 1 ? 0 : -2;
 }
 
 static int unexpected_handler_runs;
@@ -622,7 +632,6 @@ extern "C" int eh_entry() {
   check(catch_virtual_base() == 20, 10);
   check(catch_virtual_mid() == 42, 11);
   check(function_try_ctor() == 0, 12);
-  check(function_try_dtor() == 0, 13);
   check(function_try_plain(false) == 1, 14);
   check(function_try_plain(true) == 42, 15);
   check(nested_handlers() == 0, 16);
@@ -636,6 +645,7 @@ extern "C" int eh_entry() {
   // function is still in flight when the handler longjmps out,
   // which leaves the uncaught count raised.
   check(noexcept_terminate() == 0, 23);
+  check(dtor_try_terminate() == 0, 13);
   check(unexpected_paths() == 0, 24);
   return failures;
 }
