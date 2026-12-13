@@ -1,0 +1,114 @@
+//===-- msvc_eh_stubs.cpp - nostdlib stubs for the EH smoke -*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// malloc/free/abort/_Unwind_*/emutls stubs closing the
+// -nostdlib links of build-msvc-eh.sh (the exception smoke exe
+// and, for the E2 DLL-crossing check, both the DLL and its
+// exe).  Each image gets its own copy, so heap and emutls state
+// are per-image exactly as with the statically linked runtime;
+// in a real sysroot link these come from libc/libunwind/
+// compiler-rt.  The bump heap never frees: free() is a no-op,
+// which is also what makes cross-image exception-object
+// destruction safe here (the exe frees what the DLL allocated).
+//
+//===----------------------------------------------------------------------===//
+
+// ---- stubs for the -nostdlib link ---------------------------------------
+
+extern "C" void abort() {
+  for (;;) {
+  }
+}
+
+static char heap[16384];
+static unsigned heap_used;
+
+extern "C" void *malloc(__SIZE_TYPE__ size) {
+  size = (size + 15) & ~static_cast<__SIZE_TYPE__>(15);
+  if (size > sizeof(heap) - heap_used)
+    return nullptr;
+  void *p = heap + heap_used;
+  heap_used += static_cast<unsigned>(size);
+  return p;
+}
+
+extern "C" void free(void *) {}
+extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size);
+extern "C" __SIZE_TYPE__ strlen(const char *s) {
+  __SIZE_TYPE__ n = 0;
+  while (s[n])
+    ++n;
+  return n;
+}
+extern "C" void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  const char *s = static_cast<const char *>(src);
+  while (n--)
+    *d++ = *s++;
+  return dst;
+}
+extern "C" void *memset(void *dst, int c, __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  while (n--)
+    *d++ = static_cast<char>(c);
+  return dst;
+}
+extern "C" void __aeabi_memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memcpy4(void *dst, const void *src, __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memset(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
+extern "C" void __aeabi_memclr(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+
+extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size) {
+  void *p = malloc(n * size);
+  if (p)
+    memset(p, 0, n * size);
+  return p;
+}
+
+// libunwind entry points the personality/throw runtime
+// reference.  Real ones come from libunwind.a in a sysroot
+// link; these stubs only close the -nostdlib link.
+extern "C" int _Unwind_RaiseException(void *) { return 5; }
+extern "C" void _Unwind_Resume(void *) {}
+extern "C" unsigned _Unwind_GetLanguageSpecificData(void *) { return 0; }
+extern "C" unsigned _Unwind_GetRegionStart(void *) { return 0; }
+extern "C" int _Unwind_VRS_Get(void *, int, unsigned, int, void *) {
+  return 0;
+}
+extern "C" int _Unwind_VRS_Set(void *, int, unsigned, int, void *) {
+  return 0;
+}
+// Compact-model personalities for frames without landing
+// pads; libunwind provides the real ones in a sysroot link.
+extern "C" int __aeabi_unwind_cpp_pr0(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr1(int, void *, void *) { return 8; }
+extern "C" int __aeabi_unwind_cpp_pr2(int, void *, void *) { return 8; }
+
+// emulated TLS for the runtime's per-thread state.  The real
+// __emutls_get_address comes from compiler-rt builtins; this
+// single-context stub matches the control layout
+// {size, align, index, template}.
+struct EmutlsControl {
+  __SIZE_TYPE__ size;
+  __SIZE_TYPE__ align;
+  __SIZE_TYPE__ index;
+  void *templ;
+};
+static char emutls_storage[256];
+extern "C" void *__emutls_get_address(EmutlsControl *control) {
+  if (control->templ)
+    memcpy(emutls_storage, control->templ, control->size);
+  return emutls_storage;
+}
+

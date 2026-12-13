@@ -21,7 +21,9 @@
 # (control).
 #
 # E2 coverage in the smoke source: virtual-base catch,
-# function-try-blocks, nested handlers, and a noexcept
+# function-try-blocks, nested handlers, DLL-crossing
+# exceptions (msvc_eh_dll.cpp throws, msvc_eh_dll_exe.cpp
+# catches by decorated-name match across images), and a noexcept
 # function whose escaping exception must reference
 # std::terminate (executed under set_terminate from E3 on).
 # Known deviation, not exercised here: catch(T *) also
@@ -188,8 +190,12 @@ done
 
 # ---- link: -nostdlib exe closes, EHABI tables present -----------------
 # shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -c "$SCRIPT_DIR/msvc_eh_stubs.cpp" \
+  -o "$OUT_DIR/msvc_eh_stubs.o"
+# shellcheck disable=SC2086
 "$CLANGXX" $MSVC_TARGET -nostdlib -nostartfiles -fuse-ld=lld \
-  "$OUT_DIR/msvc_eh.o" -L"$OUT_DIR" -lwince-msvc-rt \
+  "$OUT_DIR/msvc_eh.o" "$OUT_DIR/msvc_eh_stubs.o" \
+  -L"$OUT_DIR" -lwince-msvc-rt \
   -Wl,--entry,eh_entry -Wl,--subsystem,windowsce:6.0 \
   -o "$OUT_DIR/msvc-eh.exe"
 "$READOBJ" --file-headers "$OUT_DIR/msvc-eh.exe" |
@@ -202,6 +208,48 @@ grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" \
   fail "linked exe entry point is not an even (ARM-mode) address"
 python3 "$SCRIPT_DIR/check_ehabi.py" "$OUT_DIR/msvc-eh.exe" ||
   fail "linked exe EHABI tables failed check_ehabi.py"
+
+# ---- DLL crossing: DLL throws, exe catches ------------------------------
+# Each image statically links libwince-msvc-rt.a and the stubs
+# (per-image runtime state is the documented deviation); type
+# matching across the boundary is by decorated name.
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -c "$SCRIPT_DIR/msvc_eh_dll.cpp" \
+  -o "$OUT_DIR/msvc_eh_dll.o"
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -c "$SCRIPT_DIR/msvc_eh_dll_exe.cpp" \
+  -o "$OUT_DIR/msvc_eh_dll_exe.o"
+# shellcheck disable=SC2086
+"$CLANGXX" $MSVC_TARGET -nostdlib -nostartfiles -fuse-ld=lld -shared \
+  "$OUT_DIR/msvc_eh_dll.o" "$OUT_DIR/msvc_eh_stubs.o" \
+  -L"$OUT_DIR" -lwince-msvc-rt \
+  -Wl,--entry,DllMainCRTStartup -Wl,--subsystem,windowsce:6.0 \
+  -Wl,--out-implib,"$OUT_DIR/msvc_eh_dll.lib" \
+  -o "$OUT_DIR/msvc_eh_dll.dll"
+"$READOBJ" --file-headers --coff-exports "$OUT_DIR/msvc_eh_dll.dll" |
+  tee "$OUT_DIR/msvc-eh-dll-readobj.txt"
+grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" \
+  "$OUT_DIR/msvc-eh-dll-readobj.txt" ||
+  fail "DLL is not in the windowsce subsystem"
+for sym in wince_msvc_eh_dll_throw_error wince_msvc_eh_dll_throw_int \
+           wince_msvc_eh_dll_guard_dtors; do
+  grep -Fq "$sym" "$OUT_DIR/msvc-eh-dll-readobj.txt" ||
+    fail "DLL does not export $sym"
+done
+python3 "$SCRIPT_DIR/check_ehabi.py" "$OUT_DIR/msvc_eh_dll.dll" ||
+  fail "DLL EHABI tables failed check_ehabi.py"
+# shellcheck disable=SC2086
+"$CLANGXX" $MSVC_TARGET -nostdlib -nostartfiles -fuse-ld=lld \
+  "$OUT_DIR/msvc_eh_dll_exe.o" "$OUT_DIR/msvc_eh_stubs.o" \
+  -L"$OUT_DIR" -lwince-msvc-rt "$OUT_DIR/msvc_eh_dll.lib" \
+  -Wl,--entry,dll_eh_entry -Wl,--subsystem,windowsce:6.0 \
+  -o "$OUT_DIR/msvc-eh-dll.exe"
+"$READOBJ" --file-headers --coff-imports "$OUT_DIR/msvc-eh-dll.exe" |
+  tee "$OUT_DIR/msvc-eh-dll-exe-readobj.txt"
+grep -Fq "msvc_eh_dll.dll" "$OUT_DIR/msvc-eh-dll-exe-readobj.txt" ||
+  fail "exe does not import from msvc_eh_dll.dll"
+python3 "$SCRIPT_DIR/check_ehabi.py" "$OUT_DIR/msvc-eh-dll.exe" ||
+  fail "DLL-crossing exe EHABI tables failed check_ehabi.py"
 
 # ---- host fake verification of the personality logic -------------------
 "$HOSTCXX" -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
