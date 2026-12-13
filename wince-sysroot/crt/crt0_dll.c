@@ -92,6 +92,7 @@
 #include "unwind_hub.h"
 #include "utfconv.h"
 #include "wince_api.h"
+#include "unwind_pe.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -187,36 +188,100 @@ static int unwind_registered;
 
 typedef const __wince_unwind_hub *(*hub_fn)(void);
 
-static void unwind_hub_attach(void) {
-  unwind_hub = NULL;
-  unwind_registered = 0;
-  __wince_unwind_hub_state = 0;
-  if (__wince_text_start == NULL || __exidx_start == NULL ||
-      __exidx_end <= __exidx_start)
-    return; /* no unwind table to register */
-  HMODULE exe = GetModuleHandleW(NULL);
-  if (exe == NULL)
-    return;
-  hub_fn get_hub = (hub_fn)GetProcAddressA(exe, "__wince_unwind_hub_v1");
+/* Hub discovery.  The desktop route -- GetModuleHandleW(NULL) +
+ * GetProcAddressA -- does not work on CE (measured, unwind_pe.h):
+ * the NULL handle is 0x42 and GetProcAddress rejects it, the exe
+ * file name does not resolve, and LoadLibraryW on the exe fails.
+ * What works is finding a return address that points into the exe
+ * (the LoadLibraryW caller at PROCESS_ATTACH, or the exported
+ * function's caller on the first cross-image throw) and parsing
+ * that image's export directory for __wince_unwind_hub_v1.  The
+ * stack scan is bounded by the stack region VirtualQuery reports,
+ * candidate images are validated as PE and deduplicated by
+ * allocation base, and the export name must match exactly, so
+ * coredll/loader frames and stray stack words are skipped safely.
+ * Discovery is attempted at attach and retried lazily from the
+ * delegation/lookup bridges (a statically imported DLL attaches
+ * with only loader frames on the stack); it stops at detach. */
+static int hub_discovery_enabled;
+static int hub_discovering;
+
+static int try_hub(hub_fn get_hub) {
   if (get_hub == NULL)
-    return; /* foreign exe: D1 image-local contract */
+    return 0;
   const __wince_unwind_hub *hub = get_hub();
   if (hub == NULL || hub->version < 1 ||
       hub->size < sizeof(__wince_unwind_hub) || hub->register_image == NULL ||
       hub->unregister_image == NULL || hub->lookup == NULL)
-    return;
+    return 0;
   unwind_self_entry.text_start = (uintptr_t)__wince_text_start;
   unwind_self_entry.text_end = (uintptr_t)__wince_text_end;
   unwind_self_entry.exidx_start = (uintptr_t)__exidx_start;
   unwind_self_entry.exidx_end = (uintptr_t)__exidx_end;
   if (!hub->register_image(&unwind_self_entry))
-    return; /* registry full: D1 contract, load still succeeds */
+    return 0; /* registry full: D1 contract, load still succeeds */
   unwind_hub = hub;
   unwind_registered = 1;
   __wince_unwind_hub_state = (hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) ? 2 : 1;
+  return 1;
+}
+
+static void discover_hub(void) {
+  if (unwind_hub != NULL || !hub_discovery_enabled || hub_discovering)
+    return;
+  if (__wince_text_start == NULL || __exidx_start == NULL ||
+      __exidx_end <= __exidx_start)
+    return; /* no unwind table to register */
+  hub_discovering = 1;
+  /* Desktop route first: harmless where it works. */
+  HMODULE exe = GetModuleHandleW(NULL);
+  if (exe != NULL &&
+      try_hub((hub_fn)GetProcAddressA(exe, "__wince_unwind_hub_v1"))) {
+    hub_discovering = 0;
+    return;
+  }
+  uintptr_t own_base = wince_pe_image_base(__wince_text_start);
+  volatile uintptr_t marker = 0;
+  WINCE_MEMORY_BASIC_INFORMATION stack_info;
+  if (VirtualQuery((const void *)&marker, &stack_info,
+                   sizeof(stack_info)) != 0) {
+    uintptr_t scan = (uintptr_t)&marker;
+    uintptr_t scan_end =
+        (uintptr_t)stack_info.base_address + stack_info.region_size;
+    uintptr_t seen[16];
+    unsigned seen_count = 0;
+    for (; scan + sizeof(uintptr_t) <= scan_end && unwind_hub == NULL;
+         scan += sizeof(uintptr_t)) {
+      uintptr_t candidate = *(const uintptr_t *)scan & ~(uintptr_t)1;
+      if (candidate < 0x10000 || (candidate & 1) != 0)
+        continue;
+      uintptr_t base = wince_pe_image_base((const void *)candidate);
+      if (base == 0 || base == own_base)
+        continue;
+      unsigned i;
+      for (i = 0; i < seen_count; ++i)
+        if (seen[i] == base)
+          break;
+      if (i < seen_count)
+        continue;
+      if (seen_count < sizeof(seen) / sizeof(seen[0]))
+        seen[seen_count++] = base;
+      try_hub((hub_fn)wince_pe_find_export(base, "__wince_unwind_hub_v1"));
+    }
+  }
+  hub_discovering = 0;
+}
+
+static void unwind_hub_attach(void) {
+  unwind_hub = NULL;
+  unwind_registered = 0;
+  __wince_unwind_hub_state = 0;
+  hub_discovery_enabled = 1;
+  discover_hub();
 }
 
 static void unwind_hub_detach(void) {
+  hub_discovery_enabled = 0;
   if (unwind_registered && unwind_hub != NULL)
     unwind_hub->unregister_image(&unwind_self_entry);
   unwind_hub = NULL;
@@ -235,9 +300,13 @@ static void unwind_hub_detach(void) {
 __attribute__((weak)) int
 __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
                       uintptr_t *exidx_end) {
-  if (unwind_hub == NULL)
-    return 0;
-  return unwind_hub->lookup(pc, exidx_start, exidx_end);
+  discover_hub();
+  if (unwind_hub != NULL &&
+      unwind_hub->lookup(pc, exidx_start, exidx_end))
+    return 1;
+  /* No hub (or unregistered image): derive the .exidx range from
+   * the owning image's PE headers. */
+  return wince_pe_exidx_for_pc(pc, exidx_start, exidx_end);
 }
 
 /* libc++abi bridges.  Delegation is active only when the exe
@@ -251,6 +320,7 @@ __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
  * context, the same pre-existing limitation as foreign threads
  * calling into the exe (see the header comment). */
 static int eh_delegation_active(void) {
+  discover_hub();
   return unwind_hub != NULL &&
          (unwind_hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) != 0;
 }

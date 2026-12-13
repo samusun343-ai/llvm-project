@@ -37,6 +37,7 @@
 #define WINCE_UNWIND_HUB_IMPLEMENTATION
 #include "unwind_hub.h"
 #include "wince_api.h"
+#include "unwind_pe.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -128,9 +129,14 @@ static void check_exidx(void) {
  * unwinds through it remains unsafe for the usual reason (the
  * frames themselves are in the unloading image), registry or not.
  *
- * __wince_unwind_hub_v1 is dllexport'ed from the exe so DLLs can
- * find it with GetModuleHandleW(NULL) + GetProcAddressA.  That is
- * the only new export an exe gains; user code does not call it. */
+ * __wince_unwind_hub_v1 is dllexport'ed from the exe.  That is
+ * the only new export an exe gains; user code does not call it.
+ * DLLs cannot reach it through GetModuleHandleW(NULL) +
+ * GetProcAddressA on CE (measured, unwind_pe.h); they discover it
+ * by scanning the stack for a foreign return address and parsing
+ * that image's export directory (crt0_dll.c), and unwind-table
+ * lookup falls back to PE section parsing in both images, so
+ * registration is an optimisation, not a requirement. */
 
 extern const char __wince_text_start[] __attribute__((weak));
 extern const char __wince_text_end[] __attribute__((weak));
@@ -218,7 +224,11 @@ int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
       return 1;
     }
   }
-  return 0;
+  /* Registry miss: the owning image may never have registered
+   * (hub discovery through the module APIs does not work on CE,
+   * unwind_pe.h).  Its .exidx range is still derivable from the
+   * PE headers at its allocation base. */
+  return wince_pe_exidx_for_pc(pc, exidx_start, exidx_end);
 }
 
 /* The exe registers itself lazily: a statically imported DLL's
