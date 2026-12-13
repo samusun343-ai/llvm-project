@@ -18,18 +18,27 @@ the toolchain prefix, named by triple:
 `<prefix>/bin/clang` + `<prefix>/armv5te-unknown-wince/…`.
 
 Assemble a sysroot from build outputs with `package-sysroot.sh`
-(see its header for inputs).  The script packages either LLVM
-libc (`LIBC_FLAVOR=llvm`: `libc.a` + real `libm.a` +
-hdrgen-generated headers + WinCE extension headers) or libc-min
-(`LIBC_FLAVOR=libc-min`, the comparison/fallback sysroot); the
-layout below is identical either way.  The default is `llvm`
-when `LLVM_LIBC_A` is given, otherwise `libc-min` with a
-warning.  See design/libc-migration.md section 9.
+(see its header for inputs).  **LLVM libc is the default flavor**
+(`libc.a` + real `libm.a` + hdrgen-generated headers + WinCE
+extension headers); `LIBC_FLAVOR=libc-min` selects the legacy
+comparison/fallback sysroot explicitly, until its final removal.
+Missing inputs for the selected flavor are a hard error -- there
+is no silent fallback.  The layout below is identical either way.
+See design/libc-migration.md section 9.
+
+`USAGE.md` in this directory is the user guide; the packaging
+script installs it as `<sysroot>/README.md` together with a
+`MANIFEST.txt` (triple + flavor), validates all inputs before
+touching the output directory, removes the previous package's
+known subtrees (`include/`, `lib/`, `device/`, `share/`) so a
+stale `device/` cannot leak into a new package, and verifies the
+assembled layout before reporting success.
 
 ## Layout
 
 ```
 <sysroot>/
+  README.md  MANIFEST.txt        user guide (USAGE.md); triple+flavor
   include/                       public: libc headers
   include/c++/v1/                public: libc++ headers
   lib/armv5te-unknown-wince/     public: static libraries
@@ -91,7 +100,15 @@ DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided
 by `crt/crt0_dll.c` in libwince-crt.a (libc init, `.CRT$XI/XC`
 initialisers, weak user `DllMain`, atexit/`__cxa_atexit` on
 detach).  Each image carries its own statically linked runtime;
-exceptions and malloc/free must stay inside one image for now
-(design/dll.md, stage D1).  Delay-load is supported
+exceptions unwind across images built with this crt via the
+exe-hosted unwind hub, but malloc/free, fd/`FILE*` state,
+`uncaught_exceptions()` and `typeid` pointer identity stay
+per-image (design/dll.md, stage D2).  Delay-load is supported
 (`-Wl,--delayload=<dll>`, design/delayload.md).  Not yet
 supported: resources.
+
+ARM/Thumb: the packaged archives are ARM mode (the default).
+`-mthumb` user translation units form a mixed build against
+them; the driver does not switch library directories on
+`-mthumb`, so a whole-program Thumb build needs a separately
+packaged Thumb sysroot (design/thumb.md).

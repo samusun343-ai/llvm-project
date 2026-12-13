@@ -10,20 +10,26 @@
 # <toolchain-prefix>/armv5te-unknown-wince.)
 #
 # Which C library the sysroot carries (design/libc-migration.md
-# section 9): LIBC_FLAVOR=llvm packages LLVM libc (libc.a + libm.a
-# + hdrgen-generated headers + the WinCE extension headers);
-# LIBC_FLAVOR=libc-min packages libc-min exactly as before and is
-# the comparison / fallback sysroot.  The default is llvm when
-# LLVM_LIBC_A is given, otherwise libc-min with a warning, so an
-# existing caller that does not pass the LLVM libc inputs keeps
-# working until it opts in; setting LIBC_FLAVOR=llvm explicitly
-# makes missing LLVM libc inputs a hard error.  The layout is
-# identical either way, so the driver default link line does not
-# change with the flavor.
+# section 9): LLVM libc is the default flavor (libc.a + libm.a
+# + hdrgen-generated headers + the WinCE extension headers).
+# LIBC_FLAVOR=libc-min packages libc-min instead; it remains only
+# as the comparison / fallback sysroot until its final removal,
+# and must be requested explicitly.  Missing inputs for the
+# selected flavor are a hard error (no silent fallback).  The
+# layout is identical either way, so the driver default link line
+# does not change with the flavor.
+#
+# The assembled sysroot carries README.md (a copy of USAGE.md: how
+# to build a program against it) and MANIFEST.txt (triple and
+# flavor), so a packaged tree is self-describing.  Re-packaging
+# into an existing OUT first removes the known sysroot subtrees
+# (include/, lib/, device/, share/) so stale files -- above all a
+# previous device/ -- cannot leak into the new package; nothing
+# else under OUT is touched.
 #
 # Inputs (environment; defaults match the CI layout):
 #   OUT         sysroot root to create            (required)
-#   LIBC_FLAVOR llvm | libc-min                   (see above)
+#   LIBC_FLAVOR llvm (default) | libc-min         (see above)
 #   TRIPLE      target triple                     (default: armv5te-unknown-wince)
 #   DLLTOOL     llvm-dlltool                      (default: build/bin/llvm-dlltool)
 #   AR          llvm-ar, for the empty stub libs  (default: build/bin/llvm-ar)
@@ -56,35 +62,66 @@ DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 AR=${AR:-build/bin/llvm-ar}
 CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
-LLVM_LIBC_A=${LLVM_LIBC_A:-}
+LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
 LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
 LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
-if [ -z "${LIBC_FLAVOR:-}" ]; then
-  if [ -n "$LLVM_LIBC_A" ]; then
-    LIBC_FLAVOR=llvm
-  else
-    LIBC_FLAVOR=libc-min
-    echo "package-sysroot: WARNING: LLVM_LIBC_A not set, packaging" \
-         "libc-min sysroot (set LIBC_FLAVOR=llvm to require LLVM libc)" >&2
-  fi
-fi
-case "$LIBC_FLAVOR" in
-  llvm)
-    : "${LLVM_LIBC_A:?LIBC_FLAVOR=llvm needs LLVM_LIBC_A (LLVM libc libc.a)}"
-    [ -f "$LLVM_LIBC_A" ] || { echo "package-sysroot: no such LLVM_LIBC_A: $LLVM_LIBC_A" >&2; exit 1; }
-    [ -f "$LLVM_LIBM_A" ] || { echo "package-sysroot: no such LLVM_LIBM_A: $LLVM_LIBM_A" >&2; exit 1; }
-    [ -d "$LLVM_LIBC_INC" ] || { echo "package-sysroot: no such LLVM_LIBC_INC: $LLVM_LIBC_INC" >&2; exit 1; }
-    ;;
-  libc-min) ;;
-  *) echo "package-sysroot: LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
-esac
+LIBC_FLAVOR=${LIBC_FLAVOR:-llvm}
 LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
 : "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
 : "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
 : "${LIBCXX:?set LIBCXX to the libc++.a path}"
 
+# Fail before touching OUT if any input is missing, naming the
+# variable to fix.  (Previously a missing archive surfaced as a
+# bare cp error halfway through, leaving a half-built sysroot.)
+need_file() { # name path
+  [ -f "$2" ] || { echo "package-sysroot: no such $1: $2" >&2; exit 1; }
+}
+need_dir() { # name path
+  [ -d "$2" ] || { echo "package-sysroot: no such $1: $2" >&2; exit 1; }
+}
+need_tool() { # name path -- a path with a slash must be executable;
+              # a bare name is resolved through PATH by the shell.
+  case "$2" in
+    */*) [ -x "$2" ] || { echo "package-sysroot: $1 not executable: $2" >&2; exit 1; } ;;
+  esac
+}
+case "$LIBC_FLAVOR" in
+  llvm)
+    need_file LLVM_LIBC_A "$LLVM_LIBC_A"
+    need_file LLVM_LIBM_A "$LLVM_LIBM_A"
+    need_dir LLVM_LIBC_INC "$LLVM_LIBC_INC"
+    ;;
+  libc-min)
+    need_file LIBC_LIB "$LIBC_LIB"
+    ;;
+  *) echo "package-sysroot: LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
+esac
+need_file CRT_LIB "$CRT_LIB"
+need_file BUILTINS "$BUILTINS"
+need_file LIBUNWIND "$LIBUNWIND"
+need_file LIBCXXABI "$LIBCXXABI"
+need_file LIBCXX "$LIBCXX"
+need_dir LIBCXX_INC "$LIBCXX_INC"
+need_tool DLLTOOL "$DLLTOOL"
+need_tool AR "$AR"
+if [ -n "${DEVICE_INCLUDE:-}" ]; then
+  need_dir DEVICE_INCLUDE "$DEVICE_INCLUDE"
+fi
+# Refuse an OUT that cannot be a dedicated sysroot directory: the
+# cleanup below removes known subtrees under it.
+case "$OUT" in
+  /|.|..|"$HOME")
+    echo "package-sysroot: refusing OUT=$OUT (use a dedicated directory)" >&2
+    exit 1 ;;
+esac
+
 LIB_DIR="$OUT/lib/$TRIPLE"
+# Drop the previous package's known subtrees (see header): a stale
+# device/ or header from an earlier flavor/device must not survive
+# into this package.  Only these four names under OUT are removed.
+rm -rf "$OUT/include" "$OUT/lib" "$OUT/device" "$OUT/share"
 mkdir -p "$OUT/include/c++/v1" "$LIB_DIR" \
          "$OUT/device/include" "$OUT/device/lib" "$OUT/device/def" \
          "$OUT/share/zoneinfo"
@@ -203,5 +240,37 @@ not part of the public toolchain package.  Replace it wholesale
 when targeting a different device image; the public part of the
 sysroot (../include, ../lib) does not change.
 EOF
+
+cat > "$OUT/share/zoneinfo/README.txt" <<'EOF'
+Optional tzfile database.  Drop IANA tzfiles here when packaging a
+release; on device, copy them to \Storage Card\zoneinfo or point
+the TZDIR environment variable at their location.  POSIX TZ strings
+and the device time zone work without any files here.
+EOF
+
+# Self-describing package: user guide + manifest.
+cp "$SCRIPT_DIR/USAGE.md" "$OUT/README.md"
+{
+  echo "triple=$TRIPLE"
+  echo "libc_flavor=$LIBC_FLAVOR"
+  echo "layout=include,include/c++/v1,lib/$TRIPLE,device,share/zoneinfo"
+} > "$OUT/MANIFEST.txt"
+
+# Verify the layout the driver links against, so a packaging
+# mistake fails here instead of as a missing-file link error in a
+# user build.
+for f in README.md MANIFEST.txt \
+         include/stdio.h include/c++/v1/vector \
+         "lib/$TRIPLE/libwince-crt.a" "lib/$TRIPLE/libc.a" \
+         "lib/$TRIPLE/libm.a" "lib/$TRIPLE/libc++.a" \
+         "lib/$TRIPLE/libc++abi.a" "lib/$TRIPLE/libunwind.a" \
+         "lib/$TRIPLE/libclang_rt.builtins.a" \
+         device/lib/coredll.lib device/lib/ws2.lib \
+         device/def/coredll.def device/def/ws2.def; do
+  [ -f "$OUT/$f" ] || {
+    echo "package-sysroot: assembled sysroot is missing $f" >&2
+    exit 1
+  }
+done
 
 echo "sysroot assembled at $OUT (triple $TRIPLE, libc flavor $LIBC_FLAVOR)"
