@@ -382,7 +382,8 @@ jobs:
           # bad_typeid throw helpers are throw expressions);
           # the rest -fno-exceptions but with unwind tables,
           # so those throws can unwind through their frames.
-          for src in msvc_type_info msvc_dynamic_cast \
+          for src in msvc_type_info msvc_type_info_std \
+                     msvc_dynamic_cast \
                      msvc_terminate msvc_purecall msvc_new_delete \
                      msvc_eh; do
             build/bin/clang++ -target armv5te-unknown-wince-msvc \
@@ -400,6 +401,7 @@ jobs:
             -o build-sysroot/msvc_exception.o
           build/bin/llvm-ar rcs build-sysroot/libwince-msvc-rt.a \
             build-sysroot/msvc_type_info.o \
+            build-sysroot/msvc_type_info_std.o \
             build-sysroot/msvc_dynamic_cast.o \
             build-sysroot/msvc_terminate.o \
             build-sysroot/msvc_purecall.o \
@@ -409,6 +411,8 @@ jobs:
           build/bin/llvm-nm build-sysroot/libwince-msvc-rt.a |
             tee msvc-rt-nm.txt
           grep -Fq '??_7type_info@@6B@' msvc-rt-nm.txt
+          grep -Fq '?name@type_info@std@@' msvc-rt-nm.txt
+          grep -Fq '?__compare@type_info@std@@' msvc-rt-nm.txt
           grep -Eq " T __RTtypeid$" msvc-rt-nm.txt
           grep -Eq " T __RTCastToVoid$" msvc-rt-nm.txt
           grep -Eq " T __RTDynamicCast$" msvc-rt-nm.txt
