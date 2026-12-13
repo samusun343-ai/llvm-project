@@ -182,6 +182,17 @@ extern const char __wince_text_end[] __attribute__((weak));
  * the attach/detach path in this file. */
 volatile int __wince_unwind_hub_state;
 
+/* Discovery diagnostics (read by the dll sample): hub_state stayed 0
+ * on device (artifact29/37) even with the stack scan, and which
+ * stage fails -- no foreign return address on the stack, allocation
+ * base not a readable PE header, export not found, hub rejected --
+ * was never measured.  [0]=discover calls that scanned,
+ * [1]=distinct foreign allocation bases seen, [2]=of those, bases
+ * validated as PE images, [3]=export lookups that found the hub,
+ * [4]=own image base, [5]=first foreign allocation base,
+ * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
+volatile unsigned __wince_unwind_hub_debug[8];
+
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
 static int unwind_registered;
@@ -241,6 +252,8 @@ static void discover_hub(void) {
     return;
   }
   uintptr_t own_base = wince_pe_image_base(__wince_text_start);
+  __wince_unwind_hub_debug[0]++;
+  __wince_unwind_hub_debug[4] = (unsigned)own_base;
   volatile uintptr_t marker = 0;
   WINCE_MEMORY_BASIC_INFORMATION stack_info;
   if (VirtualQuery((const void *)&marker, &stack_info,
@@ -257,21 +270,41 @@ static void discover_hub(void) {
     unsigned seen_count = 0;
     for (; scan + sizeof(uintptr_t) <= scan_end && unwind_hub == NULL;
          scan += sizeof(uintptr_t)) {
+      __wince_unwind_hub_debug[6]++;
       uintptr_t candidate = *(const uintptr_t *)scan & ~(uintptr_t)1;
       if (candidate < 0x10000 || (candidate & 1) != 0)
         continue;
-      uintptr_t base = wince_pe_image_base((const void *)candidate);
-      if (base == 0 || base == own_base)
+      /* Raw allocation base first, for diagnostics: wince_pe_image_base
+       * also requires a readable PE header at the base, which is the
+       * unmeasured assumption this distinguishes. */
+      WINCE_MEMORY_BASIC_INFORMATION cand_info;
+      if (VirtualQuery((const void *)candidate, &cand_info,
+                       sizeof(cand_info)) == 0) {
+        __wince_unwind_hub_debug[7]++;
+        continue;
+      }
+      uintptr_t alloc_base = (uintptr_t)cand_info.allocation_base;
+      if (alloc_base == 0 || alloc_base == own_base)
         continue;
       unsigned i;
       for (i = 0; i < seen_count; ++i)
-        if (seen[i] == base)
+        if (seen[i] == alloc_base)
           break;
       if (i < seen_count)
         continue;
       if (seen_count < sizeof(seen) / sizeof(seen[0]))
-        seen[seen_count++] = base;
-      try_hub((hub_fn)wince_pe_find_export(base, "__wince_unwind_hub_v1"));
+        seen[seen_count++] = alloc_base;
+      __wince_unwind_hub_debug[1]++;
+      if (__wince_unwind_hub_debug[5] == 0)
+        __wince_unwind_hub_debug[5] = (unsigned)alloc_base;
+      uintptr_t base = wince_pe_image_base((const void *)candidate);
+      if (base == 0)
+        continue;
+      __wince_unwind_hub_debug[2]++;
+      void *export_fn = wince_pe_find_export(base, "__wince_unwind_hub_v1");
+      if (export_fn != NULL)
+        __wince_unwind_hub_debug[3]++;
+      try_hub((hub_fn)export_fn);
     }
   }
   hub_discovering = 0;

@@ -351,17 +351,31 @@ static int register_range(Descriptor *t, stack_addr_t low,
  * rather than not at all; the pthread_run sample detects that. */
 static void register_current_stack(Descriptor *t) {
   stack_addr_t sp = current_sp();
-  stack_addr_t low, high;
-  if (query_stack_extent(sp, &low, &high) && register_range(t, low, high))
-    return;
-  size_t size = t->stack_size != 0 ? t->stack_size : 256u * 1024u;
-  low = sp > size ? sp - size : 4096;
-  high = sp + 64u * 1024u;
-  if (register_range(t, low, high))
-    return;
-  low = sp > 64u * 1024u ? sp - 64u * 1024u : 4096;
-  high = sp + 16u * 1024u;
-  (void)register_range(t, low, high);
+  /* Registration can fail transiently on overlap: the OS reuses a
+   * just-exited thread's stack address range for this thread while
+   * the exited thread has not unregistered yet (join used to return
+   * before unregistration; a detached thread still can).  Running
+   * unregistered shares the default emutls context with the main
+   * thread and any other unregistered thread, and concurrent
+   * first-touch thread_local access then races the shared address
+   * array's realloc (libc-l4 check_tls_errno hang after earlier
+   * create/join batches).  The exiting thread unregisters within
+   * microseconds, so retry briefly before giving up. */
+  for (int attempt = 0; attempt < 200; ++attempt) {
+    stack_addr_t low, high;
+    if (query_stack_extent(sp, &low, &high) && register_range(t, low, high))
+      return;
+    size_t size = t->stack_size != 0 ? t->stack_size : 256u * 1024u;
+    low = sp > size ? sp - size : 4096;
+    high = sp + 64u * 1024u;
+    if (register_range(t, low, high))
+      return;
+    low = sp > 64u * 1024u ? sp - 64u * 1024u : 4096;
+    high = sp + 16u * 1024u;
+    if (register_range(t, low, high))
+      return;
+    Sleep(1);
+  }
 }
 
 void pthread_init_main() {
@@ -1442,16 +1456,19 @@ static int descriptor_is_live(::pthread_t thread) {
 /* Common thread-exit sequence.  Order matters:
  *   1. cleanup handlers, then key destructors (C++ thread_local
  *      destructors ride a pthread key and may touch thread_local),
- *   2. publish result + set done_event for a joiner,
- *   3. unregister from emutls -- after this, no thread_local/errno
- *      access may happen on this thread,
+ *   2. publish result, then unregister from emutls -- after this,
+ *      no thread_local/errno access may happen on this thread,
+ *   3. set done_event for a joiner,
  *   4. drop the thread's descriptor reference (may free it),
  *   5. ExitThread.
+ * Unregistration must precede done_event: a joiner that returns and
+ * immediately creates new threads can be handed this thread's stack
+ * address range by the OS, and if the range is still registered the
+ * new thread's registration fails on overlap and it runs in the
+ * shared default emutls context (see register_current_stack).
  * Step 4 can call free(), which sets errno only on failure; that
- * would land in the default emutls context.  To keep even that out
- * of the main thread's errno, the descriptor is freed before
- * unregistration when this thread is the last reference holder --
- * handled by checking the refcount before step 3. */
+ * lands in the default emutls context, as it already could when the
+ * joiner dropped the last reference. */
 [[noreturn]] static void thread_finish(
     Descriptor *self, void *result) {
   run_cleanup_handlers(self);
@@ -1459,16 +1476,17 @@ static int descriptor_is_live(::pthread_t thread) {
 
   self->result = result;
   InterlockedExchange(reinterpret_cast<volatile int32_t *>(&self->finished), 1);
-  if (self->done_event != nullptr)
-    EventModify(self->done_event, EVENT_SET);
 
   void *emutls_handle = self->emutls_handle;
   self->emutls_handle = nullptr;
   self->stack_low = 0;
   self->stack_high = 0;
-  descriptor_release(self);
   if (emutls_handle != nullptr)
     __wince_emutls_unregister_thread(emutls_handle);
+
+  if (self->done_event != nullptr)
+    EventModify(self->done_event, EVENT_SET);
+  descriptor_release(self);
   ExitThread(0);
   __builtin_unreachable();
 }

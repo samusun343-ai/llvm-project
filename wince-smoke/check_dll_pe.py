@@ -37,6 +37,7 @@ EXPECTED_NAME_EXPORTS = {
     "wince_dll_alloc_checksum",
     # Stage D2 cross-boundary exports.
     "wince_dll_hub_state",
+    "wince_dll_hub_debug",
     "wince_dll_dtor_count",
     "wince_dll_uncaught",
     "wince_dll_throw_cross",

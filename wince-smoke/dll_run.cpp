@@ -95,6 +95,7 @@ struct WinceCrossError {
 extern "C" char __ImageBase;
 extern "C" int __wince_exidx_state; /* crt0_dll.c */
 extern "C" volatile int __wince_unwind_hub_state; /* crt0_dll.c */
+extern "C" volatile unsigned __wince_unwind_hub_debug[8]; /* crt0_dll.c */
 
 namespace {
 
@@ -249,6 +250,10 @@ extern "C" DLL_EXPORT int wince_dll_alloc_checksum(int n) {
 
 extern "C" DLL_EXPORT int wince_dll_hub_state() {
   return __wince_unwind_hub_state;
+}
+
+extern "C" DLL_EXPORT unsigned wince_dll_hub_debug(int index) {
+  return index >= 0 && index < 8 ? __wince_unwind_hub_debug[index] : 0;
 }
 
 extern "C" DLL_EXPORT int wince_dll_dtor_count() { return dtor_log_count; }
@@ -507,6 +512,13 @@ int main() {
   int hub_state = hub_state_fn ? hub_state_fn() : -1;
   std::fprintf(out, "DLL info hub_state=%d throw_cross=%p\n", hub_state,
                (void *)(std::uintptr_t)throw_cross);
+  one_fn hub_debug_fn = (one_fn)GetProcAddressA(mod, "wince_dll_hub_debug");
+  if (hub_debug_fn) {
+    std::fprintf(out, "DLL info hub_debug");
+    for (int i = 0; i < 8; ++i)
+      std::fprintf(out, " [%d]=0x%x", i, (unsigned)hub_debug_fn(i));
+    std::fprintf(out, "\n");
+  }
   std::fflush(out);
 
   /* 0x200: DLL throw -> exe catch. */
