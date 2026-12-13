@@ -386,7 +386,7 @@ jobs:
           for src in msvc_type_info msvc_type_info_std \
                      msvc_dynamic_cast \
                      msvc_terminate msvc_purecall msvc_new_delete \
-                     msvc_eh; do
+                     msvc_tls msvc_eh; do
             build/bin/clang++ -target armv5te-unknown-wince-msvc \
               -mfloat-abi=soft -nostdlibinc -nostdinc++ \
               -O2 -Wall -Wextra -Werror -fno-exceptions \
@@ -407,6 +407,7 @@ jobs:
             build-sysroot/msvc_terminate.o \
             build-sysroot/msvc_purecall.o \
             build-sysroot/msvc_new_delete.o \
+            build-sysroot/msvc_tls.o \
             build-sysroot/msvc_eh.o \
             build-sysroot/msvc_exception.o
           build/bin/llvm-nm build-sysroot/libwince-msvc-rt.a |
@@ -432,6 +433,9 @@ jobs:
           grep -Fq '??_7bad_exception@std@@6B@' msvc-rt-nm.txt
           grep -Fq '??_7bad_cast@std@@6B@' msvc-rt-nm.txt
           grep -Fq '??_7bad_typeid@std@@6B@' msvc-rt-nm.txt
+          grep -Eq " T __dyn_tls_init$" msvc-rt-nm.txt
+          grep -Eq " T __dyn_tls_on_demand_init$" msvc-rt-nm.txt
+          grep -Eq " T __tlregdtor$" msvc-rt-nm.txt
           grep -Eq " T __wince_msvc_current_exception$" msvc-rt-nm.txt
           grep -Eq " T __wince_msvc_exception_ptr_addref$" msvc-rt-nm.txt
           grep -Eq " T __wince_msvc_exception_ptr_release$" msvc-rt-nm.txt
