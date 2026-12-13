@@ -1,0 +1,217 @@
+#!/bin/sh
+# Microsoft C++ ABI exception smoke, stage E1
+# (design/msvc-eh-rtti.md): C++ exceptions for
+# --target=armv5te-unknown-wince-msvc use the Microsoft type
+# system (ThrowInfo/CatchableType/TypeDescriptor) over ARM
+# EHABI landingpads, with __wince_msvc_personality_v0,
+# _CxxThrowException and __wince_msvc_begin/end_catch from
+# libwince-msvc-rt.a (wince-sysroot/crt/msvc_eh.cpp).
+# Exceptions default on in the GCC-style driver, /EHsc enables
+# them in clang-cl mode, and /EHa / -fseh-exceptions /
+# -fasync-exceptions stay rejected (no SEH in this transport).
+#
+# The smoke program is linked -nostdlib with its own
+# malloc/free/abort/_Unwind_*/emutls stubs, so this runs right
+# after the clang build, before the sysroot exists.  CI links
+# and inspects the PE (.exidx/.extab via check_ehabi.py) and
+# runs the host-side fake verification of the personality
+# logic (msvc_eh_host_test.cpp against the real runtime TU);
+# running the ARM binary is part of the deferred QEMU pass.
+# The default WinCE triple must still produce Itanium EH
+# (control).
+#
+# Known deviation, not exercised here: catch(T *) also
+# catches a thrown const T * (landingpad type tables have no
+# room for the pointee-const flag).
+#
+# Inputs (environment, defaults match the CI layout):
+#   CLANG   just-built clang (default: build/bin/clang)
+#   CLANGXX just-built clang++ (default: build/bin/clang++)
+#   NM      llvm-nm from the same build (default: build/bin/llvm-nm)
+#   AR      llvm-ar from the same build (default: build/bin/llvm-ar)
+#   READOBJ llvm-readobj (default: build/bin/llvm-readobj)
+#   HOSTCXX host C++ compiler for the fake verification
+#           (default: c++)
+#   OUT_DIR output directory (default: build-msvc-eh)
+set -eu
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SYSROOT_DIR="$SCRIPT_DIR/../wince-sysroot"
+CLANG=${CLANG:-build/bin/clang}
+CLANGXX=${CLANGXX:-build/bin/clang++}
+NM=${NM:-build/bin/llvm-nm}
+AR=${AR:-build/bin/llvm-ar}
+READOBJ=${READOBJ:-build/bin/llvm-readobj}
+HOSTCXX=${HOSTCXX:-c++}
+OUT_DIR=${OUT_DIR:-build-msvc-eh}
+SRC="$SCRIPT_DIR/msvc_eh.cpp"
+MSVC_TARGET="--target=armv5te-unknown-wince-msvc"
+DEFAULT_TARGET="--target=armv5te-unknown-wince"
+# No -fexceptions on purpose: exceptions must come from the
+# driver default.  Unwind tables stay on (unlike the RTTI
+# smoke) so .exidx/.extab are generated and checked.
+CXXFLAGS="$MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -I$SYSROOT_DIR/crt -O2 -Wall -Wextra -Werror"
+
+mkdir -p "$OUT_DIR"
+
+fail() {
+  echo "msvc-eh: $*" >&2
+  exit 1
+}
+
+# ---- smoke object: personality/throw/begin-catch references --------
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -c "$SRC" -o "$OUT_DIR/msvc_eh.o"
+"$NM" "$OUT_DIR/msvc_eh.o" | tee "$OUT_DIR/msvc-eh-nm.txt"
+for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
+           '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \
+           '__wince_msvc_get_exception_ptr'; do
+  grep -Fq " U $sym" "$OUT_DIR/msvc-eh-nm.txt" ||
+    fail "expected undefined runtime reference missing: $sym"
+done
+# ThrowInfo/CatchableType tables are ??_R* globals.
+grep -Eq '\?\?_R' "$OUT_DIR/msvc-eh-nm.txt" ||
+  fail "no ??_R ThrowInfo/CatchableType tables emitted"
+# Nothing from the Itanium or WinEH worlds.
+for bad in '__cxa_' '__gxx_personality' '__CxxFrameHandler' \
+           '__C_specific_handler' '_except_handler'; do
+  if grep -Fq "$bad" "$OUT_DIR/msvc-eh-nm.txt"; then
+    fail "forbidden symbol substring present: $bad"
+  fi
+done
+
+# ---- IR shape: landingpad, no funclets ------------------------------
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -S -emit-llvm "$SRC" -o "$OUT_DIR/msvc_eh.ll"
+grep -Fq 'personality ptr @__wince_msvc_personality_v0' \
+  "$OUT_DIR/msvc_eh.ll" ||
+  fail "IR personality is not __wince_msvc_personality_v0"
+grep -Fq 'landingpad' "$OUT_DIR/msvc_eh.ll" ||
+  fail "IR has no landingpad"
+for bad in 'catchpad' 'catchswitch' 'cleanuppad'; do
+  if grep -Fq "$bad" "$OUT_DIR/msvc_eh.ll"; then
+    fail "funclet instruction present in IR: $bad"
+  fi
+done
+
+# ---- driver: defaults, /EHsc, SEH rejection -------------------------
+# shellcheck disable=SC2086
+"$CLANGXX" $MSVC_TARGET -nostdlibinc -nostdinc++ -### \
+  -c "$SRC" -o "$OUT_DIR/unused.o" 2> "$OUT_DIR/msvc-eh-driver.txt" || true
+cat "$OUT_DIR/msvc-eh-driver.txt"
+grep -Fq '"-fcxx-exceptions"' "$OUT_DIR/msvc-eh-driver.txt" ||
+  fail "driver did not default C++ exceptions on"
+grep -Fq '"-fexceptions"' "$OUT_DIR/msvc-eh-driver.txt" ||
+  fail "driver did not default exceptions on"
+# Explicit -fexceptions accepted; -fno-exceptions opts out
+# (checked on a throw-free TU: the smoke source needs EH).
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -fexceptions -c "$SRC" \
+  -o "$OUT_DIR/msvc_eh_fexceptions.o"
+# shellcheck disable=SC2086
+"$CLANGXX" $MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -fno-exceptions -fno-cxx-exceptions \
+  -c "$SCRIPT_DIR/msvc_abi_mangle.cpp" -o "$OUT_DIR/msvc_eh_noeh.o"
+for opt in -fasync-exceptions -fseh-exceptions; do
+  # shellcheck disable=SC2086
+  if "$CLANGXX" $MSVC_TARGET -nostdlibinc -nostdinc++ "$opt" \
+       -c "$SRC" -o "$OUT_DIR/negative.o" 2> "$OUT_DIR/negative.txt"; then
+    fail "$opt must be rejected for armv5te-unknown-wince-msvc"
+  fi
+  grep -Fq "unsupported option '$opt' for target" \
+    "$OUT_DIR/negative.txt" ||
+    fail "rejection diagnostic for $opt missing"
+done
+# clang-cl: /EHsc compiles the throwing source, /EHa rejected.
+# shellcheck disable=SC2086
+"$CLANG" --driver-mode=cl $MSVC_TARGET \
+  /clang:-mfloat-abi=soft /clang:-nostdlibinc /clang:-nostdinc++ \
+  /EHsc /c "$SRC" /Fo"$OUT_DIR/msvc_eh_cl.obj"
+"$NM" "$OUT_DIR/msvc_eh_cl.obj" > "$OUT_DIR/msvc-eh-cl-nm.txt"
+grep -Fq " U __wince_msvc_personality_v0" "$OUT_DIR/msvc-eh-cl-nm.txt" ||
+  fail "/EHsc object does not reference the WinCE personality"
+# shellcheck disable=SC2086
+if "$CLANG" --driver-mode=cl $MSVC_TARGET \
+     /clang:-nostdlibinc /clang:-nostdinc++ /EHa \
+     /c "$SRC" /Fo"$OUT_DIR/negative.obj" 2> "$OUT_DIR/negative-cl.txt"; then
+  fail "/EHa must be rejected for armv5te-unknown-wince-msvc"
+fi
+grep -Fq "unsupported option '/EHa' for target" \
+  "$OUT_DIR/negative-cl.txt" ||
+  fail "/EHa rejection diagnostic missing"
+
+# ---- runtime archive --------------------------------------------------
+# The runtime itself is compiled -fno-exceptions: nothing in
+# it may throw, and its objects must not reference the
+# personality they provide.
+for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
+           msvc_purecall msvc_new_delete msvc_eh; do
+  # shellcheck disable=SC2086
+  "$CLANGXX" $CXXFLAGS -fno-exceptions -fno-unwind-tables \
+    -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/$src.o"
+done
+"$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
+  "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_dynamic_cast.o" \
+  "$OUT_DIR/msvc_terminate.o" "$OUT_DIR/msvc_purecall.o" \
+  "$OUT_DIR/msvc_new_delete.o" "$OUT_DIR/msvc_eh.o"
+"$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
+for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
+           '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \
+           '__wince_msvc_get_exception_ptr' '__uncaught_exceptions' \
+           '?uncaught_exceptions@std@@YAHXZ' \
+           '?uncaught_exception@std@@YA_NXZ' \
+           '?terminate@@YAXXZ' '__std_terminate'; do
+  grep -Eq " [TDRW] $(printf '%s' "$sym" | sed 's/[?]/\\?/g')\$" \
+    "$OUT_DIR/msvc-rt-nm.txt" ||
+    fail "runtime archive does not define: $sym"
+done
+for bad in '_ZTI' '_ZTV' '__cxa_' '__gxx_personality'; do
+  if grep -Fq "$bad" "$OUT_DIR/msvc-rt-nm.txt"; then
+    fail "forbidden symbol substring in runtime archive: $bad"
+  fi
+done
+
+# ---- link: -nostdlib exe closes, EHABI tables present -----------------
+# shellcheck disable=SC2086
+"$CLANGXX" $MSVC_TARGET -nostdlib -nostartfiles -fuse-ld=lld \
+  "$OUT_DIR/msvc_eh.o" -L"$OUT_DIR" -lwince-msvc-rt \
+  -Wl,--entry,eh_entry -Wl,--subsystem,windowsce:6.0 \
+  -o "$OUT_DIR/msvc-eh.exe"
+"$READOBJ" --file-headers "$OUT_DIR/msvc-eh.exe" |
+  tee "$OUT_DIR/msvc-eh-readobj.txt"
+grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" \
+  "$OUT_DIR/msvc-eh-readobj.txt" ||
+  fail "linked exe is not in the windowsce subsystem"
+grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" \
+  "$OUT_DIR/msvc-eh-readobj.txt" ||
+  fail "linked exe entry point is not an even (ARM-mode) address"
+python3 "$SCRIPT_DIR/check_ehabi.py" "$OUT_DIR/msvc-eh.exe" ||
+  fail "linked exe EHABI tables failed check_ehabi.py"
+
+# ---- host fake verification of the personality logic -------------------
+"$HOSTCXX" -std=c++17 -fno-exceptions -fno-rtti -Wall -Wextra -Werror \
+  -I"$SYSROOT_DIR/crt" -c "$SYSROOT_DIR/crt/msvc_eh.cpp" \
+  -o "$OUT_DIR/msvc_eh_host.o"
+# -no-pie keeps the hand-built LSDA/TypeDescriptor addresses
+# inside the 32-bit TARGET2 displacement the runtime reads.
+"$HOSTCXX" -std=c++17 -no-pie -Wall -Wextra -Werror \
+  -I"$SYSROOT_DIR/crt" "$SCRIPT_DIR/msvc_eh_host_test.cpp" \
+  "$OUT_DIR/msvc_eh_host.o" -o "$OUT_DIR/msvc_eh_host_test"
+"$OUT_DIR/msvc_eh_host_test" || fail "host fake verification failed"
+
+# ---- control: default triple stays Itanium EH ---------------------------
+# shellcheck disable=SC2086
+"$CLANGXX" $DEFAULT_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -c "$SRC" -o "$OUT_DIR/msvc_eh_itanium.o"
+"$NM" "$OUT_DIR/msvc_eh_itanium.o" > "$OUT_DIR/msvc-eh-nm-itanium.txt"
+grep -Fq '__gxx_personality_v0' "$OUT_DIR/msvc-eh-nm-itanium.txt" ||
+  fail "default triple no longer uses the Itanium personality"
+if grep -Fq '__wince_msvc_personality' "$OUT_DIR/msvc-eh-nm-itanium.txt"; then
+  fail "default triple contaminated by WinCE MSVC personality"
+fi
+if grep -Fq '_CxxThrowException' "$OUT_DIR/msvc-eh-nm-itanium.txt"; then
+  fail "default triple contaminated by Microsoft throw generation"
+fi
+
+echo "msvc-eh: OK"

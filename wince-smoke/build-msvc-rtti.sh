@@ -36,10 +36,14 @@ SRC="$SCRIPT_DIR/msvc_rtti.cpp"
 MSVC_TARGET="--target=armv5te-unknown-wince-msvc"
 DEFAULT_TARGET="--target=armv5te-unknown-wince"
 # No -frtti on purpose: RTTI must come from the driver default.
-# -fno-unwind-tables because the -nostdlib link has no libunwind
-# for the EHABI personality references.
+# -fno-exceptions -fno-unwind-tables because this TU throws
+# nothing and the -nostdlib link has no libunwind for EHABI
+# personality references (exceptions default on since stage
+# E1; build-msvc-eh.sh covers them).  The explicit
+# -fexceptions compile below overrides this.
 CXXFLAGS="$MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
-  -I$SYSROOT_DIR/crt -O2 -Wall -Wextra -Werror -fno-unwind-tables"
+  -I$SYSROOT_DIR/crt -O2 -Wall -Wextra -Werror \
+  -fno-exceptions -fno-unwind-tables"
 
 mkdir -p "$OUT_DIR"
 
@@ -119,8 +123,8 @@ done
 for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
            msvc_purecall msvc_new_delete; do
   # shellcheck disable=SC2086
-  "$CLANGXX" $CXXFLAGS -c "$SYSROOT_DIR/crt/$src.cpp" \
-    -o "$OUT_DIR/$src.o"
+  "$CLANGXX" $CXXFLAGS -fno-exceptions \
+    -c "$SYSROOT_DIR/crt/$src.cpp" -o "$OUT_DIR/$src.o"
 done
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
   "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_dynamic_cast.o" \

@@ -49,7 +49,8 @@ package.
                                  merged into libc.a)
     libc++.a  libc++abi.a  libunwind.a
     libwince-msvc-rt.a           Microsoft C++ ABI runtime (type_info,
-                                 RTTI helpers; linked instead of
+                                 RTTI helpers, exception personality;
+                                 linked instead of
                                  libc++/libc++abi for the
                                  armv5te-unknown-wince-msvc flavour,
                                  which shares this library directory)
@@ -109,8 +110,14 @@ are diagnosed.  The Microsoft C++ ABI flavour
 (`--target=armv5te-unknown-wince-msvc`) shares this sysroot and
 library directory (the C ABI is identical) and links
 libwince-msvc-rt.a instead of libc++/libc++abi: RTTI
-(typeid/dynamic_cast) works there, exceptions are still
-rejected, and there is no Microsoft-ABI libc++ yet, so the
+(typeid/dynamic_cast) and C++ exceptions work there.
+Exceptions use the Microsoft type system over ARM EHABI
+landingpads (__wince_msvc_personality_v0), not WinEH/SEH:
+try/catch/cleanup/rethrow work within code built with this
+toolchain, but hardware exceptions and RaiseException cannot
+be caught, exceptions cannot cross into device-side code,
+and catch(T *) also catches a thrown const T * (known
+deviation).  There is no Microsoft-ABI libc++ yet, so the
 libc++ headers in include/c++/v1 do not describe libraries
 that flavour can link.
 
