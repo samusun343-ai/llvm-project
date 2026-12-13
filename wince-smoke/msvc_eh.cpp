@@ -517,10 +517,26 @@ static int bad_typeid_thrown() {
 extern volatile __SIZE_TYPE__ wince_eh_huge_size;
 #define huge_size wince_eh_huge_size
 
+// Make an allocation observable so the compiler cannot
+// elide it (and with it the failure path being checked): the
+// pointer escapes to a volatile global.
+static char *volatile allocation_sink;
+static bool use_allocation(char *p) {
+  if (!p)
+    return false;
+  allocation_sink = p;
+  p[0] = 7;
+  bool ok = allocation_sink[0] == 7;
+  delete[] allocation_sink;
+  allocation_sink = nullptr;
+  return ok;
+}
+
 static int bad_alloc_thrown() {
   try {
     char *p = new char[huge_size];
-    (void)p;
+    if (use_allocation(p))
+      return -1;
     return -1;
   } catch (const std::bad_alloc &e) {
     if (!str_equal(e.what(), "bad allocation"))
@@ -530,14 +546,19 @@ static int bad_alloc_thrown() {
   }
   try {
     int *p = new int[huge_size / sizeof(int)];
-    (void)p;
+    allocation_sink = reinterpret_cast<char *>(p);
+    p[0] = 7;
+    if (allocation_sink[0] != 7)
+      return -4;
+    delete[] p;
+    allocation_sink = nullptr;
     return -4;
   } catch (const std::exception &e) {
     if (!str_equal(e.what(), "bad allocation"))
       return -5;
   }
   // nothrow forms return null and never throw.
-  if (new (std::nothrow) char[huge_size])
+  if (use_allocation(new (std::nothrow) char[huge_size]))
     return -6;
   return 0;
 }
@@ -563,7 +584,10 @@ static int new_handler_paths() {
   }
   try {
     char *p = new char[huge_size];
-    (void)p;
+    if (use_allocation(p)) {
+      std::set_new_handler(old);
+      return -2;
+    }
     std::set_new_handler(old);
     return -2;
   } catch (const Error &e) {
@@ -578,7 +602,10 @@ static int new_handler_paths() {
   std::set_new_handler(&clearing_new_handler);
   try {
     char *p = new char[huge_size];
-    (void)p;
+    if (use_allocation(p)) {
+      std::set_new_handler(old);
+      return -4;
+    }
     std::set_new_handler(old);
     return -4;
   } catch (const std::bad_alloc &) {
