@@ -642,6 +642,43 @@ static void discover_hub(void) {
       try_hub((hub_fn)export_fn);
     }
   }
+  if (unwind_hub == NULL && hub_parse_exe_file()) {
+    /* Address-space walk: the exe return address and base never
+     * appeared in the stack scan (artifact41-45: only coredll-like
+     * images at 0x90000 etc.), so enumerate image allocations
+     * directly and byte-verify each as the exe.  VirtualQuery
+     * reports free/reserved spans as single regions, so the walk
+     * steps region by region; the cap bounds loader-context cost.
+     * debug[80]=regions walked, [81]=image bases tried,
+     * [82]=last base tried. */
+    uintptr_t addr = 0x10000;
+    for (unsigned iter = 0; iter < 200000 && addr < 0x80000000u &&
+                            unwind_hub == NULL;
+         ++iter) {
+      WINCE_MEMORY_BASIC_INFORMATION info;
+      if (VirtualQuery((const void *)addr, &info, sizeof(info)) == 0) {
+        addr += 0x10000;
+        continue;
+      }
+      __wince_unwind_hub_debug[80]++;
+      uintptr_t base = (uintptr_t)info.base_address;
+      uintptr_t alloc = (uintptr_t)info.allocation_base;
+      uintptr_t next = base + info.region_size;
+      if (info.type == 0x1000000u /* MEM_IMAGE */ && alloc != 0 &&
+          alloc == base && alloc != own_base) {
+        __wince_unwind_hub_debug[81]++;
+        __wince_unwind_hub_debug[82] = (unsigned)alloc;
+        void *fn = hub_verify_exe_base(alloc, alloc + hub_exe_text_va);
+        if (fn != NULL) {
+          __wince_unwind_hub_debug[3]++;
+          try_hub((hub_fn)fn);
+        }
+      }
+      if (next <= addr)
+        break;
+      addr = next;
+    }
+  }
   hub_discovering = 0;
 }
 
