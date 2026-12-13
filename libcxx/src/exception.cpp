@@ -11,7 +11,17 @@
 
 #include <__config>
 
-#if defined(_LIBCPP_ABI_MICROSOFT)
+#if defined(_LIBCPP_ABI_MICROSOFT) && defined(__WINCE__)
+  // WinCE Microsoft C++ ABI flavour: std::exception, the
+  // terminate/unexpected registries and operator new/delete
+  // are owned by libwince-msvc-rt.a (one hierarchy shared
+  // with programs that use the runtime without libc++
+  // headers), and exceptions are transported over ARM EHABI,
+  // not SEH, so neither exception_msvc.ipp nor
+  // exception_pointer_msvc.ipp can be used.  Only the
+  // exception_ptr / nested_exception shell lives here.
+#  include "support/runtime/exception_pointer_wince.ipp"
+#elif defined(_LIBCPP_ABI_MICROSOFT)
 #  include "support/runtime/exception_msvc.ipp"
 #  include "support/runtime/exception_pointer_msvc.ipp"
 #elif defined(LIBCXX_BUILDING_LIBCXXABI)

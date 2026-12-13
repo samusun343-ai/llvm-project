@@ -8,7 +8,11 @@
 
 #include <typeinfo>
 
-#if defined(_LIBCPP_ABI_MICROSOFT) && !defined(_LIBCPP_ABI_VCRUNTIME)
+// WinCE Microsoft C++ ABI flavour: type_info (vftable,
+// name()/before()/hash_code()/__compare) is owned by
+// libwince-msvc-rt.a, whose name() also undecorates the
+// common shapes; libc++ must not define a second copy.
+#if defined(_LIBCPP_ABI_MICROSOFT) && !defined(_LIBCPP_ABI_VCRUNTIME) && !defined(__WINCE__)
 
 #  include <string.h>
 
@@ -48,7 +52,7 @@ size_t std::type_info::hash_code() const noexcept {
 
 // FIXME: Remove the _LIBCPP_BUILDING_HAS_NO_ABI_LIBRARY configuration.
 #if (!defined(LIBCXX_BUILDING_LIBCXXABI) && !defined(LIBCXXRT) && !defined(__GLIBCXX__) &&                             \
-     !defined(_LIBCPP_ABI_VCRUNTIME)) ||                                                                               \
+     !defined(_LIBCPP_ABI_VCRUNTIME) && !(defined(_LIBCPP_ABI_MICROSOFT) && defined(__WINCE__))) ||                   \
     defined(_LIBCPP_BUILDING_HAS_NO_ABI_LIBRARY)
 std::type_info::~type_info() {}
 #endif

@@ -11,7 +11,10 @@
 
 namespace std { // purposefully not versioned
 
-#ifndef __GLIBCXX__
+#if !defined(__GLIBCXX__) && !(defined(_LIBCPP_ABI_MICROSOFT) && defined(__WINCE__))
+  // WinCE Microsoft C++ ABI flavour: std::nothrow is owned by
+  // libwince-msvc-rt.a, next to the nothrow operator new
+  // forms that take it.
 const nothrow_t nothrow{};
 #endif
 

@@ -68,6 +68,50 @@ public:
   bad_exception() _NOEXCEPT : exception("bad exception") {}
 };
 
+#elif defined(_LIBCPP_ABI_MICROSOFT) && defined(__WINCE__)
+// WinCE Microsoft C++ ABI flavour, built without the VCRuntime
+// (LIBCXX_NO_VCRUNTIME): std::exception keeps the Microsoft
+// layout (vftable pointer, message pointer, ownership flag --
+// the same shape as the VCRuntime type above) and the
+// definitions live in libwince-msvc-rt.a, not in libc++, so
+// that programs using the runtime without libc++ headers and
+// programs using libc++ share one exception hierarchy, one
+// terminate registry and one operator new.  The message
+// constructor copies its argument; the default messages of
+// the derived types are static strings and what() never
+// returns null.  libc++ must not define these classes for
+// this flavour (see src/exception.cpp).
+class _LIBCPP_EXPORTED_FROM_ABI exception {
+public:
+  exception() _NOEXCEPT;
+  // Microsoft extension, as in MSVC: copies the message.
+  exception(const char* __message) _NOEXCEPT;
+  exception(const exception& __other) _NOEXCEPT;
+  exception& operator=(const exception& __other) _NOEXCEPT;
+
+  virtual ~exception() _NOEXCEPT;
+  [[__nodiscard__]] virtual const char* what() const _NOEXCEPT;
+
+protected:
+  // Internal: stores the message pointer without copying it
+  // (static default messages of the derived types).
+  exception(const char* __message, int) _NOEXCEPT;
+
+private:
+  const char* _What;
+  bool _DoFree;
+};
+
+class _LIBCPP_EXPORTED_FROM_ABI bad_exception : public exception {
+public:
+  bad_exception() _NOEXCEPT;
+  bad_exception(const char* __message) _NOEXCEPT;
+  _LIBCPP_HIDE_FROM_ABI bad_exception(const bad_exception&) _NOEXCEPT            = default;
+  _LIBCPP_HIDE_FROM_ABI bad_exception& operator=(const bad_exception&) _NOEXCEPT = default;
+  ~bad_exception() _NOEXCEPT override;
+  [[__nodiscard__]] const char* what() const _NOEXCEPT override;
+};
+
 #else  // !defined(_LIBCPP_ABI_VCRUNTIME)
 // On all other platforms, we define our own std::exception and std::bad_exception types
 // regardless of whether exceptions are turned on as a language feature.

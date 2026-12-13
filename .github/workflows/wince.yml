@@ -683,6 +683,92 @@ jobs:
           ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_)" libcxxabi-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXXABI" > libcxxabi-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxxabi-dis.txt
+      # libc++ for the Microsoft C++ ABI flavour (stage S2 of
+      # design/msvc-libcxx-sysroot.md): same configuration as
+      # the Itanium build above (threads/filesystem/locale/
+      # unicode, exceptions and RTTI on -- the E-stage runtime
+      # is complete), but LIBCXX_ABI_FORCE_MICROSOFT +
+      # LIBCXX_NO_VCRUNTIME and no libc++abi (the Itanium
+      # contract cannot serve Microsoft-mangled code;
+      # libwince-msvc-rt.a is the ABI runtime).  Operator
+      # new/delete definitions stay in the runtime archive, so
+      # LIBCXX_ENABLE_NEW_DELETE_DEFINITIONS is off here.
+      - name: Build libc++ (armv5te-unknown-wince-msvc, Microsoft ABI)
+        run: |
+          set -x
+          SYSROOT_INC="$GITHUB_WORKSPACE/wince-sysroot/include"
+          LIBC_INC="$GITHUB_WORKSPACE/wince-sysroot/libc-min/include"
+          TARGET_FLAGS="-march=armv5te -mfloat-abi=soft -funwind-tables -nostdlibinc -I$LIBC_INC -I$SYSROOT_INC"
+          cmake -S runtimes -B build-runtimes-msvc -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=arm \
+            -DCMAKE_C_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$GITHUB_WORKSPACE/build/bin/clang++" \
+            -DCMAKE_ASM_COMPILER="$GITHUB_WORKSPACE/build/bin/clang" \
+            -DCMAKE_C_COMPILER_TARGET=armv5te-unknown-wince-msvc \
+            -DCMAKE_CXX_COMPILER_TARGET=armv5te-unknown-wince-msvc \
+            -DCMAKE_ASM_COMPILER_TARGET=armv5te-unknown-wince-msvc \
+            -DCMAKE_AR="$GITHUB_WORKSPACE/build/bin/llvm-ar" \
+            -DCMAKE_RANLIB="$GITHUB_WORKSPACE/build/bin/llvm-ranlib" \
+            -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+            -DLLVM_ENABLE_RUNTIMES="libcxx" \
+            -DLIBCXX_CXX_ABI=none \
+            -DLIBCXX_ABI_FORCE_MICROSOFT=ON \
+            -DLIBCXX_NO_VCRUNTIME=ON \
+            -DLIBCXX_ENABLE_NEW_DELETE_DEFINITIONS=OFF \
+            -DLIBCXX_ENABLE_SHARED=OFF \
+            -DLIBCXX_ENABLE_STATIC=ON \
+            -DLIBCXX_ENABLE_EXCEPTIONS=ON \
+            -DLIBCXX_ENABLE_RTTI=ON \
+            -DLIBCXX_ENABLE_THREADS=ON \
+            -DLIBCXX_HAS_PTHREAD_API=ON \
+            -DLIBCXX_ENABLE_MONOTONIC_CLOCK=ON \
+            -DLIBCXX_ENABLE_FILESYSTEM=ON \
+            -DLIBCXX_ENABLE_RANDOM_DEVICE=ON \
+            -DLIBCXX_ENABLE_LOCALIZATION=ON \
+            -DLIBCXX_ENABLE_UNICODE=ON \
+            -DLIBCXX_ENABLE_WIDE_CHARACTERS=ON \
+            -DLIBCXX_ENABLE_TIME_ZONE_DATABASE=OFF \
+            -DLIBCXX_INCLUDE_TESTS=OFF \
+            -DCMAKE_C_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_CXX_FLAGS="$TARGET_FLAGS" \
+            -DCMAKE_ASM_FLAGS="$TARGET_FLAGS"
+          cmake --build build-runtimes-msvc --target cxx_static \
+            -j "$(nproc)"
+          find build-runtimes-msvc -name "libc++.a" | tee libcxx-msvc-archive.txt
+          test -s libcxx-msvc-archive.txt
+          grep -q "_LIBCPP_ABI_FORCE_MICROSOFT" \
+            build-runtimes-msvc/include/c++/v1/__config_site
+          grep -q "_LIBCPP_NO_VCRUNTIME" \
+            build-runtimes-msvc/include/c++/v1/__config_site
+      - name: Verify libc++ MS archive (Microsoft names, no Itanium/desktop deps)
+        run: |
+          LIBCXX_MSVC="$(head -1 libcxx-msvc-archive.txt)"
+          build/bin/llvm-nm "$LIBCXX_MSVC" > libcxx-msvc-nm.txt
+          # Microsoft-mangled surface present (locale, chrono,
+          # exception_ptr/current_exception, nested_exception).
+          grep -Fq '?now@steady_clock@chrono@std@@' libcxx-msvc-nm.txt
+          grep -Fq '?current_exception@std@@' libcxx-msvc-nm.txt
+          grep -Fq '?rethrow_exception@std@@' libcxx-msvc-nm.txt
+          grep -Fq '??_7nested_exception@std@@6B@' libcxx-msvc-nm.txt
+          # The runtime archive owns these; libc++ must not
+          # define a second copy (duplicate-definition check at
+          # the symbol level, before any link).
+          ! grep -Fq '??_7type_info@@6B@' libcxx-msvc-nm.txt
+          ! grep -Fq '??_7exception@std@@6B@' libcxx-msvc-nm.txt
+          ! grep -Fq '??_7bad_alloc@std@@6B@' libcxx-msvc-nm.txt
+          ! grep -Eq " T \?set_terminate@std@@" libcxx-msvc-nm.txt
+          ! grep -Eq " T \?set_new_handler@std@@" libcxx-msvc-nm.txt
+          # No Itanium ABI references and no desktop Win32 deps.
+          ! grep -Eq " U (__cxa_|__gxx_|_ZSt|_ZNSt)" libcxx-msvc-nm.txt
+          ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_|RaiseException)" libcxx-msvc-nm.txt
+          grep -Eq " U __wince_msvc_current_exception$" libcxx-msvc-nm.txt
+          grep -Eq " U __wince_msvc_make_exception_ptr$" libcxx-msvc-nm.txt
+          grep -Eq " U rand_s$" libcxx-msvc-nm.txt
+          grep -Eq " U clock_gettime$" libcxx-msvc-nm.txt
+          build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXX_MSVC" > libcxx-msvc-dis.txt
+          ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxx-msvc-dis.txt
       # Phase 1d-4/1d-5: throw/catch self-check linked against the
       # real libunwind personalities + libc++abi (no stubs).
       - name: Build ehabi-run (throw/catch, real personalities)

@@ -11,7 +11,10 @@
 #include "include/atomic_support.h"
 
 #if defined(_LIBCPP_ABI_MICROSOFT)
-#  if !defined(_LIBCPP_ABI_VCRUNTIME)
+#  if !defined(_LIBCPP_ABI_VCRUNTIME) && !defined(__WINCE__)
+  // WinCE: the new-handler registry is owned by
+  // libwince-msvc-rt.a, next to the operator new that
+  // consults it; a second registry here would split it.
 #    define _LIBPCPP_DEFINE_NEW_HANDLER
 #  endif
 #elif defined(LIBCXX_BUILDING_LIBCXXABI)

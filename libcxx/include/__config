@@ -327,7 +327,11 @@ typedef __char32_t char32_t;
 // clang-format on
 
 #  ifndef _LIBCPP_NO_AUTO_LINK
-#    if defined(_LIBCPP_ABI_MICROSOFT) && !defined(_LIBCPP_BUILDING_LIBRARY)
+// WinCE (Microsoft C++ ABI flavour) has no c++.lib: the driver
+// links libc++.a + libwince-msvc-rt.a from the sysroot by full
+// path, so an auto-link pragma would only add a bogus
+// /DEFAULTLIB entry to every user object.
+#    if defined(_LIBCPP_ABI_MICROSOFT) && !defined(_LIBCPP_BUILDING_LIBRARY) && !defined(__WINCE__)
 #      if !defined(_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS)
 #        pragma comment(lib, "c++.lib")
 #      else

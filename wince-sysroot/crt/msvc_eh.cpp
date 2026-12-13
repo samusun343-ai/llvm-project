@@ -472,26 +472,16 @@ __wince_msvc_personality_v0(UnwindState state, UnwindControlBlock *unwind,
   }
 }
 
-extern "C" void _CxxThrowException(void *object, const ThrowInfo *throwInfo) {
-  EhGlobals &globals = g_globals;
-  if (!object) {
-    // Rethrow: raise the exception currently being handled.
-    // The extra handlerCount reference is owned by the
-    // in-flight rethrow: end_catch running as unwinding leaves
-    // the original handler must not destroy the exception, and
-    // the next begin_catch takes the reference over.
-    HandledEntry *handled = globals.handled;
-    if (!handled)
-      terminateNow(); // rethrow with no active exception
-    ExceptionHeader *header = handled->header;
-    header->rethrown = true;
-    ++header->handlerCount;
-    ++globals.uncaughtCount;
-    UnwindReasonCode reason = _Unwind_RaiseException(&header->unwind);
-    (void)reason;
-    terminateNow(); // uncaught: no handler found
-  }
+namespace {
 
+// Heap-copy the exception object and wrap it in a header, as
+// _CxxThrowException needs (the throw-side stack frame is
+// gone before the catch body runs) and as
+// __wince_msvc_make_exception_ptr needs (the source object
+// may be a temporary).  Terminates on allocation failure,
+// like the throw path.
+ExceptionHeader *copyExceptionObject(void *object,
+                                     const ThrowInfo *throwInfo) {
   const CatchableType *mostDerived =
       throwInfo->catchableTypeArray->entries[0];
   // 16-byte alignment: ThrowInfo carries no alignment for the
@@ -525,6 +515,32 @@ extern "C" void _CxxThrowException(void *object, const ThrowInfo *throwInfo) {
   header->objectBase = base;
   header->matched = mostDerived;
   header->adjustedPtr = objectCopy;
+  return header;
+}
+
+} // namespace
+
+extern "C" void _CxxThrowException(void *object, const ThrowInfo *throwInfo) {
+  EhGlobals &globals = g_globals;
+  if (!object) {
+    // Rethrow: raise the exception currently being handled.
+    // The extra handlerCount reference is owned by the
+    // in-flight rethrow: end_catch running as unwinding leaves
+    // the original handler must not destroy the exception, and
+    // the next begin_catch takes the reference over.
+    HandledEntry *handled = globals.handled;
+    if (!handled)
+      terminateNow(); // rethrow with no active exception
+    ExceptionHeader *header = handled->header;
+    header->rethrown = true;
+    ++header->handlerCount;
+    ++globals.uncaughtCount;
+    UnwindReasonCode reason = _Unwind_RaiseException(&header->unwind);
+    (void)reason;
+    terminateNow(); // uncaught: no handler found
+  }
+
+  ExceptionHeader *header = copyExceptionObject(object, throwInfo);
 
   ++globals.uncaughtCount;
   UnwindReasonCode reason = _Unwind_RaiseException(&header->unwind);
@@ -579,6 +595,20 @@ extern "C" void __wince_msvc_end_catch() {
 // they are plain (unsynchronized) refcount operations, like
 // the rest of this runtime.  current_exception outside a
 // handler returns null, as the standard requires.
+
+// std::make_exception_ptr backing: copy the object (the
+// ThrowInfo comes from the __GetExceptionInfo builtin in the
+// caller's TU) into a fresh header holding one exception_ptr
+// reference, without throwing it.
+extern "C" void *__wince_msvc_make_exception_ptr(void *object,
+                                                 const void *throwInfo) {
+  if (!object || !throwInfo)
+    return nullptr;
+  ExceptionHeader *header = copyExceptionObject(
+      object, static_cast<const ThrowInfo *>(throwInfo));
+  header->ptrRefCount = 1;
+  return header;
+}
 
 extern "C" void *__wince_msvc_current_exception() {
   HandledEntry *handled = g_globals.handled;
