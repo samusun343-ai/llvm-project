@@ -300,6 +300,20 @@ public:
   checkCallingConvention(CallingConv CC) const override;
 };
 
+// Windows CE ARM with the Microsoft C++ ABI (opt-in via the msvc
+// environment, e.g. armv5te-unknown-wince-msvc).  Everything except
+// the C++ ABI -- code generation, calling convention, wchar_t,
+// predefined macros -- is exactly the WinCE target above; in
+// particular this does not inherit the desktop Windows ARM
+// Thumb-2/VFP macro set.  Exceptions and RTTI are not supported
+// for this flavour yet and are rejected by the driver.
+class LLVM_LIBRARY_VISIBILITY MicrosoftWinCEARMTargetInfo
+    : public WinCEARMTargetInfo {
+public:
+  MicrosoftWinCEARMTargetInfo(const llvm::Triple &Triple,
+                              const TargetOptions &Opts);
+};
+
 // ARM Cygwin target
 class LLVM_LIBRARY_VISIBILITY CygwinARMTargetInfo : public ARMleTargetInfo {
 public:

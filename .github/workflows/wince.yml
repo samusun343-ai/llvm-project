@@ -122,6 +122,14 @@ jobs:
         with:
           path: ${{ env.CCACHE_DIR }}
           key: wince-ccache-${{ github.sha }}
+      # Microsoft C++ ABI Phase 1 (armv5te-unknown-wince-msvc):
+      # compile-only mangling/layout smoke, placed right after the
+      # clang build so it fails fast without sysroot/runtime.
+      - name: Smoke test (Microsoft C++ ABI mangling, wince-msvc)
+        run: |
+          CLANG=build/bin/clang++ NM=build/bin/llvm-nm \
+          OUT_DIR=build-msvc-abi \
+            sh wince-smoke/build-msvc-abi-mangle.sh
       # Phase 1a: compiler-rt builtins for armv5te-unknown-wince, built
       # standalone with the just-built clang. CMAKE_SYSTEM_NAME=Windows
       # (COFF/PE); the builtins CMake derives WINCE from the triple and

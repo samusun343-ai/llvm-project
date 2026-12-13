@@ -240,6 +240,11 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
     case llvm::Triple::Haiku:
       return std::make_unique<HaikuTargetInfo<ARMleTargetInfo>>(Triple, Opts);
     case llvm::Triple::WinCE:
+      // The msvc environment selects the Microsoft C++ ABI; every
+      // other environment (including none) keeps the default
+      // Itanium C++ ABI.
+      if (Triple.isWinCEMSVCEnvironment())
+        return std::make_unique<MicrosoftWinCEARMTargetInfo>(Triple, Opts);
       return std::make_unique<WinCEARMTargetInfo>(Triple, Opts);
     case llvm::Triple::Win32:
       switch (Triple.getEnvironment()) {

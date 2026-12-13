@@ -5243,6 +5243,10 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   CmdArgs.push_back(Args.MakeArgStringRef(TripleStr));
 
   bool IsWindowsMSVC = RawTriple.isWindowsMSVCEnvironment();
+  // Opt-in Microsoft C++ ABI flavour of WinCE
+  // (armv5te-unknown-wince-msvc).  IsWindowsMSVC stays false for
+  // it on purpose; see Triple::isWinCEMSVCEnvironment.
+  bool IsWinCEMSVC = RawTriple.isWinCEMSVCEnvironment();
 
   const llvm::Triple *AuxTriple = TC.getAuxTriple();
   if (AuxTriple) {
@@ -7513,8 +7517,21 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   ToolChain::RTTIMode RTTIMode = TC.getRTTIMode();
 
-  if (KernelOrKext || (types::isCXX(InputType) &&
-                       (RTTIMode == ToolChain::RM_Disabled)))
+  if (IsWinCEMSVC && types::isCXX(InputType)) {
+    // No Microsoft-ABI RTTI runtime exists for WinCE yet, and
+    // -fno-rtti alone would still leave the CompleteObjectLocator
+    // slot (and type_info references) in vtables, so both RTTI
+    // and RTTI data default off.  Explicitly enabling RTTI is an
+    // error rather than a link-time surprise.
+    if (const Arg *A =
+            Args.getLastArg(options::OPT_frtti, options::OPT_fno_rtti);
+        A && A->getOption().matches(options::OPT_frtti))
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << A->getSpelling() << TC.getTripleString();
+    CmdArgs.push_back("-fno-rtti");
+    CmdArgs.push_back("-fno-rtti-data");
+  } else if (KernelOrKext || (types::isCXX(InputType) &&
+                              (RTTIMode == ToolChain::RM_Disabled)))
     CmdArgs.push_back("-fno-rtti");
 
   // -fshort-enums=0 is default for all architectures except Hexagon and z/OS.
@@ -7758,10 +7775,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
     CmdArgs.push_back("-fno-declspec"); // Explicitly disabling __declspec.
 
   // -fthreadsafe-static is default, except for MSVC compatibility versions less
-  // than 19.
+  // than 19.  WinCE + Microsoft C++ ABI also defaults it off: the
+  // Microsoft ABI guard would require the _Init_thread_* runtime,
+  // which does not exist for WinCE yet (CE-era MSVC predates
+  // threadsafe statics).  Function-local statics are therefore
+  // not thread-safe in this flavour.
   if (!Args.hasFlag(options::OPT_fthreadsafe_statics,
                     options::OPT_fno_threadsafe_statics,
-                    !types::isOpenCL(InputType) &&
+                    !types::isOpenCL(InputType) && !IsWinCEMSVC &&
                         (!IsWindowsMSVC || IsMSVC2015Compatible)))
     CmdArgs.push_back("-fno-threadsafe-statics");
 
@@ -7858,7 +7879,27 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   // Handle GCC-style exception args.
   bool EH = false;
-  if (!C.getDriver().IsCLMode())
+  if (IsWinCEMSVC) {
+    // Microsoft C++ ABI exceptions are SEH-based
+    // (_CxxThrowException + ThrowInfo + a frame handler); WinCE
+    // has no such runtime yet and its unwind model is ARM EHABI.
+    // Leaving exceptions on would mix an EHABI/GNU personality
+    // with Microsoft throw generation -- code that links and
+    // then breaks at run time.  Default exceptions off and
+    // reject explicit enabling instead.
+    if (const Arg *A = Args.getLastArg(
+            options::OPT_fexceptions, options::OPT_fno_exceptions,
+            options::OPT_fcxx_exceptions, options::OPT_fno_cxx_exceptions,
+            options::OPT_fasync_exceptions,
+            options::OPT_fno_async_exceptions);
+        A && !A->getOption().matches(options::OPT_fno_exceptions) &&
+        !A->getOption().matches(options::OPT_fno_cxx_exceptions) &&
+        !A->getOption().matches(options::OPT_fno_async_exceptions))
+      D.Diag(diag::err_drv_unsupported_opt_for_target)
+          << A->getSpelling() << TC.getTripleString();
+    CmdArgs.push_back("-fno-exceptions");
+    CmdArgs.push_back("-fno-cxx-exceptions");
+  } else if (!C.getDriver().IsCLMode())
     EH = addExceptionArgs(Args, InputType, TC, KernelOrKext,
                           IsDeviceOffloadAction, Runtime, CmdArgs);
 

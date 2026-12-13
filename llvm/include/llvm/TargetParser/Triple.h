@@ -781,6 +781,19 @@ public:
   /// code generation, MSVC environment defaults) do not hold for WinCE.
   bool isOSWinCE() const { return getOS() == Triple::WinCE; }
 
+  /// Checks whether this is the opt-in Microsoft C++ ABI flavour of
+  /// Windows CE (e.g. armv5te-unknown-wince-msvc).  This is
+  /// deliberately separate from isWindowsMSVCEnvironment(), which
+  /// stays false for WinCE: desktop-MSVC assumptions (SEH
+  /// personality, /GS, dependent-lib defaults) do not hold on
+  /// WinCE, so only the places that explicitly implement the WinCE
+  /// Microsoft C++ ABI should test this predicate.  The default
+  /// WinCE triple (no environment) remains Itanium C++ ABI +
+  /// ARM EHABI.
+  bool isWinCEMSVCEnvironment() const {
+    return isOSWinCE() && getEnvironment() == Triple::MSVC;
+  }
+
   /// Tests whether the OS is Windows or UEFI. These targets generally share
   /// Windows low-level platform ABI conventions, but this does not imply
   /// support for a hosted Windows environment or its runtime libraries. Use

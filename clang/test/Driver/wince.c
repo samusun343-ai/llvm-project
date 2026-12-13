@@ -83,3 +83,26 @@
 // RUN:       --implicit-check-not="windowsce"
 // CHECK-NON-WINCE: "--entry" "mainCRTStartup"
 // CHECK-NON-WINCE-SAME: "-lmsvcrt"
+
+// Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc):
+// exceptions and RTTI default off (no SEH/RTTI runtime for WinCE
+// yet), explicit enabling is rejected, and clang-cl mode is
+// rejected for WinCE targets.
+// RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI
+// CHECK-MSVC-ABI: "-fno-rtti" "-fno-rtti-data"
+// CHECK-MSVC-ABI: "-fno-threadsafe-statics"
+// CHECK-MSVC-ABI: "-fno-exceptions" "-fno-cxx-exceptions"
+// RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -fexceptions -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-EH
+// CHECK-MSVC-ABI-EH: unsupported option '-fexceptions' for target 'armv5te-unknown-wince-msvc'
+// RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -frtti -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-RTTI
+// CHECK-MSVC-ABI-RTTI: unsupported option '-frtti' for target 'armv5te-unknown-wince-msvc'
+// RUN: not %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-WINCE
+// CHECK-CL-WINCE: unsupported option '--driver-mode=cl' for target 'armv5te-unknown-wince-msvc'

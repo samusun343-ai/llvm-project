@@ -1517,6 +1517,18 @@ WinCEARMTargetInfo::WinCEARMTargetInfo(const llvm::Triple &Triple,
   resetDataLayout();
 }
 
+MicrosoftWinCEARMTargetInfo::MicrosoftWinCEARMTargetInfo(
+    const llvm::Triple &Triple, const TargetOptions &Opts)
+    : WinCEARMTargetInfo(Triple, Opts) {
+  TheCXXABI.set(TargetCXXABI::Microsoft);
+  // HasMicrosoftRecordLayout is decided once in the TargetInfo
+  // base constructor from isKnownWindowsMSVCEnvironment(), which
+  // is false for WinCE (isOSWindows() is false), so it must be set
+  // explicitly here.  Without this the Microsoft mangling would
+  // be paired with Itanium record layout -- a silent ABI mix.
+  HasMicrosoftRecordLayout = true;
+}
+
 void WinCEARMTargetInfo::getTargetDefines(const LangOptions &Opts,
                                           MacroBuilder &Builder) const {
   WindowsTargetInfo<ARMleTargetInfo>::getTargetDefines(Opts, Builder);
