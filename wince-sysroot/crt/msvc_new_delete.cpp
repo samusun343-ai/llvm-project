@@ -58,18 +58,22 @@ void *operator new(__SIZE_TYPE__ size) {
 
 void *operator new[](__SIZE_TYPE__ size) { return operator new(size); }
 
-void *operator new(__SIZE_TYPE__ size, const std::nothrow_t &) {
+void *operator new(__SIZE_TYPE__ size, const std::nothrow_t &) noexcept {
   return malloc(size ? size : 1);
 }
 
-void *operator new[](__SIZE_TYPE__ size, const std::nothrow_t &) {
+void *operator new[](__SIZE_TYPE__ size, const std::nothrow_t &) noexcept {
   return malloc(size ? size : 1);
 }
 
-void operator delete(void *p) { free(p); }
+void operator delete(void *p) noexcept { free(p); }
 
-void operator delete[](void *p) { free(p); }
+void operator delete[](void *p) noexcept { free(p); }
 
-void operator delete(void *p, const std::nothrow_t &) { free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept {
+  free(p);
+}
 
-void operator delete[](void *p, const std::nothrow_t &) { free(p); }
+void operator delete[](void *p, const std::nothrow_t &) noexcept {
+  free(p);
+}

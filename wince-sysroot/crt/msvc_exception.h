@@ -109,4 +109,18 @@ new_handler get_new_handler() noexcept;
 
 } // namespace std
 
+// operator new/delete declarations (the <new> surface this
+// flavour has): unsized forms only, matching the driver
+// defaults (sized/aligned deallocation off).  Definitions are
+// in msvc_new_delete.cpp; a program may define its own
+// instead, in which case that archive member is not pulled.
+void *operator new(__SIZE_TYPE__ size);
+void *operator new[](__SIZE_TYPE__ size);
+void *operator new(__SIZE_TYPE__ size, const std::nothrow_t &) noexcept;
+void *operator new[](__SIZE_TYPE__ size, const std::nothrow_t &) noexcept;
+void operator delete(void *ptr) noexcept;
+void operator delete[](void *ptr) noexcept;
+void operator delete(void *ptr, const std::nothrow_t &) noexcept;
+void operator delete[](void *ptr, const std::nothrow_t &) noexcept;
+
 #endif // WINCE_MSVC_EXCEPTION_H
