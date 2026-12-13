@@ -86,10 +86,11 @@ typedef struct __wince_unwind_entry {
 } __wince_unwind_entry;
 
 /* Hub capability flags. */
-#define WINCE_UNWIND_HUB_HAS_CXXABI 0x1u /* exe links libc++abi:
-                                            eh_globals + exception
-                                            allocation delegation
-                                            are available */
+#define WINCE_UNWIND_HUB_HAS_CXXABI                                            \
+  0x1u /* exe links libc++abi:                                                 \
+          eh_globals + exception                                               \
+          allocation delegation                                                \
+          are available */
 
 /* The hub interface, version 1.  Function pointers, not a vtable:
  * the struct is filled in by crt0.c and never mutated after the

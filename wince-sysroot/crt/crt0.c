@@ -259,12 +259,9 @@ static int hub_lookup_and_ensure(uintptr_t pc, uintptr_t *exidx_start,
  * their own eh_globals/allocator (D1 semantics) instead of
  * delegating into wrappers that cannot work. */
 extern void *__cxa_get_globals(void) __attribute__((weak));
-extern void *__cxa_allocate_exception(size_t thrown_size)
-    __attribute__((weak));
-extern void __cxa_free_exception(void *thrown_object)
-    __attribute__((weak));
-extern void *__cxa_allocate_dependent_exception(void)
-    __attribute__((weak));
+extern void *__cxa_allocate_exception(size_t thrown_size) __attribute__((weak));
+extern void __cxa_free_exception(void *thrown_object) __attribute__((weak));
+extern void *__cxa_allocate_dependent_exception(void) __attribute__((weak));
 extern void __cxa_free_dependent_exception(void *dependent_exception)
     __attribute__((weak));
 
@@ -318,11 +315,9 @@ const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
  * of them, and the other must resolve to NULL instead of failing
  * the link. Verified with host clang/lld on COFF-ARM: an undefined
  * weak function reference links and its .refptr slot is zero. */
-extern int main(int argc, char **argv, char **envp)
-    __attribute__((weak));
+extern int main(int argc, char **argv, char **envp) __attribute__((weak));
 extern int WinMain(HINSTANCE instance, HINSTANCE prev_instance,
-                   uint16_t *cmd_line, int cmd_show)
-    __attribute__((weak));
+                   uint16_t *cmd_line, int cmd_show) __attribute__((weak));
 
 /* SW_SHOWDEFAULT value from the Win32 contract. */
 #define WINCE_SW_SHOWDEFAULT 10
@@ -343,8 +338,8 @@ int __wince_crt_startup(int winmain_mode) {
   int argc = 0;
   char **argv = NULL;
   module_path[0] = '\0';
-  int argv_rc = __wince_build_argv(&argc, &argv, module_path,
-                                   sizeof(module_path));
+  int argv_rc =
+      __wince_build_argv(&argc, &argv, module_path, sizeof(module_path));
 
   __wince_libc_init(module_path);
 

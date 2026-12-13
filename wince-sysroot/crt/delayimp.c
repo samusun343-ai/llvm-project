@@ -86,8 +86,7 @@ extern char __ImageBase;
  * at the failure point.  Called with the resolver lock held; see
  * the contract above. */
 extern void __wince_delay_load_failure(const char *dll_name,
-                                       const char *func_name,
-                                       unsigned ordinal,
+                                       const char *func_name, unsigned ordinal,
                                        unsigned long error)
     __attribute__((weak));
 
@@ -148,8 +147,7 @@ static HMODULE load_delay_dll(const char *name) {
 void *__delayLoadHelper2(const struct delay_descriptor *desc,
                          void **ppfn_iat_entry) {
   const DWORD saved_error = GetLastError();
-  const uintptr_t base =
-      (desc->attributes & 1u) ? (uintptr_t)&__ImageBase : 0;
+  const uintptr_t base = (desc->attributes & 1u) ? (uintptr_t)&__ImageBase : 0;
   const char *dll_name = (const char *)(base + desc->name);
   HMODULE *module_slot = (HMODULE *)(base + desc->module_handle);
   void **iat = (void **)(base + desc->iat);
@@ -214,8 +212,7 @@ void *__delayLoadHelper2(const struct delay_descriptor *desc,
       } else {
         /* Ordinal form: the ordinal itself, cast to a pointer.
          * Same form posix.c's dlsym("#<n>") uses on this device. */
-        resolved = GetProcAddressW(
-            module, (const WCHAR *)(uintptr_t)ordinal);
+        resolved = GetProcAddressW(module, (const WCHAR *)(uintptr_t)ordinal);
       }
       if (resolved == NULL)
         failure_error = GetLastError();

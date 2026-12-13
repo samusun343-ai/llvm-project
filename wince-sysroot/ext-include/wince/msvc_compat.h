@@ -24,9 +24,9 @@
 #include <setjmp.h> /* jmp_buf for _setjmp/_longjmp */
 #include <stdarg.h>
 #include <stddef.h>
-#include <stdio.h> /* FILE for _fileno */
+#include <stdio.h>    /* FILE for _fileno */
 #include <sys/stat.h> /* struct stat for _stat/_fstat */
-#include <wchar.h> /* wchar_t */
+#include <wchar.h>    /* wchar_t */
 
 #ifdef __cplusplus
 extern "C" {

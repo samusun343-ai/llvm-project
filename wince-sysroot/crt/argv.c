@@ -96,8 +96,8 @@ static char *dup_utf8(const uint16_t *src) {
   return dst;
 }
 
-int __wince_build_argv(int *argc_out, char ***argv_out,
-                       char *module_path_utf8, size_t module_path_cap) {
+int __wince_build_argv(int *argc_out, char ***argv_out, char *module_path_utf8,
+                       size_t module_path_cap) {
   /* argv[0] / module path. */
   static uint16_t module_units[MAX_MODULE_PATH_UNITS];
   DWORD got = GetModuleFileNameW(NULL, module_units, MAX_MODULE_PATH_UNITS);
@@ -117,7 +117,7 @@ int __wince_build_argv(int *argc_out, char ***argv_out,
   uint16_t *copy = (uint16_t *)malloc((cmd_units + 1) * sizeof(uint16_t));
   if (copy == NULL)
     return -1;
-  memcpy(copy, cmd != NULL ? cmd : (const uint16_t *)"", 
+  memcpy(copy, cmd != NULL ? cmd : (const uint16_t *)"",
          (cmd_units + 1) * sizeof(uint16_t));
 
   /* Upper bound on tokens: one per two code units, plus argv[0]. */

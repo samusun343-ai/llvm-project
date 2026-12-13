@@ -202,9 +202,8 @@ static void unwind_hub_attach(void) {
     return; /* foreign exe: D1 image-local contract */
   const __wince_unwind_hub *hub = get_hub();
   if (hub == NULL || hub->version < 1 ||
-      hub->size < sizeof(__wince_unwind_hub) ||
-      hub->register_image == NULL || hub->unregister_image == NULL ||
-      hub->lookup == NULL)
+      hub->size < sizeof(__wince_unwind_hub) || hub->register_image == NULL ||
+      hub->unregister_image == NULL || hub->lookup == NULL)
     return;
   unwind_self_entry.text_start = (uintptr_t)__wince_text_start;
   unwind_self_entry.text_end = (uintptr_t)__wince_text_end;
@@ -214,8 +213,7 @@ static void unwind_hub_attach(void) {
     return; /* registry full: D1 contract, load still succeeds */
   unwind_hub = hub;
   unwind_registered = 1;
-  __wince_unwind_hub_state =
-      (hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) ? 2 : 1;
+  __wince_unwind_hub_state = (hub->flags & WINCE_UNWIND_HUB_HAS_CXXABI) ? 2 : 1;
 }
 
 static void unwind_hub_detach(void) {

@@ -19,13 +19,12 @@
 # layout is identical either way, so the driver default link line
 # does not change with the flavor.
 #
-# The assembled sysroot carries README.md (a copy of USAGE.md: how
-# to build a program against it) and MANIFEST.txt (triple and
-# flavor), so a packaged tree is self-describing.  Re-packaging
-# into an existing OUT first removes the known sysroot subtrees
-# (include/, lib/, device/, share/) so stale files -- above all a
-# previous device/ -- cannot leak into the new package; nothing
-# else under OUT is touched.
+# Re-assembling into an existing OUT first removes the known
+# sysroot subtrees (include/, lib/, device/, share/) so stale
+# files -- above all a previous device/ -- cannot leak into the
+# new sysroot; nothing else under OUT is touched.  This is an
+# internal build step for the dedicated WinCE toolchain, not a
+# distribution package.
 #
 # Inputs (environment; defaults match the CI layout):
 #   OUT         sysroot root to create            (required)
@@ -122,6 +121,9 @@ LIB_DIR="$OUT/lib/$TRIPLE"
 # device/ or header from an earlier flavor/device must not survive
 # into this package.  Only these four names under OUT are removed.
 rm -rf "$OUT/include" "$OUT/lib" "$OUT/device" "$OUT/share"
+# Also drop the README/MANIFEST an earlier packaging variant wrote,
+# so a stale flavor claim cannot survive into this sysroot.
+rm -f "$OUT/README.md" "$OUT/MANIFEST.txt"
 mkdir -p "$OUT/include/c++/v1" "$LIB_DIR" \
          "$OUT/device/include" "$OUT/device/lib" "$OUT/device/def" \
          "$OUT/share/zoneinfo"
@@ -241,26 +243,10 @@ when targeting a different device image; the public part of the
 sysroot (../include, ../lib) does not change.
 EOF
 
-cat > "$OUT/share/zoneinfo/README.txt" <<'EOF'
-Optional tzfile database.  Drop IANA tzfiles here when packaging a
-release; on device, copy them to \Storage Card\zoneinfo or point
-the TZDIR environment variable at their location.  POSIX TZ strings
-and the device time zone work without any files here.
-EOF
-
-# Self-describing package: user guide + manifest.
-cp "$SCRIPT_DIR/USAGE.md" "$OUT/README.md"
-{
-  echo "triple=$TRIPLE"
-  echo "libc_flavor=$LIBC_FLAVOR"
-  echo "layout=include,include/c++/v1,lib/$TRIPLE,device,share/zoneinfo"
-} > "$OUT/MANIFEST.txt"
-
 # Verify the layout the driver links against, so a packaging
-# mistake fails here instead of as a missing-file link error in a
-# user build.
-for f in README.md MANIFEST.txt \
-         include/stdio.h include/c++/v1/vector \
+# mistake fails here instead of as a missing-file link error
+# in a later build step.
+for f in include/stdio.h include/c++/v1/vector \
          "lib/$TRIPLE/libwince-crt.a" "lib/$TRIPLE/libc.a" \
          "lib/$TRIPLE/libm.a" "lib/$TRIPLE/libc++.a" \
          "lib/$TRIPLE/libc++abi.a" "lib/$TRIPLE/libunwind.a" \

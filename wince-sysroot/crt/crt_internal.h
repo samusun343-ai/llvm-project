@@ -66,8 +66,8 @@ __attribute__((noreturn)) void __wince_exit_process(int code);
  * Storage is allocated with malloc and intentionally never freed.
  * Returns 0 on success. Implemented in crt/argv.c; needs malloc, so it
  * runs after __wince_libc_init(). */
-int __wince_build_argv(int *argc_out, char ***argv_out,
-                       char *module_path_utf8, size_t module_path_cap);
+int __wince_build_argv(int *argc_out, char ***argv_out, char *module_path_utf8,
+                       size_t module_path_cap);
 
 /* Environment: WinCE has no environment block. The library keeps an
  * initially-empty table; environ points at it. */

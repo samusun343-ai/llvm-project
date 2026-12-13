@@ -78,8 +78,7 @@ typedef uint16_t WCHAR; /* UTF-16 code unit; wchar_t is 2 bytes on target */
  * is emulated in libc-min/src/file.c instead (rename-to-trash +
  * delete on last close; see design/posix.md). */
 #define WINCE_FILE_SHARE_DELETE 0x00000004u
-#define WINCE_FILE_SHARE_RW                                                \
-  (WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE)
+#define WINCE_FILE_SHARE_RW (WINCE_FILE_SHARE_READ | WINCE_FILE_SHARE_WRITE)
 #define WINCE_CREATE_NEW 1u
 #define WINCE_CREATE_ALWAYS 2u
 #define WINCE_OPEN_EXISTING 3u
@@ -139,6 +138,10 @@ typedef struct _WINCE_CRITICAL_SECTION {
 #define WINCE_API
 #endif
 
+/* The declarations below are a table: the trailing comment on each
+ * line is the coredll/ws2 ordinal, aligned by hand for scanning.
+ * Keep clang-format from re-aligning it block by block. */
+// clang-format off
 /* --- process / module / command line --- */
 WINCE_API WCHAR *GetCommandLineW(void);                    /* @1231 */
 WINCE_API DWORD GetModuleFileNameW(HMODULE module, WCHAR *buf,
@@ -443,6 +446,8 @@ WINCE_API int __wince_ws2_getnameinfo(const void *addr, int addrlen,
                                       char *host, int hostlen, char *serv,
                                       int servlen, int flags);           /* ws2 @56 */
 WINCE_API int __wince_ws2_gethostname(char *name, int namelen);          /* ws2 @55 */
+
+// clang-format on
 
 #ifdef __cplusplus
 }

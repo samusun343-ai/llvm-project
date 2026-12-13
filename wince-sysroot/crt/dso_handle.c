@@ -21,5 +21,4 @@
  *
  *===----------------------------------------------------------------------===*/
 
-__attribute__((weak, visibility("hidden"))) void *__dso_handle =
-    &__dso_handle;
+__attribute__((weak, visibility("hidden"))) void *__dso_handle = &__dso_handle;

@@ -26,19 +26,18 @@ Missing inputs for the selected flavor are a hard error -- there
 is no silent fallback.  The layout below is identical either way.
 See design/libc-migration.md section 9.
 
-`USAGE.md` in this directory is the user guide; the packaging
-script installs it as `<sysroot>/README.md` together with a
-`MANIFEST.txt` (triple + flavor), validates all inputs before
-touching the output directory, removes the previous package's
-known subtrees (`include/`, `lib/`, `device/`, `share/`) so a
-stale `device/` cannot leak into a new package, and verifies the
-assembled layout before reporting success.
+The packaging script validates all inputs before touching the
+output directory, removes the previous sysroot's known subtrees
+(`include/`, `lib/`, `device/`, `share/`) so a stale `device/`
+cannot leak into a new sysroot, and verifies the assembled
+layout before reporting success.  This sysroot is an internal
+part of the dedicated WinCE toolchain, not a distribution
+package.
 
 ## Layout
 
 ```
 <sysroot>/
-  README.md  MANIFEST.txt        user guide (USAGE.md); triple+flavor
   include/                       public: libc headers
   include/c++/v1/                public: libc++ headers
   lib/armv5te-unknown-wince/     public: static libraries
