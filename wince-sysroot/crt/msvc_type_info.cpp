@@ -116,6 +116,7 @@ int undecorate_class(const char *decorated, char *out, unsigned cap) {
   // an empty component ("@@").  At most 16 nested scopes.
   const char *comp[17];
   unsigned comp_len[17];
+  bool comp_anon[17];
   unsigned ncomp = 0;
   const char *p = decorated + 4;
   for (;;) {
@@ -126,10 +127,23 @@ int undecorate_class(const char *decorated, char *out, unsigned cap) {
       return -1;
     if (at == p)
       break; // empty component: end of the nested name
-    if (!plain_component(p, at))
+    // An anonymous-namespace scope is encoded "?A0x<hex hash>"
+    // and undecorates to "`anonymous namespace'", as in MSVC.
+    bool anon = at - p > 4 && p[0] == '?' && p[1] == 'A' && p[2] == '0' &&
+                p[3] == 'x';
+    if (anon) {
+      for (const char *q = p + 4; q != at; ++q) {
+        bool hex = (*q >= '0' && *q <= '9') || (*q >= 'a' && *q <= 'f') ||
+                   (*q >= 'A' && *q <= 'F');
+        if (!hex)
+          anon = false;
+      }
+    }
+    if (!anon && !plain_component(p, at))
       return -1;
     comp[ncomp] = p;
     comp_len[ncomp] = static_cast<unsigned>(at - p);
+    comp_anon[ncomp] = anon;
     ++ncomp;
     p = at + 1;
   }
@@ -151,7 +165,9 @@ int undecorate_class(const char *decorated, char *out, unsigned cap) {
     return -1;
   // Scopes outermost-first, then the name itself.
   for (unsigned i = ncomp - 1; i != 0; --i) {
-    if (!append(comp[i], comp_len[i]) || !append("::", 2))
+    const char *scope = comp_anon[i] ? "`anonymous namespace'" : comp[i];
+    unsigned scope_len = comp_anon[i] ? 21 : comp_len[i];
+    if (!append(scope, scope_len) || !append("::", 2))
       return -1;
   }
   if (!append(comp[0], comp_len[0]))

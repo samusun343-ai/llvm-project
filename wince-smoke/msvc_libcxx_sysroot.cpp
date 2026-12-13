@@ -134,7 +134,10 @@ int check_rtti() {
   Base &b = d;
   if (typeid(b) != typeid(Derived))
     return 20;
-  if (std::strcmp(typeid(Derived).name(), "Derived") != 0)
+  // MSVC-style name(): kind prefix plus scopes, with the
+  // anonymous namespace spelled out.
+  if (std::strcmp(typeid(Derived).name(),
+                  "struct `anonymous namespace'::Derived") != 0)
     return 21;
   Derived *dp = dynamic_cast<Derived *>(&b);
   if (!dp || dp->value() != 2)
