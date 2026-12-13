@@ -294,6 +294,8 @@ extern "C" DLL_EXPORT int wince_dll_catch_rethrow(int (*fn)(int), int x) {
 
 #else /* exe side */
 
+extern "C" const void *__wince_unwind_hub_v1(); /* crt0.c, exe hub */
+
 static const char result_path[] = "\\Storage Card\\RESULT-DLL.TXT";
 static const char atexit_path[] = "\\Storage Card\\RESULT-DLL-ATEXIT.TXT";
 static std::FILE *out;
@@ -386,7 +388,6 @@ int main() {
    * no exe image): where does this exe actually sit, and what does
    * VirtualQuery say about its allocation? */
   {
-    extern "C" const void *__wince_unwind_hub_v1();
     const void *hub_fn_addr = (const void *)&__wince_unwind_hub_v1;
     WINCE_MEMORY_BASIC_INFORMATION info;
     std::size_t rc = VirtualQuery(hub_fn_addr, &info, sizeof(info));
