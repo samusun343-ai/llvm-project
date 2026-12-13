@@ -160,15 +160,24 @@ void tools::CrossWindows::Linker::ConstructJob(
       }
       StringRef Name = S.drop_front();
       StringRef OptValue;
-      bool HasValue = Name.contains(':');
-      if (HasValue)
-        std::tie(Name, OptValue) = Name.split(':');
+      // MSVC linker options take either ':' or '=' before the
+      // value (/OUT:foo.exe, /OUT=foo.exe).
+      size_t Sep = Name.find_first_of(":=");
+      bool HasValue = Sep != StringRef::npos;
+      if (HasValue) {
+        OptValue = Name.drop_front(Sep + 1);
+        Name = Name.take_front(Sep);
+      }
       auto Unsupported = [&]() {
         D.Diag(diag::err_drv_unsupported_opt_for_target)
             << S.str() << T.str();
       };
       if (Name.equals_insensitive("LIBPATH") && HasValue) {
-        LinkLibPathArgs.push_back(Args.MakeArgString("-L" + OptValue));
+        // /LIBPATH: takes a semicolon-separated directory list.
+        SmallVector<StringRef, 4> Dirs;
+        OptValue.split(Dirs, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+        for (StringRef Dir : Dirs)
+          LinkLibPathArgs.push_back(Args.MakeArgString("-L" + Dir));
       } else if (Name.equals_insensitive("OUT") && HasValue) {
         LinkOverrideArgs.push_back("-o");
         LinkOverrideArgs.push_back(Args.MakeArgString(OptValue));

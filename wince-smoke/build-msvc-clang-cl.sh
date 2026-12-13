@@ -40,6 +40,10 @@ MSVC_TARGET="--target=armv5te-unknown-wince-msvc"
 DEFAULT_TARGET="--target=armv5te-unknown-wince"
 # Driver spellings that have no CL form, passed through /clang:.
 PASSTHRU="/clang:-mfloat-abi=soft /clang:-nostdlibinc /clang:-nostdinc++"
+# The link smoke is -nostdlib (no libunwind), so its objects
+# must not carry .exidx entries referencing the EHABI
+# personalities.
+LINK_PASSTHRU="$PASSTHRU /clang:-fno-unwind-tables"
 
 mkdir -p "$OUT_DIR/lib"
 # Absolute path for /LIBPATH: (the value is one argument).
@@ -148,10 +152,10 @@ grep -Fq "unsupported option '--driver-mode=cl' for target" \
 
 # ---- link: /link translation ---------------------------------------
 # shellcheck disable=SC2086
-"$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU /EHs-c- /GR- /MT \
+"$CLANG" --driver-mode=cl $MSVC_TARGET $LINK_PASSTHRU /EHs-c- /GR- /MT \
   /c "$SCRIPT_DIR/msvc_clang_cl_entry.cpp" /Fo"$OUT_DIR/cl_entry.obj"
 # shellcheck disable=SC2086
-"$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU /EHs-c- /GR- /MT \
+"$CLANG" --driver-mode=cl $MSVC_TARGET $LINK_PASSTHRU /EHs-c- /GR- /MT \
   /c "$SCRIPT_DIR/msvc_clang_cl_helper.cpp" /Fo"$OUT_DIR/cl_helper.obj"
 "$AR" rcs "$OUT_DIR/lib/clhelper.lib" "$OUT_DIR/cl_helper.obj"
 
