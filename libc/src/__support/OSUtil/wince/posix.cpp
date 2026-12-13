@@ -578,8 +578,15 @@ int utimens_at(int dirfd, const char *path, const TimeSpecPair *times) {
 
 int utimens_fd(int fd, const TimeSpecPair *times) {
   HANDLE h = fd_handle(fd);
-  if (h != nullptr)
-    return set_times_handle(h, times);
+  if (h != nullptr) {
+    int rc = set_times_handle(h, times);
+    if (rc != EACCES)
+      return rc;
+    /* SetFileTime needs a write-access handle; an O_RDONLY fd
+     * fails EACCES on device (probe55) where POSIX futimens on a
+     * read-only fd succeeds for the owner.  Fall through to the
+     * path form, which opens GENERIC_READ|GENERIC_WRITE. */
+  }
   const char *path = fd_path(fd);
   if (path == nullptr)
     return fd_is_open(fd) ? EINVAL : EBADF;
