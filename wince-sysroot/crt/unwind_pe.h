@@ -78,7 +78,22 @@ static inline uintptr_t wince_pe_image_base(const void *addr) {
   if (VirtualQuery(addr, &info, sizeof(info)) == 0)
     return 0;
   uintptr_t base = (uintptr_t)info.allocation_base;
-  if (base == 0 || wince_pe_image_size(base) == 0)
+  if (base == 0)
+    return 0;
+  /* The allocation base must itself be committed and readable
+   * before we dereference it as a PE header: a stray stack word
+   * can point into a reserved or guard region whose allocation
+   * base is not readable, and faulting in loader context wedges
+   * the load (dll sample, artifact28). */
+  WINCE_MEMORY_BASIC_INFORMATION base_info;
+  if (VirtualQuery((const void *)base, &base_info, sizeof(base_info)) == 0 ||
+      base_info.state != 0x1000 /* MEM_COMMIT */ ||
+      (base_info.protect & 0x100) != 0 /* PAGE_GUARD */ ||
+      (base_info.protect & 0xFF) == 0x01 /* PAGE_NOACCESS */)
+    return 0;
+  uint32_t image_size = wince_pe_image_size(base);
+  if (image_size == 0 || (uintptr_t)addr < base ||
+      (uintptr_t)addr >= base + image_size)
     return 0;
   return base;
 }

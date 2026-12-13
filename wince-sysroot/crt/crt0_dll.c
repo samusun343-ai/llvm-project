@@ -248,6 +248,11 @@ static void discover_hub(void) {
     uintptr_t scan = (uintptr_t)&marker;
     uintptr_t scan_end =
         (uintptr_t)stack_info.base_address + stack_info.region_size;
+    /* The return address we need is within a few frames; cap the
+     * scan so a huge committed stack region cannot turn discovery
+     * into a long VirtualQuery walk in loader context. */
+    if (scan_end > scan + 16384)
+      scan_end = scan + 16384;
     uintptr_t seen[16];
     unsigned seen_count = 0;
     for (; scan + sizeof(uintptr_t) <= scan_end && unwind_hub == NULL;
