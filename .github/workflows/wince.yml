@@ -142,12 +142,13 @@ jobs:
           READOBJ=build/bin/llvm-readobj \
           OUT_DIR=build-msvc-clang-cl \
             sh wince-smoke/build-msvc-clang-cl.sh
-      # Microsoft C++ ABI RTTI stage R1 (design/msvc-eh-rtti.md):
+      # Microsoft C++ ABI RTTI stages R1/R2 (design/msvc-eh-rtti.md):
       # RTTI defaults on, ??_R generation, self-contained
-      # type_info/__RTtypeid/__RTCastToVoid runtime archived as
-      # libwince-msvc-rt.a and linked -nostdlib.  Exceptions
+      # type_info/__RTtypeid/__RTCastToVoid/__RTDynamicCast
+      # runtime, archived as libwince-msvc-rt.a and linked
+      # -nostdlib.  Exceptions
       # still rejected; default triple Itanium control included.
-      - name: Smoke test (Microsoft C++ ABI RTTI R1, wince-msvc)
+      - name: Smoke test (Microsoft C++ ABI RTTI R1/R2, wince-msvc)
         run: |
           CLANGXX=build/bin/clang++ NM=build/bin/llvm-nm \
           AR=build/bin/llvm-ar READOBJ=build/bin/llvm-readobj \
@@ -362,8 +363,8 @@ jobs:
           # driver links it instead of libc++/libc++abi for
           # that flavour; package-sysroot.sh installs it next
           # to them in lib/armv5te-unknown-wince/.
-          for src in msvc_type_info msvc_terminate msvc_purecall \
-                     msvc_new_delete; do
+          for src in msvc_type_info msvc_dynamic_cast \
+                     msvc_terminate msvc_purecall msvc_new_delete; do
             build/bin/clang++ -target armv5te-unknown-wince-msvc \
               -mfloat-abi=soft -nostdlibinc -nostdinc++ \
               -O2 -Wall -Wextra -Werror \
@@ -373,6 +374,7 @@ jobs:
           done
           build/bin/llvm-ar rcs build-sysroot/libwince-msvc-rt.a \
             build-sysroot/msvc_type_info.o \
+            build-sysroot/msvc_dynamic_cast.o \
             build-sysroot/msvc_terminate.o \
             build-sysroot/msvc_purecall.o \
             build-sysroot/msvc_new_delete.o
@@ -381,6 +383,7 @@ jobs:
           grep -Fq '??_7type_info@@6B@' msvc-rt-nm.txt
           grep -Eq " T __RTtypeid$" msvc-rt-nm.txt
           grep -Eq " T __RTCastToVoid$" msvc-rt-nm.txt
+          grep -Eq " T __RTDynamicCast$" msvc-rt-nm.txt
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -835,6 +838,7 @@ jobs:
             -o build-sysroot/msvc-rtti-sysroot.exe \
             wince-smoke/msvc_rtti_sysroot.cpp \
             2> msvc-rtti-sysroot-driver.txt
+          cat msvc-rtti-sysroot-driver.txt
           grep -q 'lib/armv5te-unknown-wince/libwince-msvc-rt.a' \
             msvc-rtti-sysroot-driver.txt
           ! grep -q 'libc++.a' msvc-rtti-sysroot-driver.txt

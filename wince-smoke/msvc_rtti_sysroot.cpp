@@ -31,7 +31,8 @@ int main() {
   Derived derived;
   Base *base = &derived;
   int ok = (typeid(*base) == typeid(Derived)) &&
-           dynamic_cast<void *>(base) == static_cast<void *>(&derived);
+           dynamic_cast<void *>(base) == static_cast<void *>(&derived) &&
+           dynamic_cast<Derived *>(base) == &derived;
   printf("msvc-rtti-sysroot: type=%s pass=%d\n", typeid(*base).name(),
          ok ? 1 : 0);
   return ok ? 0 : 1;

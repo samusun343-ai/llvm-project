@@ -1,10 +1,13 @@
 #!/bin/sh
-# Microsoft C++ ABI RTTI smoke, stage R1 (design/msvc-eh-rtti.md):
+# Microsoft C++ ABI RTTI smoke, stages R1/R2 (design/msvc-eh-rtti.md):
 # RTTI defaults on for --target=armv5te-unknown-wince-msvc, the
 # compiler emits ??_R0/??_R4 tables, and the self-contained
 # runtime in wince-sysroot/crt/msvc_*.cpp (archived here as
 # libwince-msvc-rt.a, the same archive the sysroot carries)
-# provides type_info, __RTtypeid and __RTCastToVoid.  The smoke
+# provides type_info, __RTtypeid, __RTCastToVoid and
+# __RTDynamicCast (down/cross/virtual-base casts, ambiguous and
+# private-path failures; the reference-failure terminate path
+# is linked but not run here).  The smoke
 # program is linked -nostdlib with its own malloc/free/abort
 # stubs, so this runs right after the clang build, before the
 # sysroot exists.  Exceptions must still be rejected, -fno-rtti
@@ -55,7 +58,8 @@ grep -Eq '\?\?_R0' "$OUT_DIR/msvc-rtti-nm.txt" ||
   fail "no ??_R0 TypeDescriptor emitted"
 grep -Eq '\?\?_R4' "$OUT_DIR/msvc-rtti-nm.txt" ||
   fail "no ??_R4 CompleteObjectLocator emitted"
-for sym in '__RTtypeid' '__RTCastToVoid' '??_7type_info@@6B@' \
+for sym in '__RTtypeid' '__RTCastToVoid' '__RTDynamicCast' \
+           '??_7type_info@@6B@' \
            '?name@type_info@@QBAPBDXZ' '_purecall'; do
   grep -Fq " U $sym" "$OUT_DIR/msvc-rtti-nm.txt" ||
     fail "expected undefined runtime reference missing: $sym"
@@ -103,17 +107,19 @@ for opt in -fexceptions -fcxx-exceptions; do
 done
 
 # ---- runtime archive -------------------------------------------------
-for src in msvc_type_info msvc_terminate msvc_purecall \
-           msvc_new_delete; do
+for src in msvc_type_info msvc_dynamic_cast msvc_terminate \
+           msvc_purecall msvc_new_delete; do
   # shellcheck disable=SC2086
   "$CLANGXX" $CXXFLAGS -c "$SYSROOT_DIR/crt/$src.cpp" \
     -o "$OUT_DIR/$src.o"
 done
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
-  "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_terminate.o" \
-  "$OUT_DIR/msvc_purecall.o" "$OUT_DIR/msvc_new_delete.o"
+  "$OUT_DIR/msvc_type_info.o" "$OUT_DIR/msvc_dynamic_cast.o" \
+  "$OUT_DIR/msvc_terminate.o" "$OUT_DIR/msvc_purecall.o" \
+  "$OUT_DIR/msvc_new_delete.o"
 "$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
 for sym in '??_7type_info@@6B@' '__RTtypeid' '__RTCastToVoid' \
+           '__RTDynamicCast' \
            '?name@type_info@@QBAPBDXZ' '?before@type_info@@QBA_NABV1@@Z' \
            '?hash_code@type_info@@QBAIXZ' '??8type_info@@QBA_NABV0@@Z' \
            '?terminate@@YAXXZ' '__std_terminate' '_purecall' \

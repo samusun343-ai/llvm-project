@@ -4,10 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stage R1 of design/msvc-eh-rtti.md: RTTI generation is on by
-// default for --target=armv5te-unknown-wince-msvc, and
+// Stages R1/R2 of design/msvc-eh-rtti.md: RTTI generation is
+// on by default for --target=armv5te-unknown-wince-msvc, and
 // libwince-msvc-rt.a (wince-sysroot/crt/msvc_*.cpp) supplies
-// type_info, __RTtypeid and __RTCastToVoid.  This source is
+// type_info, __RTtypeid, __RTCastToVoid and __RTDynamicCast.  This source is
 // linked -nostdlib by build-msvc-rtti.sh, so it provides its
 // own malloc/free/abort/memcpy/memset/strlen stubs; in a real
 // sysroot link those come from libc.  rtti_entry() returns 0
@@ -159,6 +159,53 @@ struct Bar {
 };
 } // namespace ns
 
+// Private inheritance: casts from/to the private base subobject
+// must fail at run time.
+struct PrivBase {
+  virtual ~PrivBase();
+  int p;
+};
+PrivBase::~PrivBase() {}
+struct PrivDerived : private PrivBase {
+  int pd;
+  PrivBase *get() { return this; }
+};
+struct PrivMost : PrivDerived {
+  int pm;
+};
+struct MixPriv : PrivDerived, Derived {
+  int mp;
+};
+
+// Ambiguous target: AmbBase occurs twice in AmbBoth.
+struct AmbBase {
+  virtual ~AmbBase();
+  int a;
+};
+AmbBase::~AmbBase() {}
+struct AmbLeft : AmbBase {
+  int al;
+};
+struct AmbRight : AmbBase {
+  int ar;
+};
+struct AmbBoth : AmbLeft, AmbRight, Derived {
+  int ab;
+};
+
+// Unique but private target.
+struct PrivTargetBase {
+  virtual ~PrivTargetBase();
+  int pt;
+};
+PrivTargetBase::~PrivTargetBase() {}
+struct PrivTarget : private PrivTargetBase {
+  int ptd;
+};
+struct PrivTargetMost : PrivTarget, Derived {
+  int ptm;
+};
+
 static bool str_equal(const char *a, const char *b) {
   while (*a && *a == *b) {
     ++a;
@@ -242,6 +289,79 @@ extern "C" int rtti_entry() {
   Base *null_base = nullptr;
   if (dynamic_cast<void *>(null_base) != nullptr)
     return 23;
+
+  // dynamic_cast downcast / cross-cast / failure (stage R2).
+  if (dynamic_cast<Derived *>(base) != &derived)
+    return 24;
+  if (dynamic_cast<Derived2 *>(base) != nullptr)
+    return 25;
+  if (dynamic_cast<Shape *>(base) != nullptr)
+    return 26;
+  Derived *derived_in_multiple = &multiple;
+  if (dynamic_cast<Derived2 *>(derived_in_multiple) != second)
+    return 27;
+  if (dynamic_cast<Multiple *>(base_in_second) != &multiple)
+    return 28;
+  // The most-derived object has an unambiguous public Derived
+  // base, so this succeeds even from the Derived2 branch.
+  if (dynamic_cast<Derived *>(base_in_second) != derived_in_multiple)
+    return 29;
+  if (dynamic_cast<Right *>(left) != static_cast<Right *>(&diamond))
+    return 30;
+  if (dynamic_cast<Left *>(vbase) != left)
+    return 31;
+  if (dynamic_cast<Diamond *>(vbase) != &diamond)
+    return 32;
+  if (dynamic_cast<Diamond *>(left) != &diamond)
+    return 33;
+
+  // Reference cast, success path.  (The failure path terminates
+  // until bad_cast exists; it is not exercised here.)
+  Derived &derived_ref = dynamic_cast<Derived &>(*base);
+  if (&derived_ref != &derived)
+    return 34;
+
+  // Private source subobject: every cast from it fails, even to
+  // the most-derived class or a public sibling base.
+  PrivMost priv_most;
+  PrivBase *priv_base = priv_most.get();
+  if (dynamic_cast<PrivDerived *>(priv_base) != nullptr)
+    return 35;
+  if (dynamic_cast<PrivMost *>(priv_base) != nullptr)
+    return 36;
+  MixPriv mix_priv;
+  PrivBase *mix_priv_base = mix_priv.get();
+  if (dynamic_cast<Derived *>(mix_priv_base) != nullptr)
+    return 37;
+  // ...while the public sibling can still cross-cast to the
+  // (public) PrivDerived subobject.
+  Derived *mix_derived = &mix_priv;
+  if (dynamic_cast<PrivDerived *>(mix_derived) !=
+      static_cast<PrivDerived *>(&mix_priv))
+    return 38;
+
+  // Ambiguous target fails; the unambiguous branches succeed.
+  AmbBoth amb_both;
+  Derived *amb_derived = &amb_both;
+  if (dynamic_cast<AmbBase *>(amb_derived) != nullptr)
+    return 39;
+  if (dynamic_cast<AmbLeft *>(amb_derived) !=
+      static_cast<AmbLeft *>(&amb_both))
+    return 40;
+
+  // Unique but private target fails; its public derived class
+  // succeeds.
+  PrivTargetMost priv_target_most;
+  Derived *pt_derived = &priv_target_most;
+  if (dynamic_cast<PrivTargetBase *>(pt_derived) != nullptr)
+    return 41;
+  if (dynamic_cast<PrivTarget *>(pt_derived) !=
+      static_cast<PrivTarget *>(&priv_target_most))
+    return 42;
+
+  // Null pointer cast stays null.
+  if (dynamic_cast<Derived *>(null_base) != nullptr)
+    return 43;
 
   return 0;
 }

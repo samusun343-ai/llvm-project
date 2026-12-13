@@ -7571,8 +7571,9 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   ToolChain::RTTIMode RTTIMode = TC.getRTTIMode();
 
   // RTTI defaults on for the WinCE Microsoft C++ ABI flavour as
-  // well: libwince-msvc-rt.a provides type_info, __RTtypeid and
-  // __RTCastToVoid (design/msvc-eh-rtti.md stage R1), so the
+  // well: libwince-msvc-rt.a provides type_info, __RTtypeid,
+  // __RTCastToVoid and __RTDynamicCast (design/msvc-eh-rtti.md
+  // stages R1/R2), so the
   // ??_R tables the compiler emits have a runtime to read them.
   // -fno-rtti still opts out (cc1 then
   // defaults RTTI data off with it).  Exceptions remain off and

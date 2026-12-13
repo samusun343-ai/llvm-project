@@ -591,10 +591,13 @@ std::string CrossWindowsToolChain::getWinCELibDir() const {
   // libc++/libc++abi.a there (the link line picks per flavour).
   // Naming the directory after the full wince-msvc triple would
   // require packaging a second, mostly identical sysroot.
-  llvm::Triple LibTriple = getTriple();
-  if (LibTriple.isWinCEMSVCEnvironment())
-    LibTriple.setEnvironment(llvm::Triple::UnknownEnvironment);
-  llvm::sys::path::append(Path, "lib", LibTriple.str());
+  // (Not Triple::setEnvironment(UnknownEnvironment): that
+  // leaves a trailing '-' in the triple string.)
+  std::string LibTriple = getTriple().str();
+  if (getTriple().isWinCEMSVCEnvironment() &&
+      llvm::StringRef(LibTriple).ends_with("-msvc"))
+    LibTriple.resize(LibTriple.size() - 5);
+  llvm::sys::path::append(Path, "lib", LibTriple);
   return std::string(Path);
 }
 
