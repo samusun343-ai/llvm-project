@@ -121,8 +121,12 @@ static void check_open_io(void) {
     goto fail;
   /* readv/writev */
   struct iovec iov[2] = {{buf, 5}, {buf + 8, 5}};
+  /* Bytes 0..9 are "hello-POSI": the second iovec starts at the
+   * '-' separator, not at "POSIX" (measured on device; the old
+   * expectation failed check_open_io and cascaded into stat/dir/
+   * dup/trash). */
   if (preadv(fd, iov, 2, 0) != 10 || memcmp(buf, "hello", 5) != 0 ||
-      memcmp(buf + 8, "POSIX", 5) != 0)
+      memcmp(buf + 8, "-POSI", 5) != 0)
     goto fail;
   if (lseek(fd, 0, SEEK_END) != 11)
     goto fail;

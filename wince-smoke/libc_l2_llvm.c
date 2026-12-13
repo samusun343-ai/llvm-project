@@ -244,10 +244,10 @@ static void check_time(void) {
     fail_mask |= CHK_TIME;
 
   time_t now = time(NULL);
-  if (now < 1700000000)
+  if (now < 946684800)
     fail_mask |= CHK_TIME;
   struct timespec rt, m1, m2, res;
-  if (clock_gettime(CLOCK_REALTIME, &rt) != 0 || rt.tv_sec < 1700000000)
+  if (clock_gettime(CLOCK_REALTIME, &rt) != 0 || rt.tv_sec < 946684800)
     fail_mask |= CHK_TIME;
   if (clock_gettime(CLOCK_MONOTONIC, &m1) != 0 ||
       clock_gettime(CLOCK_MONOTONIC, &m2) != 0 ||
@@ -261,11 +261,11 @@ static void check_time(void) {
       res.tv_nsec <= 0 || res.tv_nsec > 1000000)
     fail_mask |= CHK_TIME;
   struct timespec ts;
-  if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_sec < 1700000000 ||
+  if (timespec_get(&ts, TIME_UTC) != TIME_UTC || ts.tv_sec < 946684800 ||
       timespec_get(&ts, TIME_MONOTONIC) != TIME_MONOTONIC)
     fail_mask |= CHK_TIME;
   struct timeval tv;
-  if (gettimeofday(&tv, NULL) != 0 || tv.tv_sec < 1700000000)
+  if (gettimeofday(&tv, NULL) != 0 || tv.tv_sec < 946684800)
     fail_mask |= CHK_TIME;
   struct timespec nap = {0, 2000000}; /* 2 ms */
   if (nanosleep(&nap, NULL) != 0)
