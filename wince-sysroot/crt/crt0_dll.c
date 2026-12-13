@@ -191,7 +191,7 @@ volatile int __wince_unwind_hub_state;
  * validated as PE images, [3]=export lookups that found the hub,
  * [4]=own image base, [5]=first foreign allocation base,
  * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
-volatile unsigned __wince_unwind_hub_debug[32];
+volatile unsigned __wince_unwind_hub_debug[64];
 
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
@@ -526,6 +526,17 @@ static void discover_hub(void) {
       __wince_unwind_hub_debug[1]++;
       if (__wince_unwind_hub_debug[5] == 0)
         __wince_unwind_hub_debug[5] = (unsigned)alloc_base;
+      /* Record distinct bases at [32..47] (artifact40: 15 verified
+       * candidates, zero byte matches -- is the exe base among
+       * them at all?). */
+      for (unsigned k = 0; k < 16; ++k) {
+        if (__wince_unwind_hub_debug[32 + k] == (unsigned)alloc_base)
+          break;
+        if (__wince_unwind_hub_debug[32 + k] == 0) {
+          __wince_unwind_hub_debug[32 + k] = (unsigned)alloc_base;
+          break;
+        }
+      }
       void *export_fn = hub_verify_exe_base(alloc_base, candidate);
       if (export_fn == NULL) {
         /* In-memory PE parse as a fallback for images whose header

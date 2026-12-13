@@ -421,7 +421,11 @@ static void *tls_fn(void *arg) {
   append_line("LIBC-L4-LLVM tls_fn tls assign done\n");
   errno = (int)(2000 + id);
   append_line("LIBC-L4-LLVM tls_fn errno assign done\n");
-  snprintf(tls_buf, sizeof(tls_buf), "thread-%ld", id);
+  {
+    char *tls_buf_ptr = tls_buf;
+    append_line("LIBC-L4-LLVM tls_fn tls_buf addr done\n");
+    snprintf(tls_buf_ptr, sizeof(tls_buf), "thread-%ld", id);
+  }
   append_line("LIBC-L4-LLVM tls_fn snprintf done\n");
   /* 32 KiB of stack: the emutls range must still contain us. */
   int r = deep_recurse(32);
