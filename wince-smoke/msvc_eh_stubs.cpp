@@ -112,3 +112,9 @@ extern "C" void *__emutls_get_address(EmutlsControl *control) {
   return emutls_storage;
 }
 
+
+// Allocation size for the bad_alloc/new-handler checks in
+// msvc_eh.cpp: far beyond the stub heap, and opaque to the
+// compiler so the allocation is not constant-folded away.
+volatile __SIZE_TYPE__ wince_eh_huge_size =
+    static_cast<__SIZE_TYPE__>(1) << 30;

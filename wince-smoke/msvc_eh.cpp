@@ -510,11 +510,12 @@ static int bad_typeid_thrown() {
   return 0;
 }
 
-// Volatile so the compiler cannot constant-fold the huge
+// Defined in msvc_eh_stubs.cpp as 1 << 30.  External and
+// volatile so the compiler cannot constant-fold the huge
 // allocation into a direct throw/null: the operator new
 // failure path itself is what is being checked.
-static volatile __SIZE_TYPE__ huge_size =
-    static_cast<__SIZE_TYPE__>(1) << 30;
+extern volatile __SIZE_TYPE__ wince_eh_huge_size;
+#define huge_size wince_eh_huge_size
 
 static int bad_alloc_thrown() {
   try {
