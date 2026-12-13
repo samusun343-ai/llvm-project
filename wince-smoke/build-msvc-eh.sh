@@ -316,8 +316,12 @@ done
 "$OUT_DIR/msvc_eh_host_test" || fail "host fake verification failed"
 
 # ---- control: default triple stays Itanium EH ---------------------------
+# (The runtime headers the source includes since E3 declare
+# the same std::exception surface under Itanium mangling;
+# only the personality/throw generation is checked here.)
 # shellcheck disable=SC2086
 "$CLANGXX" $DEFAULT_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+  -I"$SYSROOT_DIR/crt" \
   -c "$SRC" -o "$OUT_DIR/msvc_eh_itanium.o"
 "$NM" "$OUT_DIR/msvc_eh_itanium.o" > "$OUT_DIR/msvc-eh-nm-itanium.txt"
 grep -Fq '__gxx_personality_v0' "$OUT_DIR/msvc-eh-nm-itanium.txt" ||
