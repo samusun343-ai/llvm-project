@@ -1536,7 +1536,7 @@ __attribute__((naked)) static DWORD thread_trampoline_entry(void *param) {
       "mov sp, r4\n"
       "pop {r4, pc}\n");
 }
-static DWORD thread_trampoline(void *param) {
+__attribute__((used)) static DWORD thread_trampoline(void *param) {
   Descriptor *self = static_cast<Descriptor *>(param);
   /* Register the stack range before any user code (or errno /
    * thread_local access) runs on this thread. */
