@@ -1630,6 +1630,19 @@ Compilation *Driver::BuildCompilation(ArrayRef<const char *> ArgList) {
   }
   if (const Arg *A = Args.getLastArg(options::OPT__sysroot_EQ))
     SysRoot = A->getValue();
+  // clang-cl mode has no --sysroot spelling; for the WinCE
+  // Microsoft C++ ABI flavour /winsysroot names the
+  // root-separated wince-msvc sysroot instead (the desktop
+  // MSVC toolchain interprets /winsysroot as a VS/SDK layout,
+  // which does not exist for WinCE).  Without it, the
+  // installed <prefix>/armv5te-unknown-wince-msvc default
+  // applies, as with --sysroot omitted in clang mode.
+  if (IsCLMode() && llvm::Triple(TargetTriple).isWinCEMSVCEnvironment()) {
+    if (Arg *A = Args.getLastArg(options::OPT__SLASH_winsysroot)) {
+      SysRoot = A->getValue();
+      A->claim();
+    }
+  }
   if (const Arg *A = Args.getLastArg(options::OPT__dyld_prefix_EQ))
     DyldPrefix = A->getValue();
 

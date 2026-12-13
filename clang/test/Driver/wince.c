@@ -199,6 +199,17 @@
 // CHECK-CL-LINK: "-L/wince-libs"
 // CHECK-CL-LINK: "-o" "cl.exe" "--entry" "cl_entry" "--subsystem" "windowsce:6.0"
 // CHECK-CL-LINK: "-lclhelper"
+// /winsysroot names the root-separated wince-msvc sysroot in
+// clang-cl mode (there is no --sysroot spelling there): the
+// include and library paths must come from that root.
+// RUN: %clang --driver-mode=cl -### \
+// RUN:   --target=armv5te-unknown-wince-msvc \
+// RUN:   /winsysroot /wince-msvc-sysroot -fuse-ld=lld \
+// RUN:   -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-SYSROOT \
+// RUN:       --implicit-check-not="libc\+\+abi\.a"
+// CHECK-CL-SYSROOT: "-internal-isystem" "/wince-msvc-sysroot/include/c++/v1"
+// CHECK-CL-SYSROOT: "/wince-msvc-sysroot/lib/armv5te-unknown-wince-msvc/libc++.a" "/wince-msvc-sysroot/lib/armv5te-unknown-wince-msvc/libwince-msvc-rt.a"
 // Desktop subsystem values are rejected, not mapped.
 // RUN: not %clang --driver-mode=cl -### \
 // RUN:   --target=armv5te-unknown-wince-msvc \

@@ -1020,7 +1020,7 @@ jobs:
           python3 wince-smoke/check_pe.py build-sysroot/msvc-hello.exe
           build/bin/clang --driver-mode=cl \
             --target=armv5te-unknown-wince-msvc \
-            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld \
+            /winsysroot "$MSVC_SYSROOT" -fuse-ld=lld \
             wince-sysroot/hello.c \
             /link /OUT:build-sysroot/msvc-hello-cl.exe
           python3 wince-smoke/check_pe.py build-sysroot/msvc-hello-cl.exe
