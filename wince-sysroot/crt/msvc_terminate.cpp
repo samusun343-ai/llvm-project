@@ -112,3 +112,24 @@ extern "C" [[noreturn]] void __std_unexpected() { std::unexpected(); }
 extern "C" std::new_handler __wince_msvc_new_handler() {
   return new_handler_slot;
 }
+
+// The extern "C" spellings libc++'s Microsoft-ABI exception
+// support expects (exception_msvc.ipp upstream).  This
+// flavour's libc++ is built to use the std:: definitions
+// above directly, but providing the C names too keeps the
+// registry singular for any other consumer instead of
+// splitting it across two implementations.
+extern "C" std::terminate_handler
+set_terminate(std::terminate_handler handler) noexcept {
+  return std::set_terminate(handler);
+}
+extern "C" std::terminate_handler _get_terminate() noexcept {
+  return std::get_terminate();
+}
+extern "C" std::unexpected_handler
+set_unexpected(std::unexpected_handler handler) noexcept {
+  return std::set_unexpected(handler);
+}
+extern "C" std::unexpected_handler _get_unexpected() noexcept {
+  return std::get_unexpected();
+}

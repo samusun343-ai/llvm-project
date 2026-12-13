@@ -85,12 +85,37 @@ const char *exception::what() const noexcept {
 
 bad_alloc::bad_alloc() noexcept : exception("bad allocation", 1) {}
 bad_alloc::bad_alloc(const char *message) noexcept : exception(message) {}
+bad_alloc::bad_alloc(const char *message, int) noexcept
+    : exception(message, 1) {}
+bad_alloc::~bad_alloc() noexcept {}
+const char *bad_alloc::what() const noexcept { return exception::what(); }
+
+bad_array_new_length::bad_array_new_length() noexcept
+    : bad_alloc("bad array new length", 1) {}
+bad_array_new_length::bad_array_new_length(const char *message) noexcept
+    : bad_alloc(message) {}
+bad_array_new_length::~bad_array_new_length() noexcept {}
+const char *bad_array_new_length::what() const noexcept {
+  return exception::what();
+}
+
+bad_exception::bad_exception() noexcept : exception("bad exception", 1) {}
+bad_exception::bad_exception(const char *message) noexcept
+    : exception(message) {}
+bad_exception::~bad_exception() noexcept {}
+const char *bad_exception::what() const noexcept {
+  return exception::what();
+}
 
 bad_cast::bad_cast() noexcept : exception("bad cast", 1) {}
 bad_cast::bad_cast(const char *message) noexcept : exception(message) {}
+bad_cast::~bad_cast() noexcept {}
+const char *bad_cast::what() const noexcept { return exception::what(); }
 
 bad_typeid::bad_typeid() noexcept : exception("bad typeid", 1) {}
 bad_typeid::bad_typeid(const char *message) noexcept : exception(message) {}
+bad_typeid::~bad_typeid() noexcept {}
+const char *bad_typeid::what() const noexcept { return exception::what(); }
 
 } // namespace std
 

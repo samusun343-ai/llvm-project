@@ -423,6 +423,16 @@ jobs:
           grep -Fq '?set_unexpected@std@@' msvc-rt-nm.txt
           grep -Fq '?set_new_handler@std@@' msvc-rt-nm.txt
           grep -Fq '??_7bad_alloc@std@@6B@' msvc-rt-nm.txt
+          grep -Fq '??_7bad_array_new_length@std@@6B@' msvc-rt-nm.txt
+          grep -Fq '??_7bad_exception@std@@6B@' msvc-rt-nm.txt
+          grep -Fq '??_7bad_cast@std@@6B@' msvc-rt-nm.txt
+          grep -Fq '??_7bad_typeid@std@@6B@' msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_current_exception$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_exception_ptr_addref$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_exception_ptr_release$" msvc-rt-nm.txt
+          grep -Eq " T __wince_msvc_rethrow_exception$" msvc-rt-nm.txt
+          grep -Eq " T set_terminate$" msvc-rt-nm.txt
+          grep -Eq " T _get_terminate$" msvc-rt-nm.txt
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt

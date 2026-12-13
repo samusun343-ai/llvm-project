@@ -59,22 +59,57 @@ private:
   bool _DoFree;
 };
 
+// The derived types declare their own destructor and what()
+// override, matching the libc++ Microsoft-ABI headers
+// (<new>/<typeinfo>/<exception> in the wince-msvc sysroot), so
+// a TU including either this header or the libc++ one sees the
+// same layout and vftable shape.  The definitions live in
+// msvc_exception.cpp, which is therefore also where each
+// vftable (??_7bad_alloc@std@@6B@ and friends) is emitted;
+// libc++ is built to not define these types for this flavour
+// (design/msvc-libcxx-sysroot.md section 2.2 ownership split).
 class bad_alloc : public exception {
 public:
   bad_alloc() noexcept;
   bad_alloc(const char *message) noexcept;
+  ~bad_alloc() noexcept override;
+  const char *what() const noexcept override;
+
+protected:
+  // Static-message form, as in exception above.
+  bad_alloc(const char *message, int) noexcept;
+};
+
+class bad_array_new_length : public bad_alloc {
+public:
+  bad_array_new_length() noexcept;
+  bad_array_new_length(const char *message) noexcept;
+  ~bad_array_new_length() noexcept override;
+  const char *what() const noexcept override;
+};
+
+class bad_exception : public exception {
+public:
+  bad_exception() noexcept;
+  bad_exception(const char *message) noexcept;
+  ~bad_exception() noexcept override;
+  const char *what() const noexcept override;
 };
 
 class bad_cast : public exception {
 public:
   bad_cast() noexcept;
   bad_cast(const char *message) noexcept;
+  ~bad_cast() noexcept override;
+  const char *what() const noexcept override;
 };
 
 class bad_typeid : public exception {
 public:
   bad_typeid() noexcept;
   bad_typeid(const char *message) noexcept;
+  ~bad_typeid() noexcept override;
+  const char *what() const noexcept override;
 };
 
 struct nothrow_t {

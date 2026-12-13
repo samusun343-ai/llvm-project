@@ -28,6 +28,17 @@
 //   __wince_msvc_get_exception_ptr
 //     handled-exception stack, adjusted-pointer delivery, and
 //     destruction/freeing when the last handler exits.
+//   __wince_msvc_current_exception /
+//   __wince_msvc_exception_ptr_addref /
+//   __wince_msvc_exception_ptr_release /
+//   __wince_msvc_rethrow_exception
+//     the std::exception_ptr backing store for the libc++
+//     Microsoft-ABI sysroot (its upstream MSVC implementation
+//     is SEH-based and cannot be used here; see
+//     libcxx/src/support/runtime/exception_pointer_wince.ipp).
+//     An exception_ptr holds one reference on the exception
+//     header; the object is destroyed when the last handler
+//     and the last exception_ptr reference are both gone.
 //
 // Known deviations (documented, design/msvc-eh-rtti.md 4.2-3
 // and 4.3): catch(T *) also catches a thrown const T * (the
@@ -148,6 +159,7 @@ struct ExceptionHeader {
   void *adjustedPtr;
   void *adjustedPointerSlot;
   int handlerCount; // active handlers for this exception
+  int ptrRefCount;  // std::exception_ptr references
   bool rethrown;    // rethrown while handled: end_catch must not free
 };
 
@@ -186,6 +198,13 @@ void destroyException(ExceptionHeader *header) {
     header->throwInfo->cleanupFn(header->object);
   free(header->objectBase);
   free(header);
+}
+
+// Destroy once neither a handler nor an exception_ptr holds
+// the exception any more.
+void maybeDestroyException(ExceptionHeader *header) {
+  if (header->handlerCount == 0 && header->ptrRefCount == 0)
+    destroyException(header);
 }
 
 void exceptionCleanup(UnwindReasonCode, UnwindControlBlock *unwind) {
@@ -548,8 +567,55 @@ extern "C" void __wince_msvc_end_catch() {
   globals.handled = entry->next;
   ExceptionHeader *header = entry->header;
   free(entry);
-  if (--header->handlerCount == 0)
-    destroyException(header);
+  --header->handlerCount;
+  maybeDestroyException(header);
+}
+
+// ---- std::exception_ptr backing store ----
+//
+// The opaque pointer a std::exception_ptr carries in this
+// flavour is the ExceptionHeader itself.  These entry points
+// are called only from libc++'s exception_pointer_wince.ipp;
+// they are plain (unsynchronized) refcount operations, like
+// the rest of this runtime.  current_exception outside a
+// handler returns null, as the standard requires.
+
+extern "C" void *__wince_msvc_current_exception() {
+  HandledEntry *handled = g_globals.handled;
+  if (!handled)
+    return nullptr;
+  ++handled->header->ptrRefCount;
+  return handled->header;
+}
+
+extern "C" void __wince_msvc_exception_ptr_addref(void *ptr) {
+  if (ptr)
+    ++static_cast<ExceptionHeader *>(ptr)->ptrRefCount;
+}
+
+extern "C" void __wince_msvc_exception_ptr_release(void *ptr) {
+  if (!ptr)
+    return;
+  ExceptionHeader *header = static_cast<ExceptionHeader *>(ptr);
+  --header->ptrRefCount;
+  maybeDestroyException(header);
+}
+
+extern "C" [[noreturn]] void __wince_msvc_rethrow_exception(void *ptr) {
+  if (!ptr)
+    terminateNow(); // rethrow_exception of a null exception_ptr
+  ExceptionHeader *header = static_cast<ExceptionHeader *>(ptr);
+  // The in-flight reference is taken over by the next
+  // begin_catch (the rethrown flag), exactly as for a plain
+  // rethrow in _CxxThrowException; the exception_ptr's own
+  // reference is separate and keeps the object alive even
+  // when no handler is active at rethrow time.
+  header->rethrown = true;
+  ++header->handlerCount;
+  ++g_globals.uncaughtCount;
+  UnwindReasonCode reason = _Unwind_RaiseException(&header->unwind);
+  (void)reason;
+  terminateNow(); // uncaught: no handler found
 }
 
 // std::uncaught_exceptions() / std::uncaught_exception() under
