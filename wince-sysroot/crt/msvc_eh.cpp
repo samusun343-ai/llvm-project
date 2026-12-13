@@ -204,7 +204,11 @@ struct EhGlobals {
   int uncaughtCount;     // exceptions thrown and not yet caught
 };
 
-thread_local EhGlobals g_globals;
+// Constant-initialized on purpose: no __tls_guard check on
+// access, so the throw/catch path never depends on dynamic
+// TLS initialization (pthread key creation, malloc) having
+// run first in this thread.
+thread_local EhGlobals g_globals = {};
 
 void destroyException(ExceptionHeader *header) {
   if (header->throwInfo->cleanupFn)
