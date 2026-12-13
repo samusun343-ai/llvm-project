@@ -251,6 +251,7 @@ static int check_udp(void) {
 static int check_fd(void) {
   int sv[2];
   int ok = socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+  stage("fd-step", ok ? 0 : -1);
   stage("socketpair", ok ? 0 : -1);
   if (!ok)
     return -1;
@@ -261,31 +262,38 @@ static int check_fd(void) {
   /* dup shares the socket; closing the original keeps it open */
   int dupfd = dup(sv[0]);
   ok = ok && dupfd >= 0;
+  stage("fd-step", ok ? 0 : -1);
   if (dupfd >= 0) {
     close(sv[0]);
     ok = ok && write(dupfd, "dup", 3) == 3 &&
          read(sv[1], buf, sizeof(buf)) == 3 && memcmp(buf, "dup", 3) == 0;
     /* FIONREAD reports the queued bytes */
     ok = ok && write(sv[1], "12345", 5) == 5;
+    stage("fd-step", ok ? 0 : -1);
     int avail = -1;
     ok = ok && ioctl(dupfd, FIONREAD, &avail) == 0 && avail == 5 &&
          read(dupfd, buf, sizeof(buf)) == 5;
     /* O_NONBLOCK via fcntl: empty read is EAGAIN */
     int flags = fcntl(dupfd, F_GETFL, 0);
     ok = ok && flags >= 0 && fcntl(dupfd, F_SETFL, flags | O_NONBLOCK) == 0;
+    stage("fd-step", ok ? 0 : -1);
     errno = 0;
     ok = ok && read(dupfd, buf, sizeof(buf)) == -1 && errno == EAGAIN;
+    stage("fd-step", ok ? 0 : -1);
     ok = ok && fcntl(dupfd, F_SETFL, flags) == 0;
+    stage("fd-step", ok ? 0 : -1);
     close(dupfd);
   } else {
     close(sv[0]);
   }
   /* EOF after the last dup closes */
   ok = ok && read(sv[1], buf, sizeof(buf)) == 0;
+  stage("fd-step", ok ? 0 : -1);
   close(sv[1]);
 
   int p[2];
   ok = ok && pipe(p) == 0;
+  stage("fd-step", ok ? 0 : -1);
   if (ok) {
     ok = write(p[1], "pipe", 4) == 4 && read(p[0], buf, sizeof(buf)) == 4 &&
          memcmp(buf, "pipe", 4) == 0;
@@ -294,14 +302,17 @@ static int check_fd(void) {
   }
   int p2[2];
   ok = ok && pipe2(p2, O_NONBLOCK) == 0;
+  stage("fd-step", ok ? 0 : -1);
   if (ok) {
     errno = 0;
     ok = read(p2[0], buf, sizeof(buf)) == -1 && errno == EAGAIN;
+    stage("fd-step", ok ? 0 : -1);
     close(p2[0]);
     close(p2[1]);
   }
   int p3[2];
   ok = ok && _pipe(p3, 4096, 0) == 0;
+  stage("fd-step", ok ? 0 : -1);
   if (ok) {
     close(p3[0]);
     close(p3[1]);
