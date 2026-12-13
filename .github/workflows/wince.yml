@@ -142,6 +142,17 @@ jobs:
           READOBJ=build/bin/llvm-readobj \
           OUT_DIR=build-msvc-clang-cl \
             sh wince-smoke/build-msvc-clang-cl.sh
+      # Microsoft C++ ABI RTTI stage R1 (design/msvc-eh-rtti.md):
+      # RTTI defaults on, ??_R generation, self-contained
+      # type_info/__RTtypeid/__RTCastToVoid runtime archived as
+      # libwince-msvc-rt.a and linked -nostdlib.  Exceptions
+      # still rejected; default triple Itanium control included.
+      - name: Smoke test (Microsoft C++ ABI RTTI R1, wince-msvc)
+        run: |
+          CLANGXX=build/bin/clang++ NM=build/bin/llvm-nm \
+          AR=build/bin/llvm-ar READOBJ=build/bin/llvm-readobj \
+          OUT_DIR=build-msvc-rtti \
+            sh wince-smoke/build-msvc-rtti.sh
       # Phase 1a: compiler-rt builtins for armv5te-unknown-wince, built
       # standalone with the just-built clang. CMAKE_SYSTEM_NAME=Windows
       # (COFF/PE); the builtins CMake derives WINCE from the triple and

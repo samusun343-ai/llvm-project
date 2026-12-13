@@ -85,8 +85,9 @@
 // CHECK-NON-WINCE-SAME: "-lmsvcrt"
 
 // Microsoft C++ ABI flavour (armv5te-unknown-wince-msvc):
-// exceptions and RTTI default off (no SEH/RTTI runtime for WinCE
-// yet) and explicit enabling is rejected.  Exceptions are off by omission:
+// exceptions default off (no SEH runtime for WinCE yet) and
+// explicit enabling is rejected; RTTI defaults on (the runtime
+// is libwince-msvc-rt.a) and -fno-rtti opts out.  Exceptions are off by omission:
 // -fno-exceptions/-fno-cxx-exceptions are driver-only spellings
 // that cc1 would reject as unknown, so neither the enabling nor
 // the disabling form may reach cc1.
@@ -96,8 +97,9 @@
 // RUN:       --implicit-check-not='"-fexceptions"' \
 // RUN:       --implicit-check-not='"-fcxx-exceptions"' \
 // RUN:       --implicit-check-not='"-fno-exceptions"' \
-// RUN:       --implicit-check-not='"-fno-cxx-exceptions"'
-// CHECK-MSVC-ABI: "-fno-rtti" "-fno-rtti-data"
+// RUN:       --implicit-check-not='"-fno-cxx-exceptions"' \
+// RUN:       --implicit-check-not='"-fno-rtti"' \
+// RUN:       --implicit-check-not='"-fno-rtti-data"'
 // CHECK-MSVC-ABI: "-fno-threadsafe-statics"
 // CHECK-MSVC-ABI: "-fno-sized-deallocation"
 // CHECK-MSVC-ABI: "-fno-aligned-allocation"
@@ -105,10 +107,10 @@
 // RUN:   -fexceptions -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-EH
 // CHECK-MSVC-ABI-EH: unsupported option '-fexceptions' for target 'armv5te-unknown-wince-msvc'
-// RUN: not %clangxx -### -c --target=armv5te-unknown-wince-msvc \
-// RUN:   -frtti -x c++ %s 2>&1 \
+// RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -fno-rtti -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-RTTI
-// CHECK-MSVC-ABI-RTTI: unsupported option '-frtti' for target 'armv5te-unknown-wince-msvc'
+// CHECK-MSVC-ABI-RTTI: "-fno-rtti"
 // clang-cl mode with the wince-msvc triple: MSVC spellings are
 // accepted (/EHs-c-, /GR-, /GS-, /MT) but desktop-MSVC defaults
 // must not leak in (no --dependent-lib=libcmt/msvcrt/oldnames,
@@ -135,15 +137,18 @@
 // CHECK-CL-MSVC: "-fno-threadsafe-statics"
 // CHECK-CL-MSVC: "-fno-sized-deallocation"
 // CHECK-CL-MSVC: "-fno-aligned-allocation"
-// Enabling exceptions/RTTI/GS through CL spellings is rejected.
+// Enabling exceptions/GS through CL spellings is rejected;
+// /GR is accepted (RTTI on, no -fno-rtti reaches cc1).
 // RUN: not %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /EHsc -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-EHSC
 // CHECK-CL-EHSC: unsupported option '/EHsc' for target 'armv5te-unknown-wince-msvc'
-// RUN: not %clang --driver-mode=cl -### -c \
+// RUN: %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /GR -x c++ %s 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=CHECK-CL-GR
-// CHECK-CL-GR: unsupported option '/GR' for target 'armv5te-unknown-wince-msvc'
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-GR \
+// RUN:       --implicit-check-not='"-fno-rtti"' \
+// RUN:       --implicit-check-not='"-fno-rtti-data"'
+// CHECK-CL-GR: "-cc1"
 // RUN: not %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /GS -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-GS

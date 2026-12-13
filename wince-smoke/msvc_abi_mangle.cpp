@@ -8,13 +8,15 @@
 // WinCE (--target=armv5te-unknown-wince-msvc, design/msvc-abi.md
 // Phase 1).  No headers, no exceptions, no RTTI use, no
 // function-local statics, no abstract classes: Phase 1 covers
-// Microsoft mangling + Microsoft record layout for non-virtual
-// code, with exceptions/RTTI defaulted off by the driver.
+// Microsoft mangling + Microsoft record layout, with exceptions
+// defaulted off by the driver.  RTTI defaults on since stage R1
+// (design/msvc-eh-rtti.md), so the polymorphic Shape below also
+// carries ??_R tables; build-msvc-rtti.sh covers the runtime.
 //
 // build-msvc-abi-mangle.sh verifies the emitted symbol names
 // (e.g. ?add@Sample@@QAAHH@Z for "public: int Sample::add(int)",
 // with no asm label) and that no Itanium / __cxa_ /
-// _CxxThrowException / ??_R / _Init_thread symbols appear.  The
+// _CxxThrowException / _Init_thread symbols appear.  The
 // same source compiled for the default WinCE triple must produce
 // Itanium names instead (default-ABI contamination control).
 //
@@ -88,9 +90,9 @@ int use_template(int a, int b) { return add_t<int>(a, b); }
 int sample_global = 42;
 
 // A concrete polymorphic class: the vtable must be emitted
-// without RTTI data (no ??_R* CompleteObjectLocator /
-// type_info references) because the driver defaults
-// -fno-rtti -fno-rtti-data for this flavour.
+// with RTTI data (??_R4 CompleteObjectLocator in the slot
+// before it, referencing the type_info vftable) because the
+// driver defaults RTTI on for this flavour.
 struct Shape {
   virtual int area();
   int tag;

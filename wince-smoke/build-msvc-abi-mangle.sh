@@ -2,11 +2,13 @@
 # Microsoft C++ ABI Phase 1 smoke (design/msvc-abi.md): compile
 # msvc_abi_mangle.cpp for --target=armv5te-unknown-wince-msvc and
 # verify Microsoft mangling + Microsoft record layout, with
-# exceptions/RTTI defaulted off by the driver.  Compile-only: no
-# sysroot, no runtime, no link.  Also verifies the negative
-# cases (explicit -fexceptions/-frtti are rejected, as is
-# clang-cl mode with the default triple) and the control case
-# (default WinCE triple still produces Itanium names).
+# exceptions defaulted off by the driver and RTTI defaulted on
+# (stage R1, design/msvc-eh-rtti.md; the RTTI runtime itself is
+# covered by build-msvc-rtti.sh).  Compile-only: no sysroot, no
+# runtime, no link.  Also verifies the negative cases (explicit
+# -fexceptions is rejected, as is clang-cl mode with the default
+# triple) and the control case (default WinCE triple still
+# produces Itanium names).
 # clang-cl mode with the wince-msvc triple is covered by
 # build-msvc-clang-cl.sh.
 #
@@ -33,8 +35,8 @@ fail() {
 
 # ---- Microsoft C++ ABI flavour -------------------------------------
 # -DMSVC_ABI_EXPECTED enables the Microsoft record-layout
-# static_assert in the source.  No -fno-exceptions/-fno-rtti on
-# this line on purpose: they must come from the driver defaults.
+# static_assert in the source.  No -fno-exceptions/-frtti on
+# this line on purpose: both must come from the driver defaults.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -mfloat-abi=soft -nostdlibinc -nostdinc++ \
   -DMSVC_ABI_EXPECTED -Wall -Wextra -Werror \
@@ -50,39 +52,42 @@ for sym in \
   '?free_add@wince_msvc@@YAHHH@Z' \
   '??$add_t@H@@YAHHH@Z' \
   '?sample_global@@3HA' \
-  '??_7Shape@@6B@'; do
+  '??_7Shape@@6B@' \
+  '??_R4Shape@@6B@'; do
   grep -Fq "$sym" "$OUT_DIR/msvc-abi-nm.txt" ||
     fail "expected Microsoft-mangled symbol missing: $sym"
 done
 
-# Nothing from the Itanium world, and no exception/RTTI/thread
-# guard runtime references may leak in.
-for bad in '_ZN' '__cxa_' '_CxxThrowException' '??_R' '_Init_thread' \
+# Nothing from the Itanium world, and no exception/thread guard
+# runtime references may leak in.  RTTI tables (??_R) are
+# expected now that RTTI defaults on.
+for bad in '_ZN' '__cxa_' '_CxxThrowException' '_Init_thread' \
            '__gxx_personality' '_purecall'; do
   if grep -Fq "$bad" "$OUT_DIR/msvc-abi-nm.txt"; then
     fail "forbidden symbol substring present: $bad"
   fi
 done
 
-# Driver defaults must reach cc1.  RTTI/threadsafe-statics are
-# disabled with explicit cc1 flags; exceptions are disabled by
+# Driver defaults must reach cc1.  Threadsafe-statics are
+# disabled with an explicit cc1 flag; exceptions are disabled by
 # omission, because -fno-exceptions/-fno-cxx-exceptions are
 # driver-only spellings that cc1 rejects as unknown (their
 # NegFlag has no CC1Option), so assert the enabling forms are
-# absent instead.
+# absent instead.  RTTI defaults on, so neither -fno-rtti nor
+# -fno-rtti-data may appear.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ -### \
   -c "$SRC" -o "$OUT_DIR/unused.o" 2> "$OUT_DIR/msvc-abi-driver.txt" || true
 cat "$OUT_DIR/msvc-abi-driver.txt"
-for flag in '"-fno-rtti"' '"-fno-rtti-data"' \
-            '"-fno-threadsafe-statics"'; do
+for flag in '"-fno-threadsafe-statics"'; do
   grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
 for flag in '"-fexceptions"' '"-fcxx-exceptions"' \
-            '"-fno-exceptions"' '"-fno-cxx-exceptions"'; do
+            '"-fno-exceptions"' '"-fno-cxx-exceptions"' \
+            '"-fno-rtti"' '"-fno-rtti-data"'; do
   if grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt"; then
-    fail "driver passed $flag to cc1 (exceptions must be off by omission)"
+    fail "driver passed $flag to cc1 (exceptions off by omission, RTTI on)"
   fi
 done
 
@@ -107,7 +112,7 @@ grep -Fq '?add@Sample@@QAAHH@Z' "$OUT_DIR/msvc-abi-nm-v19.txt" ||
   -c "$SRC" -o "$OUT_DIR/msvc_abi_mangle_noeh.o"
 
 # ---- negative checks -------------------------------------------------
-for opt in -fexceptions -fcxx-exceptions -fasync-exceptions -frtti; do
+for opt in -fexceptions -fcxx-exceptions -fasync-exceptions; do
   # shellcheck disable=SC2086
   if "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ "$opt" \
        -c "$SRC" -o "$OUT_DIR/negative.o" 2> "$OUT_DIR/negative.txt"; then

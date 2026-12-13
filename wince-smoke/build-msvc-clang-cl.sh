@@ -4,12 +4,13 @@
 #
 # Verifies that MSVC spellings work without desktop-MSVC
 # defaults leaking in:
-#   * /EHs-c-, /GR-, /GS-, /MT, /MTd, /MD, /MDd, /std:c++17 are
-#     accepted; /MD warns (WinCE has no DLL CRT) and neither
+#   * /EHs-c-, /GR, /GR-, /GS-, /MT, /MTd, /MD, /MDd, /std:c++17
+#     are accepted; /MD warns (WinCE has no DLL CRT) and neither
 #     _DLL nor --dependent-lib=libcmt/msvcrt/oldnames appears.
-#   * /EHsc, /EHa, /GX, /GR, /GS (enabling exceptions, RTTI or
-#     the stack protector, none of which have a WinCE runtime
-#     yet) are rejected.
+#     RTTI defaults on (stage R1); /GR- turns it fully off.
+#   * /EHsc, /EHa, /GX, /GS (enabling exceptions or the stack
+#     protector, neither of which has a WinCE runtime yet) are
+#     rejected.
 #   * Microsoft mangling is produced, _MSC_VER is not invented,
 #     and no desktop defines (_DLL, _M_ARM_NT, _WIN64) appear.
 #   * /link translation: /LIBPATH:, /DEFAULTLIB:, /ENTRY:,
@@ -74,15 +75,15 @@ done
 "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU /MT -### \
   /c "$SRC" /Fo"$OUT_DIR/unused.obj" 2> "$OUT_DIR/cl-driver.txt" || true
 cat "$OUT_DIR/cl-driver.txt"
-for flag in '"-D_MT"' '"-fms-compatibility"' '"-fno-rtti"' \
-            '"-fno-rtti-data"' '"-fno-threadsafe-statics"' \
+for flag in '"-D_MT"' '"-fms-compatibility"' \
+            '"-fno-threadsafe-statics"' \
             '"-fno-sized-deallocation"' '"-fno-aligned-allocation"'; do
   grep -Fq "$flag" "$OUT_DIR/cl-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
 for bad in 'dependent-lib' 'libcmt' 'msvcrt' 'oldnames' '"-D_DLL"' \
            '"-stack-protector"' '"-fexceptions"' '"-fcxx-exceptions"' \
-           '"-fasync-exceptions"'; do
+           '"-fasync-exceptions"' '"-fno-rtti"' '"-fno-rtti-data"'; do
   if grep -Fq "$bad" "$OUT_DIR/cl-driver.txt"; then
     fail "desktop-MSVC default leaked into cc1 line: $bad"
   fi
@@ -124,8 +125,18 @@ done
 grep -Fq '"-D_DEBUG"' "$OUT_DIR/cl-driver-mtd.txt" ||
   fail "/MTd did not define _DEBUG"
 
-# ---- negative checks: enabling EH/RTTI/GS is rejected --------------
-for opt in /EHsc /EHs /EHa /GX /GR /GS; do
+# /GR is accepted and RTTI data is emitted; the /GR- compile at
+# the top already proved the disabling form emits no ??_R.
+# shellcheck disable=SC2086
+"$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU \
+  /EHs-c- /GR /GS- /MT /std:c++17 /DMSVC_ABI_EXPECTED \
+  /c "$SRC" /Fo"$OUT_DIR/cl_gr.obj"
+"$NM" "$OUT_DIR/cl_gr.obj" > "$OUT_DIR/cl-gr-nm.txt"
+grep -Fq '??_R4Shape@@6B@' "$OUT_DIR/cl-gr-nm.txt" ||
+  fail "/GR did not emit RTTI data (??_R4Shape@@6B@ missing)"
+
+# ---- negative checks: enabling EH/GS is rejected -------------------
+for opt in /EHsc /EHs /EHa /GX /GS; do
   # shellcheck disable=SC2086
   if "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU "$opt" \
        /c "$SRC" /Fo"$OUT_DIR/negative.obj" \

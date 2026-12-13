@@ -1,0 +1,200 @@
+//===-- msvc_rtti.cpp - RTTI check for the WinCE MSVC ABI -------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// Stage R1 of design/msvc-eh-rtti.md: RTTI generation is on by
+// default for --target=armv5te-unknown-wince-msvc, and
+// libwince-msvc-rt.a (wince-sysroot/crt/msvc_*.cpp) supplies
+// type_info, __RTtypeid and __RTCastToVoid.  This source is
+// linked -nostdlib by build-msvc-rtti.sh, so it provides its
+// own malloc/free/abort/memcpy/memset/strlen stubs; in a real
+// sysroot link those come from libc.  rtti_entry() returns 0
+// when every check passes, otherwise a small failure code.  CI
+// links and inspects the PE; running it is part of the deferred
+// QEMU pass.
+//
+//===----------------------------------------------------------------------===//
+
+#include "msvc_type_info.h"
+
+// ---- stubs for the -nostdlib link ---------------------------------------
+
+extern "C" void abort() {
+  for (;;) {
+  }
+}
+
+static char heap[8192];
+static unsigned heap_used;
+
+extern "C" void *malloc(__SIZE_TYPE__ size) {
+  size = (size + 7) & ~static_cast<__SIZE_TYPE__>(7);
+  if (size > sizeof(heap) - heap_used)
+    return nullptr;
+  void *p = heap + heap_used;
+  heap_used += static_cast<unsigned>(size);
+  return p;
+}
+
+extern "C" void free(void *) {}
+
+extern "C" void *memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  const char *s = static_cast<const char *>(src);
+  while (n--)
+    *d++ = *s++;
+  return dst;
+}
+
+extern "C" void *memset(void *dst, int c, __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  while (n--)
+    *d++ = static_cast<char>(c);
+  return dst;
+}
+
+extern "C" __SIZE_TYPE__ strlen(const char *s) {
+  __SIZE_TYPE__ n = 0;
+  while (s[n])
+    ++n;
+  return n;
+}
+
+// ---- test classes --------------------------------------------------------
+
+struct Base {
+  virtual ~Base();
+  int b;
+};
+Base::~Base() {}
+
+struct Derived : Base {
+  int d;
+};
+struct Derived2 : Base {
+  int d2;
+};
+struct Multiple : Derived, Derived2 {
+  int m;
+};
+
+struct VBase {
+  virtual ~VBase();
+  int v;
+};
+VBase::~VBase() {}
+struct Left : virtual VBase {
+  int l;
+};
+struct Right : virtual VBase {
+  int r;
+};
+struct Diamond : Left, Right {
+  int dd;
+};
+
+// Abstract base: its vftable references _purecall.
+struct Shape {
+  virtual ~Shape();
+  virtual int area() = 0;
+};
+Shape::~Shape() {}
+struct Square : Shape {
+  int side;
+  int area() override { return side * side; }
+};
+
+namespace ns {
+struct Bar {
+  int x;
+};
+} // namespace ns
+
+static bool str_equal(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+extern "C" int rtti_entry() {
+  Derived derived;
+  Base *base = &derived;
+
+  // typeid on a polymorphic object finds the most-derived type.
+  if (!(typeid(*base) == typeid(Derived)))
+    return 1;
+  if (typeid(*base) == typeid(Base))
+    return 2;
+  if (typeid(*base) != typeid(Derived))
+    return 3;
+  if (typeid(Base) == typeid(Derived))
+    return 4;
+
+  // name(): undecorated for the frequent shapes, stable across
+  // calls (cached in the descriptor spare field).
+  if (!str_equal(typeid(Derived).name(), "struct Derived"))
+    return 5;
+  if (typeid(Derived).name() != typeid(Derived).name())
+    return 6;
+  if (!str_equal(typeid(ns::Bar).name(), "struct ns::Bar"))
+    return 7;
+  if (!str_equal(typeid(int).name(), "int"))
+    return 8;
+  if (!str_equal(typeid(Derived *).name(), "struct Derived *"))
+    return 9;
+  if (!str_equal(typeid(const Derived *).name(),
+                 "const struct Derived *"))
+    return 10;
+  if (!str_equal(typeid(Derived).raw_name(), ".?AUDerived@@"))
+    return 11;
+
+  // before()/hash_code() follow the decorated name.
+  if (typeid(Base).before(typeid(Derived)) ==
+      typeid(Derived).before(typeid(Base)))
+    return 12;
+  if (typeid(Derived).hash_code() != typeid(*base).hash_code())
+    return 13;
+  if (typeid(Base).hash_code() == typeid(Derived).hash_code())
+    return 14;
+
+  // dynamic_cast<void*> finds the complete object, including
+  // through multiple and virtual inheritance.
+  if (dynamic_cast<void *>(base) != static_cast<void *>(&derived))
+    return 15;
+  Multiple multiple;
+  Derived2 *second = &multiple;
+  if (dynamic_cast<void *>(second) != static_cast<void *>(&multiple))
+    return 16;
+  Base *base_in_second = second;
+  if (!(typeid(*base_in_second) == typeid(Multiple)))
+    return 17;
+  Diamond diamond;
+  Left *left = &diamond;
+  if (dynamic_cast<void *>(left) != static_cast<void *>(&diamond))
+    return 18;
+  VBase *vbase = &diamond;
+  if (!(typeid(*vbase) == typeid(Diamond)))
+    return 19;
+
+  // Abstract base through a concrete object.
+  Square square;
+  square.side = 3;
+  Shape *shape = &square;
+  if (shape->area() != 9)
+    return 20;
+  if (!(typeid(*shape) == typeid(Square)))
+    return 21;
+  if (dynamic_cast<void *>(shape) != static_cast<void *>(&square))
+    return 22;
+
+  // Null dynamic_cast<void*> stays null.
+  Base *null_base = nullptr;
+  if (dynamic_cast<void *>(null_base) != nullptr)
+    return 23;
+
+  return 0;
+}

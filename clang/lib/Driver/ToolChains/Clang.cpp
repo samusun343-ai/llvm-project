@@ -7570,21 +7570,15 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
 
   ToolChain::RTTIMode RTTIMode = TC.getRTTIMode();
 
-  if (IsWinCEMSVC && types::isCXX(InputType)) {
-    // No Microsoft-ABI RTTI runtime exists for WinCE yet, and
-    // -fno-rtti alone would still leave the CompleteObjectLocator
-    // slot (and type_info references) in vtables, so both RTTI
-    // and RTTI data default off.  Explicitly enabling RTTI is an
-    // error rather than a link-time surprise.
-    if (const Arg *A =
-            Args.getLastArg(options::OPT_frtti, options::OPT_fno_rtti);
-        A && A->getOption().matches(options::OPT_frtti))
-      D.Diag(diag::err_drv_unsupported_opt_for_target)
-          << A->getSpelling() << TC.getTripleString();
-    CmdArgs.push_back("-fno-rtti");
-    CmdArgs.push_back("-fno-rtti-data");
-  } else if (KernelOrKext || (types::isCXX(InputType) &&
-                              (RTTIMode == ToolChain::RM_Disabled)))
+  // RTTI defaults on for the WinCE Microsoft C++ ABI flavour as
+  // well: libwince-msvc-rt.a provides type_info, __RTtypeid and
+  // __RTCastToVoid (design/msvc-eh-rtti.md stage R1), so the
+  // ??_R tables the compiler emits have a runtime to read them.
+  // -fno-rtti still opts out (cc1 then
+  // defaults RTTI data off with it).  Exceptions remain off and
+  // rejected below; that is a separate stage.
+  if (KernelOrKext || (types::isCXX(InputType) &&
+                       (RTTIMode == ToolChain::RM_Disabled)))
     CmdArgs.push_back("-fno-rtti");
 
   // -fshort-enums=0 is default for all architectures except Hexagon and z/OS.
@@ -8987,7 +8981,7 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   // accepted, but the desktop-MSVC defaults behind several of
   // them do not exist on WinCE and are guarded below (no
   // --dependent-lib=libcmt/msvcrt/oldnames, no /GS stack
-  // protector, no exception/RTTI enabling).  The default
+  // protector, no exception enabling; RTTI is on).  The default
   // Itanium WinCE triple never reaches here in CL mode; the
   // driver rejects that combination in BuildCompilation.
   const bool IsWinCEMSVC =
@@ -9008,20 +9002,19 @@ void Clang::AddClangCLArgs(const ArgList &Args, types::ID InputType,
   }
 
   // This controls whether or not we emit RTTI data for polymorphic types.
-  // WinCE + Microsoft C++ ABI has no RTTI runtime yet (exceptions
-  // and RTTI default off in ConstructJob), so /GR- is accepted
-  // and explicit /GR is rejected instead of silently leaving
-  // RTTI on.
-  if (IsWinCEMSVC) {
-    if (const Arg *A =
-            Args.getLastArg(options::OPT__SLASH_GR, options::OPT__SLASH_GR_);
-        A && A->getOption().matches(options::OPT__SLASH_GR))
-      D.Diag(diag::err_drv_unsupported_opt_for_target)
-          << "/GR" << getToolChain().getTripleString();
-  }
+  // RTTI defaults on for WinCE + Microsoft C++ ABI (the runtime
+  // is in libwince-msvc-rt.a), so /GR is accepted and is the
+  // default.  /GR- must turn off both the language feature and
+  // the data: leaving typeid/dynamic_cast enabled with no
+  // CompleteObjectLocator in vtables would link and then break
+  // at run time.  (Desktop clang-cl only passes -fno-rtti-data
+  // for /GR-; WinCE is stricter on purpose.)
   if (Args.hasFlag(options::OPT__SLASH_GR_, options::OPT__SLASH_GR,
-                   /*Default=*/false))
+                   /*Default=*/false)) {
+    if (IsWinCEMSVC)
+      CmdArgs.push_back("-fno-rtti");
     CmdArgs.push_back("-fno-rtti-data");
+  }
 
   // This controls whether or not we emit stack-protector instrumentation.
   // In MSVC, Buffer Security Check (/GS) is on by default.  WinCE
