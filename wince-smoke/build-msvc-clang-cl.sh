@@ -13,8 +13,13 @@
 #     build-msvc-eh.sh); /EHa (SEH) and /GS (stack protector,
 #     no WinCE runtime) are rejected.  No /EH spelling stays
 #     exceptions-off, matching MSVC.
-#   * Microsoft mangling is produced, _MSC_VER is not invented,
-#     and no desktop defines (_DLL, _M_ARM_NT, _WIN64) appear.
+#   * Microsoft mangling is produced; CL mode carries the
+#     modern default MSVC compatibility version (_MSC_VER
+#     1933, as desktop clang-cl -- without a version the
+#     frontend disables char16_t/char32_t keywords and libc++
+#     headers do not parse), and no desktop defines (_DLL,
+#     _M_ARM_NT, _WIN64) appear.  The GCC-style entry point
+#     still defines no _MSC_VER (build-msvc-abi-mangle.sh).
 #   * /link translation: /LIBPATH:, /DEFAULTLIB:, /ENTRY:,
 #     /SUBSYSTEM:windowsce and /OUT: link a real exe; /LD links
 #     a DLL; /SUBSYSTEM:console is rejected.
@@ -60,7 +65,7 @@ fail() {
 # ---- compile: disabling forms + /MT accepted, MS mangling ----------
 # shellcheck disable=SC2086
 "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU \
-  /EHs-c- /GR- /GS- /MT /std:c++17 /DMSVC_ABI_EXPECTED \
+  /EHs-c- /GR- /GS- /MT /std:c++17 /DMSVC_ABI_EXPECTED /DALLOW_MSC_VER \
   /c "$SRC" /Fo"$OUT_DIR/cl_mangle.obj"
 "$NM" "$OUT_DIR/cl_mangle.obj" | tee "$OUT_DIR/cl-nm.txt"
 grep -Fq '?add@Sample@@QAAHH@Z' "$OUT_DIR/cl-nm.txt" ||
@@ -78,6 +83,7 @@ done
   /c "$SRC" /Fo"$OUT_DIR/unused.obj" 2> "$OUT_DIR/cl-driver.txt" || true
 cat "$OUT_DIR/cl-driver.txt"
 for flag in '"-D_MT"' '"-fms-compatibility"' \
+            '"-fms-compatibility-version=19.33"' \
             '"-fno-threadsafe-statics"' \
             '"-fno-sized-deallocation"' '"-fno-aligned-allocation"'; do
   grep -Fq "$flag" "$OUT_DIR/cl-driver.txt" ||
@@ -96,11 +102,11 @@ done
 "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU /MT \
   /E /clang:-dM "$SRC" > "$OUT_DIR/cl-defines.txt"
 for def in '#define UNDER_CE' '#define _WIN32_WCE' '#define _MT' \
-           '#define _M_ARM 5'; do
+           '#define _M_ARM 5' '#define _MSC_VER 1933'; do
   grep -Fq "$def" "$OUT_DIR/cl-defines.txt" ||
     fail "expected predefined macro missing: $def"
 done
-for def in '#define _DLL' '#define _MSC_VER' '#define _M_ARM_NT' \
+for def in '#define _DLL' '#define _M_ARM_NT' \
            '#define _M_ARMT' '#define _WIN64'; do
   if grep -Fq "$def" "$OUT_DIR/cl-defines.txt"; then
     fail "desktop predefined macro leaked in: $def"
@@ -111,7 +117,7 @@ done
 for rt in /MTd /MD /MDd; do
   # shellcheck disable=SC2086
   "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU "$rt" \
-    /DMSVC_ABI_EXPECTED /c "$SRC" /Fo"$OUT_DIR/cl_rt.obj" \
+    /DMSVC_ABI_EXPECTED /DALLOW_MSC_VER /c "$SRC" /Fo"$OUT_DIR/cl_rt.obj" \
     2> "$OUT_DIR/cl-rt.txt"
   cat "$OUT_DIR/cl-rt.txt"
   case "$rt" in
@@ -131,7 +137,7 @@ grep -Fq '"-D_DEBUG"' "$OUT_DIR/cl-driver-mtd.txt" ||
 # the top already proved the disabling form emits no ??_R.
 # shellcheck disable=SC2086
 "$CLANG" --driver-mode=cl $MSVC_TARGET $PASSTHRU \
-  /EHs-c- /GR /GS- /MT /std:c++17 /DMSVC_ABI_EXPECTED \
+  /EHs-c- /GR /GS- /MT /std:c++17 /DMSVC_ABI_EXPECTED /DALLOW_MSC_VER \
   /c "$SRC" /Fo"$OUT_DIR/cl_gr.obj"
 "$NM" "$OUT_DIR/cl_gr.obj" > "$OUT_DIR/cl-gr-nm.txt"
 grep -Fq '??_R4Shape@@6B@' "$OUT_DIR/cl-gr-nm.txt" ||
