@@ -245,10 +245,10 @@ __attribute__((noreturn)) void longjmp(jmp_buf env, int val) {
  * (measured on device, probe40; same fix in LLVM libc). */
 #if defined(__arm__) || defined(__thumb__)
 __attribute__((naked, returns_twice)) int _setjmp(jmp_buf env) {
-  __asm__ volatile("b setjmp\n");
+  __asm__ volatile("ldr r3, =setjmp\n" "bx r3\n");
 }
 __attribute__((naked, noreturn)) void _longjmp(jmp_buf env, int val) {
-  __asm__ volatile("b longjmp\n");
+  __asm__ volatile("ldr r3, =longjmp\n" "bx r3\n");
 }
 #else
 __attribute__((returns_twice)) int _setjmp(jmp_buf env) {
