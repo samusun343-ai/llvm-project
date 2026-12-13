@@ -1,5 +1,5 @@
 #!/bin/sh
-# Microsoft C++ ABI exception smoke, stage E1
+# Microsoft C++ ABI exception smoke, stages E1/E2
 # (design/msvc-eh-rtti.md): C++ exceptions for
 # --target=armv5te-unknown-wince-msvc use the Microsoft type
 # system (ThrowInfo/CatchableType/TypeDescriptor) over ARM
@@ -20,6 +20,10 @@
 # The default WinCE triple must still produce Itanium EH
 # (control).
 #
+# E2 coverage in the smoke source: virtual-base catch,
+# function-try-blocks, nested handlers, and a noexcept
+# function whose escaping exception must reference
+# std::terminate (executed under set_terminate from E3 on).
 # Known deviation, not exercised here: catch(T *) also
 # catches a thrown const T * (landingpad type tables have no
 # room for the pointee-const flag).
@@ -76,6 +80,11 @@ for sym in '_TI' '_CTA' '??_R0'; do
   grep -Fq "$sym" "$OUT_DIR/msvc-eh-nm.txt" ||
     fail "no $sym exception table emitted"
 done
+# The noexcept thrower must reference terminate (either name
+# the compiler can emit; the runtime defines both).
+grep -Eq ' U (\?terminate@@YAXXZ|__std_terminate)$' \
+  "$OUT_DIR/msvc-eh-nm.txt" ||
+  fail "noexcept function does not reference terminate"
 # Nothing from the Itanium or WinEH worlds.
 for bad in '__cxa_' '__gxx_personality' '__CxxFrameHandler' \
            '__C_specific_handler' '_except_handler'; do

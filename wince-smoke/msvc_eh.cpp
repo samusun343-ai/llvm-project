@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stage E1 of design/msvc-eh-rtti.md: C++ exceptions for
+// Stages E1/E2 of design/msvc-eh-rtti.md: C++ exceptions for
 // --target=armv5te-unknown-wince-msvc, Microsoft type system
 // over EHABI landingpads (__wince_msvc_personality_v0 in
 // libwince-msvc-rt.a).  This source is linked -nostdlib by
@@ -15,6 +15,13 @@
 // CI links and inspects the PE and runs the host-side fake
 // verification of the personality (msvc_eh_host_test.cpp);
 // running this binary is part of the deferred QEMU pass.
+//
+// E2 adds virtual-base catch adjustment, function-try-blocks
+// (constructor, destructor, plain function), nested handlers,
+// and a noexcept function whose escaping exception must reach
+// std::terminate (compile/link checked here; executing that
+// path needs the set_terminate registry of stage E3, so
+// eh_entry only calls the non-throwing noexcept function).
 //
 // Known deviation exercised nowhere here on purpose:
 // catch(T *) also catches a thrown const T * (the landingpad
@@ -265,6 +272,167 @@ static int catch_all() {
   return -1;
 }
 
+
+// Virtual-base catch: the CatchableType for VBase locates the
+// shared subobject through the vbptr/vbtable, not a fixed
+// offset.
+struct VBase {
+  int v;
+  virtual ~VBase() {}
+};
+struct VMid1 : virtual VBase {
+  int a;
+};
+struct VMid2 : virtual VBase {
+  int b;
+};
+struct VDerived : VMid1, VMid2 {
+  explicit VDerived(int value) {
+    v = value;
+    a = value + 1;
+    b = value + 2;
+  }
+};
+
+__attribute__((noinline)) static void throw_vderived() {
+  throw VDerived(20);
+}
+
+static int catch_virtual_base() {
+  try {
+    throw_vderived();
+  } catch (const VBase &base) {
+    return base.v;
+  }
+  return -1;
+}
+
+static int catch_virtual_mid() {
+  try {
+    throw_vderived();
+  } catch (const VMid2 &mid) {
+    return mid.b + mid.v;
+  }
+  return -1;
+}
+
+// Function-try-block on a constructor: the handler runs when a
+// member initializer throws, then the exception is implicitly
+// rethrown.  Members declared after the throwing one are not
+// constructed and must not be destroyed.
+static int owner_handler_runs;
+struct Member {
+  explicit Member(bool fail) {
+    if (fail)
+      throw Error(11);
+  }
+};
+struct Owner {
+  Member member;
+  Guard guard;
+  explicit Owner(bool fail) try : member(fail), guard(5) {
+  } catch (const Error &) {
+    ++owner_handler_runs;
+  }
+};
+
+static int function_try_ctor() {
+  owner_handler_runs = 0;
+  dtor_count = 0;
+  try {
+    Owner owner(true);
+    (void)owner;
+    return -1;
+  } catch (const Error &e) {
+    if (e.code != 11)
+      return -2;
+  }
+  if (owner_handler_runs != 1 || dtor_count != 0)
+    return -3;
+  {
+    Owner owner(false);
+    (void)owner;
+  }
+  if (dtor_count != 1 || dtor_order[0] != 5)
+    return -4;
+  return 0;
+}
+
+// Function-try-block on a destructor: the handler catches what
+// the destructor body throws, so nothing escapes the (implicitly
+// noexcept) destructor.
+static int dtor_handler_runs;
+struct DtorTry {
+  ~DtorTry() try {
+    throw_int();
+  } catch (int v) {
+    if (v == 42)
+      ++dtor_handler_runs;
+  }
+};
+
+static int function_try_dtor() {
+  dtor_handler_runs = 0;
+  {
+    DtorTry value;
+    (void)value;
+  }
+  return dtor_handler_runs == 1 ? 0 : -1;
+}
+
+// Function-try-block on a plain function.
+__attribute__((noinline)) static int function_try_plain(bool fail) try {
+  if (fail)
+    throw_int();
+  return 1;
+} catch (int v) {
+  return v;
+}
+
+// Nested handlers: the inner handler translates the exception,
+// the middle one rethrows it, and a try inside the outer
+// handler throws again to a handler outside all three.
+static int nested_handlers() {
+  int stage = 0;
+  try {
+    try {
+      try {
+        throw_int();
+      } catch (int) {
+        stage = 1;
+        throw Error(13);
+      }
+    } catch (const Error &) {
+      stage = 2;
+      throw;
+    }
+  } catch (const Error &e) {
+    if (stage != 2 || e.code != 13)
+      return -1;
+    try {
+      throw_int();
+    } catch (int v) {
+      if (v != 42)
+        return -2;
+    }
+  }
+  return 0;
+}
+
+// noexcept: an exception escaping this function must call
+// std::terminate, never reach a caller's handler.  eh_entry
+// does not execute the throwing call yet (stage E3 adds the
+// set_terminate registry that makes the path observable); the
+// volatile-false call keeps the function, its cleanup
+// landingpad and the terminate reference in the object, which
+// build-msvc-eh.sh checks.
+__attribute__((noinline)) static void noexcept_thrower() noexcept {
+  throw_int();
+}
+__attribute__((noinline)) static int noexcept_ok() noexcept { return 3; }
+static_assert(noexcept(noexcept_ok()), "noexcept operator");
+static volatile bool run_noexcept_thrower;
+
 // Referenced so LLD defines them; check_ehabi.py verifies
 // they bound the .exidx section.  libunwind does this in a
 // sysroot link.
@@ -281,5 +449,15 @@ extern "C" int eh_entry() {
   check(catch_pointer() == 11, 6);
   check(cleanup_and_rethrow() == 0, 7);
   check(catch_all() == 1, 8);
+  check(catch_virtual_base() == 20, 10);
+  check(catch_virtual_mid() == 42, 11);
+  check(function_try_ctor() == 0, 12);
+  check(function_try_dtor() == 0, 13);
+  check(function_try_plain(false) == 1, 14);
+  check(function_try_plain(true) == 42, 15);
+  check(nested_handlers() == 0, 16);
+  check(noexcept_ok() == 3, 17);
+  if (run_noexcept_thrower)
+    noexcept_thrower();
   return failures;
 }

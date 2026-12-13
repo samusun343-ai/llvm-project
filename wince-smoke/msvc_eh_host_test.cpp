@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stage E1 of design/msvc-eh-rtti.md.  The ARM binary cannot
+// Stages E1/E2 of design/msvc-eh-rtti.md.  The ARM binary cannot
 // run in CI (QEMU measurement is deferred), so this host test
 // links the real runtime TU (wince-sysroot/crt/msvc_eh.cpp,
 // compiled for the host with -fno-exceptions) against fake
@@ -12,7 +12,8 @@
 // with hand-built LSDA tables: handler match by decorated
 // name, catch(...), cleanup-only landing, non-match, foreign
 // exception pass-through, base/pointer adjustment, and the
-// begin/end-catch + rethrow reference counting.  It verifies
+// begin/end-catch + rethrow reference counting, and (E2)
+// virtual-base adjustment through the vbptr/vbtable.  It verifies
 // the runtime logic, not ARM code generation; the ARM side is
 // covered by build-msvc-eh.sh (compile + link + PE checks).
 //
@@ -359,6 +360,42 @@ int main() {
     check(caughtPointer == static_cast<char *>(static_cast<void *>(pointee)) + 8,
           "pointer value adjusted to base subobject");
     __wince_msvc_end_catch();
+  }
+
+
+  // ---- virtual-base adjustment (through vbptr/vbtable) ----
+  {
+    // Object layout: vbptr at +8 pointing at a vbtable whose
+    // entry at byte offset 4 is 16, so the virtual base sits
+    // at object + 8 (vbptr) + 16 = object + 24, and the
+    // catchable subobject 4 bytes into it: object + 28.
+    static FakeTypeDescriptor vbaseTd(".?AVVBase@@");
+    CatchableType derived{0, errorTd.get(), 0, -1, 0, 32, nullptr};
+    CatchableType vbase{4, vbaseTd.get(), 4, 8, 4, 8, nullptr};
+    const CatchableType *entries[] = {&derived, &vbase};
+    CatchableTypeArray array{2, entries};
+    ThrowInfo info{0, &fakeCleanup, nullptr, &array};
+    static const int vbtable[2] = {0, 16};
+    int object[8] = {0};
+    *reinterpret_cast<const int **>(reinterpret_cast<char *>(object) + 8) =
+        vbtable;
+    object[6] = 55; // object + 24: virtual base itself
+    object[7] = 99; // object + 28: catchable subobject in it
+    cleanupCalls = 0;
+    void *unwind = throwAndCapture(object, &info);
+    unsigned char actions[] = {1, 0};
+    static FakeLsda lsda(vbaseTd.get(), actions, sizeof(actions), true);
+    FakeContext ctx = lsda.context();
+    check(__wince_msvc_personality_v0(US_STARTING, unwind, &ctx) ==
+              URC_INSTALL_CONTEXT,
+          "virtual-base catch installs context");
+    void *adjusted = __wince_msvc_begin_catch(unwind);
+    // adjusted points into the heap copy, so check the value
+    // that only sits at the +28 subobject, not the +24 base.
+    check(*static_cast<int *>(adjusted) == 99,
+          "virtual base located through vbptr and vbtable");
+    __wince_msvc_end_catch();
+    check(cleanupCalls == 1, "virtual-base-caught exception destroyed once");
   }
 
   // ---- rethrow reference counting ----

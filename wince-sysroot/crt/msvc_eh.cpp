@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //
-// Stage E1 of design/msvc-eh-rtti.md: the Microsoft type system
+// Stages E1/E2 of design/msvc-eh-rtti.md: the Microsoft type system
 // (ThrowInfo / CatchableType / TypeDescriptor name matching)
 // transported over ARM EHABI landingpads.  This is not WinEH
 // and not SEH: there are no funclets, no .pdata/.xdata handler
@@ -294,34 +294,28 @@ void *adjustForMatch(ExceptionHeader *header, const CatchableType *matched) {
       matched->typeDescriptor->decorated[0] == '.' &&
       matched->typeDescriptor->decorated[1] == '?' &&
       matched->typeDescriptor->decorated[2] == 'P';
+  // A virtual-base catchable form is located through the
+  // vbptr: the vbtable entry is the offset of the virtual
+  // base from the vbptr itself, and nonVirtualAdjustment is
+  // the offset of the catchable subobject within that virtual
+  // base (MicrosoftCXXABI::getCatchableTypeArray encodes
+  // exactly those three fields).
+  auto adjust = [matched](const char *base) {
+    if (matched->offsetToVBPtr < 0)
+      return base + matched->nonVirtualAdjustment;
+    const int *vbtable = *reinterpret_cast<const int *const *>(
+        base + matched->offsetToVBPtr);
+    return base + matched->offsetToVBPtr +
+           vbtable[matched->vbTableIndex / 4] +
+           matched->nonVirtualAdjustment;
+  };
   if (isPointerForm) {
     const char *pointee = *reinterpret_cast<const char *const *>(object);
-    const char *adjusted = pointee;
-    if (pointee) {
-      if (matched->offsetToVBPtr >= 0) {
-        const int *vbtable =
-            *reinterpret_cast<const int *const *>(pointee +
-                                                  matched->offsetToVBPtr);
-        adjusted = pointee + vbtable[matched->vbTableIndex / 4] +
-                   matched->nonVirtualAdjustment;
-      } else {
-        adjusted = pointee + matched->nonVirtualAdjustment;
-      }
-    }
+    const char *adjusted = pointee ? adjust(pointee) : pointee;
     header->adjustedPointerSlot = const_cast<char *>(adjusted);
     return &header->adjustedPointerSlot;
   }
-  const char *adjusted = object;
-  if (matched->offsetToVBPtr >= 0) {
-    const int *vbtable =
-        *reinterpret_cast<const int *const *>(object +
-                                              matched->offsetToVBPtr);
-    adjusted = object + vbtable[matched->vbTableIndex / 4] +
-               matched->nonVirtualAdjustment;
-  } else {
-    adjusted = object + matched->nonVirtualAdjustment;
-  }
-  return const_cast<char *>(adjusted);
+  return const_cast<char *>(adjust(object));
 }
 
 const CatchableType *findMatch(const ThrowInfo *throwInfo,
