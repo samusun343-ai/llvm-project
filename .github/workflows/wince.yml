@@ -374,10 +374,11 @@ jobs:
           # Microsoft C++ ABI runtime (RTTI R1/R2, exceptions
           # E1-E3): compiled for the wince-msvc flavour,
           # archived separately so the Itanium sysroot
-          # libraries stay unmixed.  The driver links it
-          # instead of libc++/libc++abi for that flavour;
-          # package-sysroot.sh installs it next to them in
-          # lib/armv5te-unknown-wince/.  msvc_exception.cpp is
+          # libraries stay unmixed.  The driver links it with
+          # the Microsoft-ABI libc++.a instead of libc++abi.a
+          # for that flavour; package-sysroot.sh installs it
+          # in the root-separated msvc sysroot.
+          # msvc_exception.cpp is
           # compiled with exceptions (its bad_alloc/bad_cast/
           # bad_typeid throw helpers are throw expressions);
           # the rest -fno-exceptions but with unwind tables,
@@ -1101,6 +1102,31 @@ jobs:
             build-sysroot/cxx-run-msvc.exe
           python3 wince-smoke/check_ehabi.py \
             build-sysroot/cxx-run-msvc.exe
+          # Same-configuration controls for this flavour:
+          # std::thread, std::filesystem and locale sources
+          # that the Itanium sysroot links, plus the libc++
+          # smoke through the clang-cl entrance (/EHsc /GR,
+          # -fms-compatibility default on there).
+          for pair in "pthread-run-msvc wince-smoke/pthread_run.cpp" \
+                      "posix-run-msvc wince-smoke/posix_run.cpp" \
+                      "locale-run-msvc wince-smoke/locale_run.cpp"; do
+            set -- $pair
+            build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+              --sysroot="$MSVC_SYSROOT" -fuse-ld=lld -std=c++20 \
+              -o "build-sysroot/$1.exe" "$2"
+            python3 wince-smoke/check_pe.py "build-sysroot/$1.exe"
+            python3 wince-smoke/check_ehabi.py "build-sysroot/$1.exe"
+          done
+          build/bin/clang --driver-mode=cl \
+            --target=armv5te-unknown-wince-msvc \
+            /winsysroot "$MSVC_SYSROOT" -fuse-ld=lld \
+            /EHsc /GR /std:c++20 \
+            wince-smoke/msvc_libcxx_sysroot.cpp \
+            /link /OUT:build-sysroot/msvc-libcxx-cl.exe
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/msvc-libcxx-cl.exe
+          python3 wince-smoke/check_ehabi.py \
+            build-sysroot/msvc-libcxx-cl.exe
           # C hello must not import ws2 (socket layer not pulled in).
           # hello via driver defaults against the LLVM libc sysroot.
           build/bin/clang -### --target=armv5te-unknown-wince \
