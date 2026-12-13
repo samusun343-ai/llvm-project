@@ -33,8 +33,8 @@ public:
   bool operator!=(const type_info &rhs) const;
 
 private:
-  void *__spare;
-  char __decorated[1];
+  [[maybe_unused]] void *__spare; // layout only, see msvc_type_info.cpp
+  [[maybe_unused]] char __decorated[1];
 };
 
 namespace std {
@@ -50,8 +50,8 @@ public:
 
 private:
   int __compare(const type_info &rhs) const noexcept;
-  void *__spare;
-  char __decorated[1];
+  [[maybe_unused]] void *__spare; // layout only, see msvc_type_info.cpp
+  [[maybe_unused]] char __decorated[1];
 };
 
 namespace {
