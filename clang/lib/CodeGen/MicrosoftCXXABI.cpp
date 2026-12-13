@@ -449,9 +449,19 @@ public:
       ArrayRef<const VarDecl *> CXXThreadLocalInitVars) override;
 
   bool usesThreadWrapperFunction(const VarDecl *VD) const override {
-    return getContext().getLangOpts().isCompatibleWithMSVC(
-               LangOptions::MSVC2019_5) &&
-           CGM.getCodeGenOpts().TlsGuards &&
+    // WinCE + Microsoft C++ ABI always needs the guard check:
+    // there are no loader TLS callbacks to run the .CRT$XDU
+    // initializers, so on-demand initialization through
+    // __tls_guard/__dyn_tls_on_demand_init (libwince-msvc-rt)
+    // is the only path, and the non-clang-cl entry point for
+    // this flavour deliberately carries no MSVC compatibility
+    // version.  Without the check the initializers (and thus
+    // __tlregdtor registration) never run in any thread.
+    bool NeedsGuard =
+        getContext().getLangOpts().isCompatibleWithMSVC(
+            LangOptions::MSVC2019_5) ||
+        CGM.getTarget().getTriple().isWinCEMSVCEnvironment();
+    return NeedsGuard && CGM.getCodeGenOpts().TlsGuards &&
            (!isEmittedWithConstantInitializer(VD) || mayNeedDestruction(VD));
   }
   LValue EmitThreadLocalVarDeclLValue(CodeGenFunction &CGF, const VarDecl *VD,

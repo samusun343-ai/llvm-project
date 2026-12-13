@@ -442,6 +442,21 @@ jobs:
           grep -Eq " T __wince_msvc_rethrow_exception$" msvc-rt-nm.txt
           grep -Eq " T set_terminate$" msvc-rt-nm.txt
           grep -Eq " T _get_terminate$" msvc-rt-nm.txt
+          # Dynamic thread_local access must emit the
+          # __tls_guard check even from the non-clang-cl entry
+          # point (no MSVC compatibility version there):
+          # WinCE has no loader TLS callbacks, so the guard is
+          # the only path that runs the .CRT$XDU initializers
+          # and registers destructors via __tlregdtor.
+          build/bin/clang++ -target armv5te-unknown-wince-msvc \
+            -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+            -S -emit-llvm wince-smoke/msvc_tls_guard.cpp \
+            -o build-sysroot/msvc-tls-guard.ll
+          grep -q "__tls_guard" build-sysroot/msvc-tls-guard.ll
+          grep -q "__dyn_tls_on_demand_init" \
+            build-sysroot/msvc-tls-guard.ll
+          grep -q "__tlregdtor" build-sysroot/msvc-tls-guard.ll
+          grep -q ".CRT\$XDU" build-sysroot/msvc-tls-guard.ll
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
