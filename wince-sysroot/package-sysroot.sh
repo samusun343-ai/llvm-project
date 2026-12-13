@@ -33,6 +33,9 @@
 #   DLLTOOL     llvm-dlltool                      (default: build/bin/llvm-dlltool)
 #   AR          llvm-ar, for the empty stub libs  (default: build/bin/llvm-ar)
 #   CRT_LIB     libwince-crt.a      (default: build-sysroot/libwince-crt.a)
+#   MSVC_RT_LIB libwince-msvc-rt.a  (default: build-sysroot/libwince-msvc-rt.a)
+#               Microsoft C++ ABI RTTI runtime, linked instead of
+#               libc++/libc++abi for armv5te-unknown-wince-msvc
 #   LIBC_LIB    libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   LLVM_LIBC_A LLVM libc libc.a    (default: build-llvm-libc/libc/lib/libc.a)
 #   LLVM_LIBM_A LLVM libc libm.a    (default: build-llvm-libc/libc/lib/libm.a)
@@ -60,6 +63,7 @@ TRIPLE=${TRIPLE:-armv5te-unknown-wince}
 DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 AR=${AR:-build/bin/llvm-ar}
 CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
+MSVC_RT_LIB=${MSVC_RT_LIB:-build-sysroot/libwince-msvc-rt.a}
 LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
 LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
@@ -98,6 +102,7 @@ case "$LIBC_FLAVOR" in
   *) echo "package-sysroot: LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
 esac
 need_file CRT_LIB "$CRT_LIB"
+need_file MSVC_RT_LIB "$MSVC_RT_LIB"
 need_file BUILTINS "$BUILTINS"
 need_file LIBUNWIND "$LIBUNWIND"
 need_file LIBCXXABI "$LIBCXXABI"
@@ -191,6 +196,9 @@ fi
 # <io.h>; installed in both flavors so <io.h> behaves the same.
 mkdir -p "$OUT/include/wince"
 cp -R "$SCRIPT_DIR"/ext-include/wince/. "$OUT/include/wince/"
+# type_info declaration for the Microsoft C++ ABI flavour
+# (libc++ <typeinfo> is the Itanium one; see the header).
+cp "$SCRIPT_DIR/crt/msvc_type_info.h" "$OUT/include/wince/"
 cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
 
 # Libraries, under the canonical names the driver links by full
@@ -198,6 +206,7 @@ cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
 # plain -lc also works; LLVM libc additionally provides a real
 # libm.a (the driver links it by full path, see README.md).
 cp "$CRT_LIB"   "$LIB_DIR/libwince-crt.a"
+cp "$MSVC_RT_LIB" "$LIB_DIR/libwince-msvc-rt.a"
 if [ "$LIBC_FLAVOR" = llvm ]; then
   cp "$LLVM_LIBC_A" "$LIB_DIR/libc.a"
   cp "$LLVM_LIBM_A" "$LIB_DIR/libm.a"
@@ -247,7 +256,9 @@ EOF
 # mistake fails here instead of as a missing-file link error
 # in a later build step.
 for f in include/stdio.h include/c++/v1/vector \
-         "lib/$TRIPLE/libwince-crt.a" "lib/$TRIPLE/libc.a" \
+         "lib/$TRIPLE/libwince-crt.a" \
+         "lib/$TRIPLE/libwince-msvc-rt.a" "lib/$TRIPLE/libc.a" \
+         include/wince/msvc_type_info.h \
          "lib/$TRIPLE/libm.a" "lib/$TRIPLE/libc++.a" \
          "lib/$TRIPLE/libc++abi.a" "lib/$TRIPLE/libunwind.a" \
          "lib/$TRIPLE/libclang_rt.builtins.a" \

@@ -356,6 +356,31 @@ jobs:
             build-sysroot/wctype.o \
             build-sysroot/pthread.o build-sysroot/posix.o \
             build-sysroot/socket.o
+          # Microsoft C++ ABI runtime (RTTI stage R1): compiled
+          # for the wince-msvc flavour, archived separately so
+          # the Itanium sysroot libraries stay unmixed.  The
+          # driver links it instead of libc++/libc++abi for
+          # that flavour; package-sysroot.sh installs it next
+          # to them in lib/armv5te-unknown-wince/.
+          for src in msvc_type_info msvc_terminate msvc_purecall \
+                     msvc_new_delete; do
+            build/bin/clang++ -target armv5te-unknown-wince-msvc \
+              -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+              -O2 -Wall -Wextra -Werror \
+              -I wince-sysroot/crt \
+              -c "wince-sysroot/crt/$src.cpp" \
+              -o "build-sysroot/$src.o"
+          done
+          build/bin/llvm-ar rcs build-sysroot/libwince-msvc-rt.a \
+            build-sysroot/msvc_type_info.o \
+            build-sysroot/msvc_terminate.o \
+            build-sysroot/msvc_purecall.o \
+            build-sysroot/msvc_new_delete.o
+          build/bin/llvm-nm build-sysroot/libwince-msvc-rt.a |
+            tee msvc-rt-nm.txt
+          grep -Fq '??_7type_info@@6B@' msvc-rt-nm.txt
+          grep -Eq " T __RTtypeid$" msvc-rt-nm.txt
+          grep -Eq " T __RTCastToVoid$" msvc-rt-nm.txt
           build/bin/llvm-nm build-sysroot/libwince-crt.a | tee crt-nm.txt
           grep -Eq " T mainCRTStartup$" crt-nm.txt
           grep -Eq " T WinMainCRTStartup$" crt-nm.txt
@@ -801,6 +826,30 @@ jobs:
           # Pure-C hello has no EH personality in .extab; check the
           # EHABI shape on the C++ binary only.
           python3 wince-smoke/check_ehabi.py build-sysroot/cxx-default.exe
+          # Microsoft C++ ABI flavour against the same sysroot:
+          # driver defaults must link libwince-msvc-rt.a from the
+          # shared library directory, not the Itanium
+          # libc++/libc++abi, and the RTTI program must close.
+          build/bin/clang++ -### --target=armv5te-unknown-wince-msvc \
+            --sysroot="$SYSROOT" -fuse-ld=lld \
+            -o build-sysroot/msvc-rtti-sysroot.exe \
+            wince-smoke/msvc_rtti_sysroot.cpp \
+            2> msvc-rtti-sysroot-driver.txt
+          grep -q 'lib/armv5te-unknown-wince/libwince-msvc-rt.a' \
+            msvc-rtti-sysroot-driver.txt
+          ! grep -q 'libc++.a' msvc-rtti-sysroot-driver.txt
+          ! grep -q 'libc++abi.a' msvc-rtti-sysroot-driver.txt
+          build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+            --sysroot="$SYSROOT" -fuse-ld=lld \
+            -o build-sysroot/msvc-rtti-sysroot.exe \
+            wince-smoke/msvc_rtti_sysroot.cpp
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot/msvc-rtti-sysroot.exe |
+            tee msvc-rtti-sysroot-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" \
+            msvc-rtti-sysroot-readobj.txt
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/msvc-rtti-sysroot.exe
           # C hello must not import ws2 (socket layer not pulled in).
           # hello via driver defaults against the LLVM libc sysroot.
           build/bin/clang -### --target=armv5te-unknown-wince \

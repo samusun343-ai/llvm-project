@@ -438,7 +438,11 @@ void tools::CrossWindows::Linker::ConstructJob(
       //
       // libunwind is linked for C programs too: EHABI .exidx
       // entries reference __aeabi_unwind_cpp_pr0/1/2 from it.
-      // libc++/libc++abi are C++-only.  coredll/ws2 import
+      // libc++/libc++abi are C++-only, and only for the default
+      // Itanium flavour: the Microsoft C++ ABI flavour links
+      // libwince-msvc-rt.a (type_info/RTTI runtime) instead,
+      // because the Itanium libc++ archives cannot satisfy
+      // Microsoft-mangled references.  coredll/ws2 import
       // libraries come from the device subtree (ordinal imports
       // are device data); ws2 is linked unconditionally because
       // libc's socket object is only pulled from the archive when
@@ -469,8 +473,12 @@ void tools::CrossWindows::Linker::ConstructJob(
       AddSysrootLib(LibDir, "libc.a");
       AddSysrootLib(LibDir, "libm.a");
       if (TC.ShouldLinkCXXStdlib(Args)) {
-        AddSysrootLib(LibDir, "libc++.a");
-        AddSysrootLib(LibDir, "libc++abi.a");
+        if (T.isWinCEMSVCEnvironment())
+          AddSysrootLib(LibDir, "libwince-msvc-rt.a");
+        else {
+          AddSysrootLib(LibDir, "libc++.a");
+          AddSysrootLib(LibDir, "libc++abi.a");
+        }
       }
       AddSysrootLib(LibDir, "libunwind.a");
       if (!NoStartFiles)
@@ -481,7 +489,8 @@ void tools::CrossWindows::Linker::ConstructJob(
       AddSysrootLib(DeviceLibDir, "coredll.lib");
       AddSysrootLib(DeviceLibDir, "ws2.lib");
       if (Args.hasArg(options::OPT_fexperimental_library) &&
-          TC.ShouldLinkCXXStdlib(Args))
+          TC.ShouldLinkCXXStdlib(Args) &&
+          !T.isWinCEMSVCEnvironment())
         CmdArgs.push_back("-lc++experimental");
     }
   } else {
@@ -576,7 +585,16 @@ std::string CrossWindowsToolChain::getWinCESysRoot() const {
 
 std::string CrossWindowsToolChain::getWinCELibDir() const {
   SmallString<128> Path(getWinCESysRoot());
-  llvm::sys::path::append(Path, "lib", getTriple().str());
+  // The Microsoft C++ ABI flavour shares the default triple's
+  // library directory: the C ABI is identical, the packaged
+  // archives are the same, and libwince-msvc-rt.a sits next to
+  // libc++/libc++abi.a there (the link line picks per flavour).
+  // Naming the directory after the full wince-msvc triple would
+  // require packaging a second, mostly identical sysroot.
+  llvm::Triple LibTriple = getTriple();
+  if (LibTriple.isWinCEMSVCEnvironment())
+    LibTriple.setEnvironment(llvm::Triple::UnknownEnvironment);
+  llvm::sys::path::append(Path, "lib", LibTriple.str());
   return std::string(Path);
 }
 

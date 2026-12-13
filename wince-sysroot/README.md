@@ -48,10 +48,18 @@ package.
                                  libc-min flavor, where math is
                                  merged into libc.a)
     libc++.a  libc++abi.a  libunwind.a
+    libwince-msvc-rt.a           Microsoft C++ ABI runtime (type_info,
+                                 RTTI helpers; linked instead of
+                                 libc++/libc++abi for the
+                                 armv5te-unknown-wince-msvc flavour,
+                                 which shares this library directory)
     libclang_rt.builtins.a       compiler-rt builtins (AEABI, emutls, atomics)
     libpthread.a libdl.a librt.a empty stubs; merged into libc.a
   include/wince/msvc_compat.h    MSVC CRT name declarations
                                  (pulled in by <io.h>)
+  include/wince/msvc_type_info.h ::type_info declaration for the
+                                 Microsoft C++ ABI flavour (libc++
+                                 <typeinfo> is the Itanium one)
   share/zoneinfo/                public: tzfile database (optional;
                                  copy to \Storage Card\zoneinfo on
                                  device, or point TZDIR at it --
@@ -79,7 +87,10 @@ also added, after the user's `-L`, so `-lm`, `-lcoredll`, … work):
 
 ```
 libwince-crt.a libc.a libm.a
-[libc++.a libc++abi.a]        C++ only (clang++ driver mode)
+[libc++.a libc++abi.a]        C++ only (clang++ driver mode,
+                              default Itanium triple)
+[libwince-msvc-rt.a]          C++ only, Microsoft C++ ABI
+                              flavour instead of libc++/libc++abi
 libunwind.a                   always (EHABI .exidx references it)
 libwince-crt.a libc.a libm.a  repeat: crt/libc reference each other
 libclang_rt.builtins.a
@@ -92,8 +103,16 @@ meaning: `-nostdlib` (nothing added, no entry forced),
 `-nodefaultlibs` (entry forced, no libraries), `-nostartfiles`
 (no crt, no entry forced, libraries still added), `-nostdinc` /
 `-nostdlibinc` / `-nostdinc++` (include paths). libc++ and
-compiler-rt are the only C++ standard / runtime libraries;
-`-stdlib=libstdc++` and `--rtlib=libgcc` are diagnosed.
+compiler-rt are the only C++ standard / runtime libraries for
+the default triple; `-stdlib=libstdc++` and `--rtlib=libgcc`
+are diagnosed.  The Microsoft C++ ABI flavour
+(`--target=armv5te-unknown-wince-msvc`) shares this sysroot and
+library directory (the C ABI is identical) and links
+libwince-msvc-rt.a instead of libc++/libc++abi: RTTI
+(typeid/dynamic_cast) works there, exceptions are still
+rejected, and there is no Microsoft-ABI libc++ yet, so the
+libc++ headers in include/c++/v1 do not describe libraries
+that flavour can link.
 
 DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided
 by `crt/crt0_dll.c` in libwince-crt.a (libc init, `.CRT$XI/XC`

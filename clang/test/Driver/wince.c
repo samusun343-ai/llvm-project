@@ -24,6 +24,19 @@
 // CHECK-CXX: "--entry" "mainCRTStartup"
 // CHECK-CXX-SAME: "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libm.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc++abi.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a"
 
+// Microsoft C++ ABI flavour C++: same sysroot and library
+// directory as the default triple (the C ABI is identical), but
+// libwince-msvc-rt.a instead of the Itanium libc++/libc++abi.
+// RUN: %clangxx -### --target=armv5te-unknown-wince-msvc \
+// RUN:   --sysroot=/wince-sysroot -fuse-ld=lld -o hello.exe -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-LINK \
+// RUN:       --implicit-check-not="libc\+\+\.a" \
+// RUN:       --implicit-check-not="libc\+\+abi\.a" \
+// RUN:       --implicit-check-not="armv5te-unknown-wince-msvc/lib"
+// CHECK-MSVC-LINK: "--entry" "mainCRTStartup"
+// CHECK-MSVC-LINK-SAME: "-L/wince-sysroot/lib/armv5te-unknown-wince"
+// CHECK-MSVC-LINK-SAME: "/wince-sysroot/lib/armv5te-unknown-wince/libwince-crt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libc.a" "/wince-sysroot/lib/armv5te-unknown-wince/libm.a" "/wince-sysroot/lib/armv5te-unknown-wince/libwince-msvc-rt.a" "/wince-sysroot/lib/armv5te-unknown-wince/libunwind.a"
+
 // -mwindows selects the WinMain entry; the last of
 // -mwindows/-mconsole wins.  Subsystem stays windowsce.
 // RUN: %clang -### --target=armv5te-unknown-wince --sysroot=/wince-sysroot \

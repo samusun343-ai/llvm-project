@@ -55,6 +55,53 @@ extern "C" void *memset(void *dst, int c, __SIZE_TYPE__ n) {
   return dst;
 }
 
+// AEABI spellings the compiler emits for memcpy/memset on ARM;
+// in a real link compiler-rt builtins provides them.
+extern "C" void __aeabi_memcpy(void *dst, const void *src,
+                               __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memcpy4(void *dst, const void *src,
+                                __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memcpy8(void *dst, const void *src,
+                                __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memmove(void *dst, const void *src,
+                                __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  const char *s = static_cast<const char *>(src);
+  if (d < s) {
+    while (n--)
+      *d++ = *s++;
+  } else {
+    d += n;
+    s += n;
+    while (n--)
+      *--d = *--s;
+  }
+}
+extern "C" void __aeabi_memset(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
+extern "C" void __aeabi_memset4(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
+extern "C" void __aeabi_memset8(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
+extern "C" void __aeabi_memclr(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+extern "C" void __aeabi_memclr4(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+extern "C" void __aeabi_memclr8(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+
 extern "C" __SIZE_TYPE__ strlen(const char *s) {
   __SIZE_TYPE__ n = 0;
   while (s[n])
