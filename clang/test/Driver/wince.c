@@ -137,8 +137,10 @@
 // must not leak in (no --dependent-lib=libcmt/msvcrt/oldnames,
 // no _DLL, no /GS stack protector; /EHs-c- keeps exceptions
 // off, as no /EH spelling would).
-// -fms-compatibility defaults on in CL mode; _MSC_VER is still
-// not invented (no -fms-compatibility-version is passed).
+// -fms-compatibility defaults on in CL mode, with the modern
+// default compatibility version (19.33, as desktop MSVC):
+// without a version the frontend disables char16_t/char32_t
+// keywords and libc++ headers do not parse.
 // RUN: %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc \
 // RUN:   /EHs-c- /GR- /GS- /MT /std:c++17 -x c++ %s 2>&1 \
@@ -151,10 +153,11 @@
 // RUN:       --implicit-check-not='"-stack-protector"' \
 // RUN:       --implicit-check-not='"-fexceptions"' \
 // RUN:       --implicit-check-not='"-fcxx-exceptions"' \
-// RUN:       --implicit-check-not="-fms-compatibility-version"
+// RUN:       --implicit-check-not="-fms-compatibility-version=18"
 // CHECK-CL-MSVC: "-D_MT"
 // CHECK-CL-MSVC: "-fno-rtti" "-fno-rtti-data"
 // CHECK-CL-MSVC: "-fms-compatibility"
+// CHECK-CL-MSVC: "-fms-compatibility-version=19.33"
 // CHECK-CL-MSVC: "-std=c++17"
 // CHECK-CL-MSVC: "-fno-threadsafe-statics"
 // CHECK-CL-MSVC: "-fno-sized-deallocation"

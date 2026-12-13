@@ -7638,12 +7638,14 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   // -fms-compatibility=0 is default.  Exceptions: desktop MSVC,
   // and clang-cl mode with the WinCE + Microsoft C++ ABI triple,
   // where choosing CL mode is itself the opt-in to MSVC
-  // compatibility semantics.  This does not define _MSC_VER by
-  // itself: that still requires an explicit
-  // -fms-compatibility-version / -fmsc-version, so no desktop
-  // Visual C version is invented for a CE-generation target.
-  // The non-CL clang++ entry point for the same triple keeps
-  // the Phase 1 default (no MSVC compatibility).
+  // compatibility semantics.  CL mode also gets the modern
+  // default MSVC compatibility version below (19.33, as for
+  // desktop MSVC): with compatibility on but no version, the
+  // frontend treats the target as pre-2015 and disables
+  // char16_t/char32_t as keywords, which breaks libc++
+  // headers.  The non-CL clang++ entry point for the same
+  // triple keeps the Phase 1 default (no MSVC compatibility,
+  // no _MSC_VER).
   bool IsMSVCCompat = Args.hasFlag(
       options::OPT_fms_compatibility, options::OPT_fno_ms_compatibility,
       ((IsWindowsMSVC || (IsWinCEMSVC && D.IsCLMode())) &&
@@ -7745,6 +7747,8 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   }
 
   VersionTuple MSVT = TC.computeMSVCVersion(&D, Args);
+  if (MSVT.empty() && IsWinCEMSVC && D.IsCLMode() && IsMSVCCompat)
+    MSVT = VersionTuple(19, 33);
   if (!MSVT.empty())
     CmdArgs.push_back(
         Args.MakeArgString("-fms-compatibility-version=" + MSVT.getAsString()));
