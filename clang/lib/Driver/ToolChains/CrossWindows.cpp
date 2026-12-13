@@ -11,6 +11,7 @@
 #include "clang/Driver/Compilation.h"
 #include "clang/Driver/Driver.h"
 #include "clang/Driver/SanitizerArgs.h"
+#include "clang/Driver/Types.h"
 #include "clang/Options/Options.h"
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/Path.h"
@@ -451,7 +452,21 @@ void tools::CrossWindows::Linker::ConstructJob(
       // the program references a socket function, and an import
       // library with no referenced symbols adds no imports to the
       // output.
-      if (TC.ShouldLinkCXXStdlib(Args) &&
+      // clang-cl is not clang++ (CCCIsCXX is false), so
+      // ShouldLinkCXXStdlib alone would drop libc++ and the
+      // MSVC-ABI runtime from a clang-cl C++ link.  Desktop
+      // clang-cl gets them from header auto-link
+      // (#pragma comment(lib, ...)); our libc++ auto-link is
+      // suppressed on WinCE, so key off the input types
+      // instead: a C++ input in CL mode links the C++
+      // runtime line, a C input does not.
+      bool LinkCXXStdlib = TC.ShouldLinkCXXStdlib(Args);
+      if (!LinkCXXStdlib && IsCLWinCE &&
+          !Args.hasArg(options::OPT_nostdlibxx))
+        for (const InputInfo &Input : Inputs)
+          if (types::isCXX(Input.getType()))
+            LinkCXXStdlib = true;
+      if (LinkCXXStdlib &&
           TC.GetCXXStdlibType(Args) != ToolChain::CST_Libcxx) {
         const llvm::opt::Arg *A =
             Args.getLastArg(options::OPT_stdlib_EQ);
@@ -474,7 +489,7 @@ void tools::CrossWindows::Linker::ConstructJob(
         AddSysrootLib(LibDir, "libwince-crt.a");
       AddSysrootLib(LibDir, "libc.a");
       AddSysrootLib(LibDir, "libm.a");
-      if (TC.ShouldLinkCXXStdlib(Args)) {
+      if (LinkCXXStdlib) {
         if (T.isWinCEMSVCEnvironment()) {
           AddSysrootLib(LibDir, "libc++.a");
           AddSysrootLib(LibDir, "libwince-msvc-rt.a");
@@ -492,7 +507,7 @@ void tools::CrossWindows::Linker::ConstructJob(
       AddSysrootLib(DeviceLibDir, "coredll.lib");
       AddSysrootLib(DeviceLibDir, "ws2.lib");
       if (Args.hasArg(options::OPT_fexperimental_library) &&
-          TC.ShouldLinkCXXStdlib(Args) &&
+          LinkCXXStdlib &&
           !T.isWinCEMSVCEnvironment())
         CmdArgs.push_back("-lc++experimental");
     }
