@@ -414,6 +414,20 @@ static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
       info.type != 0x1000000u /* MEM_IMAGE */)
     return NULL;
   const unsigned char *mem = (const unsigned char *)fn_addr;
+  /* Record candidate + actual bytes at base+fn_rva at [33..37]:
+   * artifact41 found exactly one foreign base (0x90000, plausibly
+   * the exe itself in its slot) but the byte compare failed. */
+  __wince_unwind_hub_debug[33] = (unsigned)candidate;
+  for (unsigned i = 0; i < 16; i += 4)
+    __wince_unwind_hub_debug[34 + i / 4] =
+        (unsigned)mem[i] | ((unsigned)mem[i + 1] << 8) |
+        ((unsigned)mem[i + 2] << 16) | ((unsigned)mem[i + 3] << 24);
+  for (unsigned i = 0; i < 16; i += 4)
+    __wince_unwind_hub_debug[38 + i / 4] =
+        (unsigned)hub_exe_fn_bytes[i] |
+        ((unsigned)hub_exe_fn_bytes[i + 1] << 8) |
+        ((unsigned)hub_exe_fn_bytes[i + 2] << 16) |
+        ((unsigned)hub_exe_fn_bytes[i + 3] << 24);
   for (unsigned i = 0; i < sizeof(hub_exe_fn_bytes); ++i)
     if (mem[i] != hub_exe_fn_bytes[i])
       return NULL;
