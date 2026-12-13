@@ -80,6 +80,7 @@
 #include <exception>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h> /* fsync: stage lines must survive a wedge */
 
 #include "wince_api.h" /* coredll declarations, plain C types */
 
@@ -256,6 +257,20 @@ extern "C" DLL_EXPORT unsigned wince_dll_hub_debug(int index) {
   return index >= 0 && index < 384 ? __wince_unwind_hub_debug[index] : 0;
 }
 
+extern "C" int __wince_unwind_lookup(std::uintptr_t, std::uintptr_t *,
+                                     std::uintptr_t *);
+/* Probe the foreign-PC lookup path directly (artifact48 wedged in
+ * cross-dll-to-exe with the result file lost): exe passes one of
+ * its own function addresses, we report whether this image's
+ * unwinder can find its .exidx range, and where. */
+extern "C" DLL_EXPORT int wince_dll_lookup_probe(unsigned pc) {
+  std::uintptr_t start = 0, end = 0;
+  int rc = __wince_unwind_lookup(pc, &start, &end);
+  __wince_unwind_hub_debug[90] = (unsigned)start;
+  __wince_unwind_hub_debug[91] = (unsigned)end;
+  return rc;
+}
+
 extern "C" DLL_EXPORT int wince_dll_dtor_count() { return dtor_log_count; }
 
 extern "C" DLL_EXPORT int wince_dll_uncaught() {
@@ -337,9 +352,14 @@ static int exe_thrower(int x) {
   throw WinceCrossError{x};
 }
 
+static void sync_out() {
+  std::fflush(out);
+  fsync(fileno(out));
+}
+
 static void stage(const char *name) {
   std::fprintf(out, "DLL stage %s\n", name);
-  std::fflush(out);
+  sync_out();
 }
 
 static int count_atexit_lines() {
@@ -545,6 +565,23 @@ int main() {
     std::fprintf(out, "\n");
   }
   std::fflush(out);
+
+  {
+    one_fn lookup_probe =
+        (one_fn)GetProcAddressA(mod, "wince_dll_lookup_probe");
+    int probe_rc =
+        lookup_probe ? lookup_probe((int)(std::uintptr_t)&exe_thrower) : -1;
+    std::fprintf(out,
+                 "DLL info lookup_probe exe_thrower=%p rc=%d "
+                 "exidx=%08x..%08x hits=%u misses=%u last_pc=%08x\n",
+                 (const void *)&exe_thrower, probe_rc,
+                 hub_debug_fn ? (unsigned)hub_debug_fn(90) : 0,
+                 hub_debug_fn ? (unsigned)hub_debug_fn(91) : 0,
+                 hub_debug_fn ? (unsigned)hub_debug_fn(87) : 0,
+                 hub_debug_fn ? (unsigned)hub_debug_fn(88) : 0,
+                 hub_debug_fn ? (unsigned)hub_debug_fn(89) : 0);
+    sync_out();
+  }
 
   /* 0x200: DLL throw -> exe catch. */
   stage("cross-dll-to-exe");
