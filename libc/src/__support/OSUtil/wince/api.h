@@ -298,6 +298,12 @@ struct FIND_DATA {
   LIBC_NAMESPACE::wince::WCHAR file_name[260];
 };
 static_assert(sizeof(FIND_DATA) == 560, "CE FIND_DATA size");
+// The CE layout carries one trailing DWORD past the desktop
+// fields (measured on device, QEMU probe28 2026-12-13: the call
+// writes 56 bytes, the last word 0xFFFFFFFF).  With the 52-byte
+// desktop layout that write corrupts the caller's stack frame --
+// stat/fstat/_filelength hung on device.  Same shape as FIND_DATA's
+// oid word.
 struct BY_HANDLE_FILE_INFORMATION {
   LIBC_NAMESPACE::wince::DWORD file_attributes;
   WINCE_FILETIME creation_time;
@@ -309,7 +315,10 @@ struct BY_HANDLE_FILE_INFORMATION {
   LIBC_NAMESPACE::wince::DWORD number_of_links;
   LIBC_NAMESPACE::wince::DWORD file_index_high;
   LIBC_NAMESPACE::wince::DWORD file_index_low;
+  LIBC_NAMESPACE::wince::DWORD oid;
 };
+static_assert(sizeof(BY_HANDLE_FILE_INFORMATION) == 56,
+              "CE BY_HANDLE_FILE_INFORMATION size");
 
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 CreateDirectoryW(const LIBC_NAMESPACE::wince::WCHAR *name,

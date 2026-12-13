@@ -282,7 +282,17 @@ typedef struct _WINCE_BY_HANDLE_FILE_INFORMATION {
   DWORD number_of_links;
   DWORD file_index_high;
   DWORD file_index_low;
+  DWORD oid; /* CE trailing word: the call writes 56 bytes total
+                (measured on device, QEMU probe28 2026-12-13);
+                the 52-byte desktop layout corrupts the stack. */
 } WINCE_BY_HANDLE_FILE_INFORMATION;
+#if defined(__cplusplus)
+static_assert(sizeof(WINCE_BY_HANDLE_FILE_INFORMATION) == 56,
+              "CE BY_HANDLE_FILE_INFORMATION size");
+#else
+_Static_assert(sizeof(WINCE_BY_HANDLE_FILE_INFORMATION) == 56,
+               "CE BY_HANDLE_FILE_INFORMATION size");
+#endif
 WINCE_API HANDLE FindFirstFileW(const WCHAR *pattern,
                                 WINCE_FIND_DATA *find_data); /* @167 */
 WINCE_API BOOL FindNextFileW(HANDLE find, WINCE_FIND_DATA *find_data); /* @181 */

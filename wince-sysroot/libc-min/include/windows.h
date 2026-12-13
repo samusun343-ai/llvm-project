@@ -219,6 +219,8 @@ typedef struct _BY_HANDLE_FILE_INFORMATION {
   DWORD nNumberOfLinks;
   DWORD nFileIndexHigh;
   DWORD nFileIndexLow;
+  DWORD dwOid; /* CE trailing word: 56 bytes total, measured on
+                  device (QEMU probe28 2026-12-13). */
 } BY_HANDLE_FILE_INFORMATION;
 /* Opaque storage, generously sized (see crt/wince_api.h). */
 typedef struct _CRITICAL_SECTION {
