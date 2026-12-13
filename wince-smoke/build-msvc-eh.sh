@@ -155,8 +155,10 @@ for opt in -fasync-exceptions -fseh-exceptions; do
 done
 # clang-cl: /EHsc compiles the throwing source, /EHa rejected.
 # shellcheck disable=SC2086
+# The smoke source includes the runtime headers since E3.
 "$CLANG" --driver-mode=cl $MSVC_TARGET \
   /clang:-mfloat-abi=soft /clang:-nostdlibinc /clang:-nostdinc++ \
+  /I"$SYSROOT_DIR/crt" \
   /EHsc /c "$SRC" /Fo"$OUT_DIR/msvc_eh_cl.obj"
 "$NM" "$OUT_DIR/msvc_eh_cl.obj" > "$OUT_DIR/msvc-eh-cl-nm.txt"
 grep -Fq " U __wince_msvc_personality_v0" "$OUT_DIR/msvc-eh-cl-nm.txt" ||
