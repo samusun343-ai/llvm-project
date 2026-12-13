@@ -81,6 +81,7 @@ extern "C" void *calloc(__SIZE_TYPE__ n, __SIZE_TYPE__ size) {
 // link; these stubs only close the -nostdlib link.
 extern "C" int _Unwind_RaiseException(void *) { return 5; }
 extern "C" void _Unwind_Resume(void *) {}
+extern "C" int __gnu_unwind_frame(void *, void *) { return 0; }
 extern "C" unsigned _Unwind_GetLanguageSpecificData(void *) { return 0; }
 extern "C" unsigned _Unwind_GetRegionStart(void *) { return 0; }
 extern "C" int _Unwind_VRS_Get(void *, int, unsigned, int, void *) {
