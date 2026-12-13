@@ -191,7 +191,7 @@ volatile int __wince_unwind_hub_state;
  * validated as PE images, [3]=export lookups that found the hub,
  * [4]=own image base, [5]=first foreign allocation base,
  * [6]=stack words scanned, [7]=VirtualQuery failures on candidates. */
-volatile unsigned __wince_unwind_hub_debug[64];
+volatile unsigned __wince_unwind_hub_debug[96];
 
 static const __wince_unwind_hub *unwind_hub;
 static __wince_unwind_entry unwind_self_entry;
@@ -515,6 +515,22 @@ static void discover_hub(void) {
      * into a long VirtualQuery walk in loader context. */
     if (scan_end > scan + 16384)
       scan_end = scan + 16384;
+    /* Region above the marker region at [60..63]: is the scan
+     * truncated before the exe frames? */
+    {
+      WINCE_MEMORY_BASIC_INFORMATION next_info;
+      uintptr_t region_end =
+          (uintptr_t)stack_info.base_address + stack_info.region_size;
+      if (VirtualQuery((const void *)region_end, &next_info,
+                       sizeof(next_info)) != 0) {
+        __wince_unwind_hub_debug[60] =
+            (unsigned)(uintptr_t)next_info.base_address;
+        __wince_unwind_hub_debug[61] = (unsigned)next_info.region_size;
+        __wince_unwind_hub_debug[62] = (unsigned)next_info.state;
+        __wince_unwind_hub_debug[63] =
+            (unsigned)(uintptr_t)next_info.allocation_base;
+      }
+    }
     uintptr_t seen[32];
     unsigned seen_count = 0;
     /* Parse the exe file once up front so the scan can filter
@@ -551,6 +567,19 @@ static void discover_hub(void) {
         __wince_unwind_hub_debug[57] = (unsigned)alloc_base;
         __wince_unwind_hub_debug[58] = (unsigned)cand_info.type;
         __wince_unwind_hub_debug[59] = (unsigned)cand_info.state;
+      }
+      if (alloc_base != 0 && alloc_base != own_base &&
+          cand_info.type == 0x1000000u /* MEM_IMAGE */) {
+        /* All foreign image candidate/alloc pairs at [64..79]. */
+        for (unsigned k = 0; k < 8; ++k) {
+          if (__wince_unwind_hub_debug[64 + k * 2] == (unsigned)candidate)
+            break;
+          if (__wince_unwind_hub_debug[64 + k * 2] == 0) {
+            __wince_unwind_hub_debug[64 + k * 2] = (unsigned)candidate;
+            __wince_unwind_hub_debug[65 + k * 2] = (unsigned)alloc_base;
+            break;
+          }
+        }
       }
       if (alloc_base == 0 || alloc_base == own_base ||
           cand_info.type != 0x1000000u /* MEM_IMAGE */)

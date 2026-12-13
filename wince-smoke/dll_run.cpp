@@ -95,7 +95,7 @@ struct WinceCrossError {
 extern "C" char __ImageBase;
 extern "C" int __wince_exidx_state; /* crt0_dll.c */
 extern "C" volatile int __wince_unwind_hub_state; /* crt0_dll.c */
-extern "C" volatile unsigned __wince_unwind_hub_debug[64]; /* crt0_dll.c */
+extern "C" volatile unsigned __wince_unwind_hub_debug[96]; /* crt0_dll.c */
 
 namespace {
 
@@ -236,11 +236,11 @@ extern "C" DLL_EXPORT int wince_dll_alloc_checksum(int n) {
     sum += p[i];
   std::free(p);
 
-  int *q = new int[64];
-  for (int i = 0; i < 64; ++i)
+  int *q = new int[96];
+  for (int i = 0; i < 96; ++i)
     q[i] = i * i;
   long sum2 = 0;
-  for (int i = 0; i < 64; ++i)
+  for (int i = 0; i < 96; ++i)
     sum2 += q[i];
   delete[] q;
   return (int)(sum + sum2);
@@ -253,7 +253,7 @@ extern "C" DLL_EXPORT int wince_dll_hub_state() {
 }
 
 extern "C" DLL_EXPORT unsigned wince_dll_hub_debug(int index) {
-  return index >= 0 && index < 64 ? __wince_unwind_hub_debug[index] : 0;
+  return index >= 0 && index < 96 ? __wince_unwind_hub_debug[index] : 0;
 }
 
 extern "C" DLL_EXPORT int wince_dll_dtor_count() { return dtor_log_count; }
@@ -487,7 +487,7 @@ int main() {
   int expected = 0;
   for (int i = 0; i < 1000; ++i)
     expected += (unsigned char)(i * 31 + 7);
-  for (int i = 0; i < 64; ++i)
+  for (int i = 0; i < 96; ++i)
     expected += i * i;
   int got_sum = alloc ? alloc(1000) : -1;
   std::fprintf(out, "DLL info alloc_checksum=%d expected=%d\n", got_sum,
@@ -515,7 +515,7 @@ int main() {
   one_fn hub_debug_fn = (one_fn)GetProcAddressA(mod, "wince_dll_hub_debug");
   if (hub_debug_fn) {
     std::fprintf(out, "DLL info hub_debug");
-    for (int i = 0; i < 64; ++i)
+    for (int i = 0; i < 96; ++i)
       std::fprintf(out, " [%d]=0x%x", i, (unsigned)hub_debug_fn(i));
     std::fprintf(out, "\n");
   }

@@ -414,7 +414,10 @@ static int deep_recurse(int depth) {
   return r + (frame[sizeof(frame) - 1] == (char)(depth + 1) ? 0 : 100000);
 }
 
+static volatile unsigned tls_sp_align[4];
 static void *tls_fn(void *arg) {
+  tls_sp_align[(long)(uintptr_t)arg] =
+      (unsigned)((uintptr_t)__builtin_frame_address(0) & 7);
   long id = (long)(uintptr_t)arg;
   append_line("LIBC-L4-LLVM tls_fn entry\n");
   tls_value = (int)(1000 + id);
@@ -469,6 +472,15 @@ static void check_tls_errno(void) {
     if (pthread_create(&th[i], NULL, tls_fn, (void *)(uintptr_t)i) != 0)
       goto fail;
     stage_line("tls_created");
+  }
+  {
+    struct timespec ts = {0, 200 * 1000 * 1000};
+    nanosleep(&ts, NULL);
+    char line[128];
+    snprintf(line, sizeof(line),
+             "LIBC-L4-LLVM tls_sp_align %u %u %u %u\n", tls_sp_align[0],
+             tls_sp_align[1], tls_sp_align[2], tls_sp_align[3]);
+    append_line(line);
   }
   for (int i = 0; i < 4; i++) {
     void *r = NULL;
