@@ -510,9 +510,15 @@ static int bad_typeid_thrown() {
   return 0;
 }
 
+// Volatile so the compiler cannot constant-fold the huge
+// allocation into a direct throw/null: the operator new
+// failure path itself is what is being checked.
+static volatile __SIZE_TYPE__ huge_size =
+    static_cast<__SIZE_TYPE__>(1) << 30;
+
 static int bad_alloc_thrown() {
   try {
-    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    char *p = new char[huge_size];
     (void)p;
     return -1;
   } catch (const std::bad_alloc &e) {
@@ -522,7 +528,7 @@ static int bad_alloc_thrown() {
     return -3;
   }
   try {
-    int *p = new int[static_cast<__SIZE_TYPE__>(1) << 28];
+    int *p = new int[huge_size / sizeof(int)];
     (void)p;
     return -4;
   } catch (const std::exception &e) {
@@ -530,7 +536,7 @@ static int bad_alloc_thrown() {
       return -5;
   }
   // nothrow forms return null and never throw.
-  if (new (std::nothrow) char[static_cast<__SIZE_TYPE__>(1) << 30])
+  if (new (std::nothrow) char[huge_size])
     return -6;
   return 0;
 }
@@ -555,7 +561,7 @@ static int new_handler_paths() {
     return -1;
   }
   try {
-    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    char *p = new char[huge_size];
     (void)p;
     std::set_new_handler(old);
     return -2;
@@ -570,7 +576,7 @@ static int new_handler_paths() {
   new_handler_runs = 0;
   std::set_new_handler(&clearing_new_handler);
   try {
-    char *p = new char[static_cast<__SIZE_TYPE__>(1) << 30];
+    char *p = new char[huge_size];
     (void)p;
     std::set_new_handler(old);
     return -4;
