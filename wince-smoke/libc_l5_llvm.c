@@ -267,12 +267,21 @@ static int check_fd(void) {
     close(sv[0]);
     ok = ok && write(dupfd, "dup", 3) == 3 &&
          read(sv[1], buf, sizeof(buf)) == 3 && memcmp(buf, "dup", 3) == 0;
-    /* FIONREAD reports the queued bytes */
+    /* FIONREAD reports the queued bytes.  socketpair is a
+     * loopback TCP pair, so delivery is asynchronous: wait for
+     * readability before asking how many bytes are queued
+     * (an immediate ioctl races the ws2 stack and can see 0). */
     ok = ok && write(sv[1], "12345", 5) == 5;
     stage("fd-step", ok ? 0 : -1);
+    struct pollfd pfd;
+    pfd.fd = dupfd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    ok = ok && poll(&pfd, 1, 5000) == 1 && (pfd.revents & POLLIN) != 0;
     int avail = -1;
     ok = ok && ioctl(dupfd, FIONREAD, &avail) == 0 && avail == 5 &&
          read(dupfd, buf, sizeof(buf)) == 5;
+    stage("fionread-avail", avail);
     /* O_NONBLOCK via fcntl: empty read is EAGAIN */
     int flags = fcntl(dupfd, F_GETFL, 0);
     ok = ok && flags >= 0 && fcntl(dupfd, F_SETFL, flags | O_NONBLOCK) == 0;
