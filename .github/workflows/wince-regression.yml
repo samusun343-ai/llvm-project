@@ -194,6 +194,141 @@ jobs:
             results/
             smoke/driver*.txt
           retention-days: 14
+  # Host runtimes (regression-plan.md 4.3, remaining items):
+  # libunwind/libcxxabi host configure+test and libc linux/baremetal
+  # configure, head vs base. Assertions OFF on both sides, same as
+  # the lit job. Sparse checkout below already covers libunwind,
+  # libcxxabi, libcxx, libc, runtimes and compiler-rt.
+  host-runtimes:
+    name: host runtimes (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [head, base]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.variant == 'base' && env.BASE_SHA || github.sha }}
+          sparse-checkout: |
+            llvm
+            clang
+            lld
+            compiler-rt
+            cmake
+            libc
+            libunwind
+            libcxx
+            libcxxabi
+            runtimes
+            third-party
+            wince-smoke
+            wince-sysroot
+      - name: Record commit
+        run: git rev-parse HEAD | tee commit.txt
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold python3-psutil gcc-14 g++-14 clang
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-hostrt-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            wince-hostrt-${{ matrix.variant }}-
+            wince-ccache-
+      - name: Configure runtimes (libcxx+libcxxabi+libunwind, host)
+        run: >
+          cmake -S runtimes -B build-rt -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=gcc-14
+          -DCMAKE_CXX_COMPILER=g++-14
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DLLVM_USE_LINKER=mold
+          -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind"
+          -DLLVM_ENABLE_ASSERTIONS=OFF
+          -DLIBCXX_ENABLE_SHARED=OFF
+          -DLIBCXXABI_ENABLE_SHARED=OFF
+          -DLIBUNWIND_ENABLE_SHARED=OFF
+          -DLIBCXX_ENABLE_ABI_LINKER_SCRIPT=OFF
+          -DLIBCXX_INCLUDE_TESTS=OFF
+          -DLIBCXXABI_INCLUDE_TESTS=ON
+          -DLIBUNWIND_INCLUDE_TESTS=ON
+      - name: Build runtimes and test depends
+        run: |
+          ccache -z
+          cmake --build build-rt -j "$(nproc)" --target \
+            cxx cxxabi unwind cxxabi-test-depends unwind-test-depends
+          ccache -s
+      - name: Save ccache
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-hostrt-${{ matrix.variant }}-${{ github.sha }}
+      - name: Run libunwind/libcxxabi tests
+        run: |
+          mkdir -p results
+          set +e
+          cmake --build build-rt --target check-unwind check-cxxabi \
+            > results/hostrt-tests.log 2>&1
+          echo $? > results/hostrt-tests-exit.txt
+          set -e
+          tail -40 results/hostrt-tests.log
+          grep -E '^(FAIL|XPASS):' results/hostrt-tests.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/failures.txt || true
+          grep -E '^UNSUPPORTED:' results/hostrt-tests.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/unsupported.txt || true
+          grep -E '^PASS:' results/hostrt-tests.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/passed.txt || true
+          wc -l results/failures.txt results/unsupported.txt results/passed.txt
+          # Both suites must have produced a lit summary; individual
+          # failures are judged by compare-host against the base.
+          test "$(grep -c 'Testing Time' results/hostrt-tests.log)" -ge 2
+      - name: Configure libc (linux fullbuild, configure only)
+        run: |
+          mkdir -p results
+          set +e
+          cmake -S runtimes -B build-libc-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_ASM_COMPILER=clang \
+            -DLLVM_ENABLE_RUNTIMES=libc \
+            -DLLVM_LIBC_FULL_BUILD=ON \
+            -DLLVM_ENABLE_ASSERTIONS=OFF \
+            -DLLVM_INCLUDE_TESTS=OFF \
+            -DLLVM_INCLUDE_BENCHMARKS=OFF \
+            -DLIBC_INCLUDE_DOCS=OFF \
+            -DLIBC_COMPILE_OPTIONS_NATIVE='' \
+            > results/libc-linux-configure.log 2>&1
+          echo $? > results/libc-linux-configure-exit.txt
+          set -e
+          tail -10 results/libc-linux-configure.log
+          cat results/libc-linux-configure-exit.txt
+      - name: Configure libc (baremetal armv7m, configure only)
+        run: |
+          set +e
+          cmake -S runtimes -B build-libc-baremetal -G Ninja \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
+            -DCMAKE_C_COMPILER=clang \
+            -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_ASM_COMPILER=clang \
+            -DLLVM_ENABLE_ASSERTIONS=OFF \
+            -DLIBC_INCLUDE_DOCS=OFF \
+            -C libc/cmake/caches/armv7m-none-eabi.cmake \
+            > results/libc-baremetal-configure.log 2>&1
+          echo $? > results/libc-baremetal-configure-exit.txt
+          set -e
+          tail -10 results/libc-baremetal-configure.log
+          cat results/libc-baremetal-configure-exit.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hostrt-${{ matrix.variant }}
+          path: |
+            commit.txt
+            results/
+          retention-days: 14
   compare:
     name: compare FAIL sets
     needs: lit
@@ -235,3 +370,42 @@ jobs:
             fi
           done
           test ! -s head-only-failures.txt && test ! -s pass-to-unsupported.txt
+  compare-host:
+    name: compare host runtimes
+    needs: host-runtimes
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: hostrt-head
+          path: head
+      - uses: actions/download-artifact@v4
+        with:
+          name: hostrt-base
+          path: base
+      - name: Diff failures and libc configure results
+        run: |
+          echo "head $(cat head/commit.txt)"
+          echo "base $(cat base/commit.txt)"
+          echo "head failures: $(wc -l < head/results/failures.txt)"
+          echo "base failures: $(wc -l < base/results/failures.txt)"
+          comm -13 base/results/failures.txt head/results/failures.txt \
+            > head-only-failures.txt
+          echo "head-only failures: $(wc -l < head-only-failures.txt)"
+          cat head-only-failures.txt
+          sed 's/^PASS: //' base/results/passed.txt | sort -u > base-passed-names.txt
+          sed 's/^UNSUPPORTED: //' head/results/unsupported.txt | sort -u > head-unsupported-names.txt
+          comm -12 base-passed-names.txt head-unsupported-names.txt \
+            > pass-to-unsupported.txt
+          echo "pass-to-unsupported: $(wc -l < pass-to-unsupported.txt)"
+          cat pass-to-unsupported.txt
+          ok=1
+          for cfg in linux baremetal; do
+            h=$(cat "head/results/libc-$cfg-configure-exit.txt")
+            b=$(cat "base/results/libc-$cfg-configure-exit.txt")
+            echo "libc $cfg configure exit: head=$h base=$b"
+            # Regression only if head broke a configure base passes.
+            if [ "$h" != 0 ] && [ "$b" = 0 ]; then ok=0; fi
+          done
+          test ! -s head-only-failures.txt && test ! -s pass-to-unsupported.txt && test "$ok" = 1
