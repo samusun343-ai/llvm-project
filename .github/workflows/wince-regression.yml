@@ -91,11 +91,7 @@ jobs:
         run: |
           ccache -z
           cmake --build build -j "$(nproc)" --target \
-            clang lld FileCheck count not \
-            llvm-as llvm-dis llvm-mc llc opt \
-            llvm-objdump llvm-readobj llvm-nm llvm-ar \
-            llvm-dlltool llvm-objcopy llvm-symbolizer \
-            llvm-cxxfilt llvm-strings llvm-size llvm-pdbutil \
+            clang-test-depends lld-test-depends llvm-test-depends \
             SupportTests TargetParserTests
           ccache -s
       - name: Save ccache
@@ -141,16 +137,21 @@ jobs:
               "build/tools/clang/test/CodeGen/ARM",
               "build/test/CodeGen/ARM",
               "build/test/MC/ARM",
-              "build/test/Object/ARM",
+              "build/test/MC/COFF",
+              "build/test/Object",
+              "build/test/tools/llvm-readobj/COFF",
+              "build/test/tools/llvm-objcopy/COFF",
+              "build/test/tools/llvm-dlltool",
               "build/tools/lld/test/COFF",
+              "build/tools/lld/test/MinGW",
+              "build/tools/clang/test/Sema/dllexport.c",
+              "build/tools/clang/test/Preprocessor/init.c",
           ]
           for pat, root in [
               ("clang/test/CodeGen/arm-*.c", "build/tools/clang/test"),
               ("clang/test/CodeGen/arm-*.cpp", "build/tools/clang/test"),
               ("clang/test/Sema/declspec*.c", "build/tools/clang/test"),
               ("clang/test/Sema/attr-declspec*.c", "build/tools/clang/test"),
-              ("llvm/test/Object/coff-*.test", "build/test"),
-              ("llvm/test/Object/*coff*.test", "build/test"),
           ]:
               for f in sorted(glob.glob(pat)):
                   rel = f.split("/", 2)[2] if f.startswith("clang/") else f.split("/", 2)[2]
@@ -159,14 +160,16 @@ jobs:
           PY
           cat results/test-paths.txt
           set +e
-          build/bin/llvm-lit -j "$(nproc)" --timeout 300 \
+          build/bin/llvm-lit -v -j "$(nproc)" --timeout 300 \
             --xunit-xml-output results/lit.xml \
             $(cat results/test-paths.txt) > results/lit.log 2>&1
           echo $? > results/lit-exit.txt
           set -e
           tail -40 results/lit.log
-          grep -E '^(FAIL|XPASS):' results/lit.log | sort -u > results/failures.txt || true
-          wc -l results/failures.txt
+          grep -E '^(FAIL|XPASS):' results/lit.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/failures.txt || true
+          grep -E '^UNSUPPORTED:' results/lit.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/unsupported.txt || true
+          grep -E '^PASS:' results/lit.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/passed.txt || true
+          wc -l results/failures.txt results/unsupported.txt results/passed.txt
           # A lit crash (no summary) is a job failure; individual test
           # failures are judged by the compare job against the base.
           grep -q "Testing Time" results/lit.log
@@ -209,6 +212,15 @@ jobs:
             > head-only-failures.txt
           echo "head-only failures: $(wc -l < head-only-failures.txt)"
           cat head-only-failures.txt
+          # PASS -> UNSUPPORTED transitions hide target-registration
+          # breakage; treat them as regressions too. Compare test
+          # names only (status prefix differs between the files).
+          sed 's/^PASS: //' base/results/passed.txt | sort -u > base-passed-names.txt
+          sed 's/^UNSUPPORTED: //' head/results/unsupported.txt | sort -u > head-unsupported-names.txt
+          comm -12 base-passed-names.txt head-unsupported-names.txt \
+            > pass-to-unsupported.txt
+          echo "pass-to-unsupported: $(wc -l < pass-to-unsupported.txt)"
+          cat pass-to-unsupported.txt
           for f in base/smoke/driver*.txt; do
             b=$(basename "$f")
             if ! diff -u "$f" "head/smoke/$b" > "driver-diff-$b.txt"; then
@@ -216,4 +228,4 @@ jobs:
               cat "driver-diff-$b.txt"
             fi
           done
-          test ! -s head-only-failures.txt
+          test ! -s head-only-failures.txt && test ! -s pass-to-unsupported.txt
