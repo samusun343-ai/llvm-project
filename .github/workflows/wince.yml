@@ -226,7 +226,8 @@ jobs:
           for sym in __aeabi_idiv __aeabi_uidiv __aeabi_ldivmod __aeabi_uldivmod \
                      __aeabi_dadd __aeabi_ddiv __aeabi_fadd __aeabi_fdiv \
                      __aeabi_memcpy __aeabi_memset __aeabi_idivmod \
-                     __emutls_get_address __atomic_fetch_add_8 __atomic_load; do
+                     __emutls_get_address __atomic_fetch_add_8 __atomic_load \
+                     __atomic_load_4; do
             grep -Eq " T ${sym}\$" builtins-nm.txt || { echo "missing $sym"; exit 1; }
           done
           # sync_* helpers are LDREX/STREX based and must not be built for ARMv5TE.

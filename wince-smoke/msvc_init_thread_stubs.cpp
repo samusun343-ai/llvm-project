@@ -124,6 +124,16 @@ extern "C" void *__emutls_get_address(EmutlsControl *control) {
   return nullptr;
 }
 
+// The MSVC guard protocol's inline check loads the guard
+// with an unordered atomic load, which ARMv5TE (no LDREX)
+// lowers to __atomic_load_4.  The real one is the lock-based
+// compiler-rt builtins implementation in a sysroot link;
+// this plain load closes the -nostdlib link (the fakes below
+// are single-threaded anyway).
+extern "C" unsigned __atomic_load_4(const volatile void *ptr, int) {
+  return *static_cast<const volatile unsigned *>(ptr);
+}
+
 // coredll synchronization imports (single-threaded fakes).
 // The runtime declares these __declspec(dllimport), so the
 // link needs the __imp_ pointers, not the functions.

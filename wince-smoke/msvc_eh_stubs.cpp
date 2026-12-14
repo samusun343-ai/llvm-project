@@ -120,6 +120,16 @@ extern "C" void *__emutls_get_address(EmutlsControl *control) {
 volatile __SIZE_TYPE__ wince_eh_huge_size =
     static_cast<__SIZE_TYPE__>(1) << 30;
 
+// The MSVC guard protocol's inline check loads the guard
+// with an unordered atomic load, which ARMv5TE (no LDREX)
+// lowers to __atomic_load_4.  The real one is the lock-based
+// compiler-rt builtins implementation in a sysroot link;
+// this plain load closes the -nostdlib link (the fakes below
+// are single-threaded anyway).
+extern "C" unsigned __atomic_load_4(const volatile void *ptr, int) {
+  return *static_cast<const volatile unsigned *>(ptr);
+}
+
 // coredll synchronization imports for the _Init_thread_*
 // runtime (stage E4; the smoke source's function-local
 // statics are guarded by it).  Single-threaded fakes; the

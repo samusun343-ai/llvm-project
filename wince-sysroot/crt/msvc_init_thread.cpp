@@ -79,10 +79,11 @@
 //     one guard is unsupported.
 //   * The inline fast path has no acquire barrier (that is
 //     the codegen contract, same as desktop ARM MSVC).
-//     Footer issues a release fence before publishing the
-//     guard and contended waiters synchronize through the
-//     critical section; on the single-core ARMv5 target the
-//     remaining fast-path ordering is the hardware's.
+//     Footer issues a compiler barrier before publishing the
+//     guard under the critical section, and contended
+//     waiters synchronize through that lock; on the
+//     single-core ARMv5 target the remaining fast-path
+//     ordering is the hardware's.
 //
 //===----------------------------------------------------------------------===//
 
@@ -215,7 +216,17 @@ extern "C" void _Init_thread_footer(int *guard) {
   ensure_setup();
   // The object's construction must be visible before the
   // guard value that lets other threads skip initialization.
-  __atomic_thread_fence(__ATOMIC_RELEASE);
+  // A compiler barrier plus the critical section below is
+  // enough on the single-core ARMv5 target (no store
+  // reordering is observable between threads on one core,
+  // and contended waiters synchronize through the lock).
+  // __atomic_thread_fence would lower to a __sync_synchronize
+  // libcall on ARMv5TE, dragging a compiler-rt dependency
+  // into every program with a magic static, including
+  // -nostdlib ones; the inline guard load already needs
+  // __atomic_load_4 from builtins in a sysroot link, but the
+  // runtime itself stays free of atomic libcalls.
+  __asm__ volatile("" ::: "memory");
   EnterCriticalSection(&g_lock);
   *guard = ++g_global_epoch;
   _Init_thread_epoch = g_global_epoch;
