@@ -228,7 +228,10 @@ jobs:
       - name: Record commit
         run: git rev-parse HEAD | tee commit.txt
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold python3-psutil gcc-14 g++-14 clang
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build ccache mold python3-psutil clang
+          clang --version
+          clang++ --version
       - name: Restore ccache
         id: ccache-restore
         uses: actions/cache/restore@v4
@@ -238,14 +241,25 @@ jobs:
           restore-keys: |
             wince-hostrt-${{ matrix.variant }}-
             wince-ccache-
+      # Host compiler must be Clang >= 21 (or GCC >= 15): current
+      # libc++ headers use builtins such as __decay /
+      # __is_unbounded_array / __add_lvalue_reference that GCC 14
+      # does not provide, so gcc-14/g++-14 fail building
+      # libcxxabi on both head and base (run 49268813947).
+      # libcxx/include/__configuration/compiler.h states the
+      # minimums. The runner's clang (21.x) is the same compiler
+      # the libc configure steps below already use, and both
+      # matrix variants get identical conditions.
       - name: Configure runtimes (libcxx+libcxxabi+libunwind, host)
         run: >
           cmake -S runtimes -B build-rt -G Ninja
           -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_C_COMPILER=gcc-14
-          -DCMAKE_CXX_COMPILER=g++-14
+          -DCMAKE_C_COMPILER=clang
+          -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_ASM_COMPILER=clang
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           -DLLVM_USE_LINKER=mold
           -DLLVM_ENABLE_RUNTIMES="libcxx;libcxxabi;libunwind"
           -DLLVM_ENABLE_ASSERTIONS=OFF
@@ -271,11 +285,23 @@ jobs:
       - name: Run libunwind/libcxxabi tests
         run: |
           mkdir -p results
+          # Run the suites separately: with both targets in one
+          # ninja invocation, a failing suite stops ninja before
+          # the other suite runs, leaving only one lit summary.
           set +e
-          cmake --build build-rt --target check-unwind check-cxxabi \
+          cmake --build build-rt --target check-unwind \
             > results/hostrt-tests.log 2>&1
-          echo $? > results/hostrt-tests-exit.txt
+          rc1=$?
+          cmake --build build-rt --target check-cxxabi \
+            >> results/hostrt-tests.log 2>&1
+          rc2=$?
           set -e
+          echo "check-unwind exit: $rc1, check-cxxabi exit: $rc2"
+          if [ "$rc1" = 0 ] && [ "$rc2" = 0 ]; then
+            echo 0 > results/hostrt-tests-exit.txt
+          else
+            echo 1 > results/hostrt-tests-exit.txt
+          fi
           tail -40 results/hostrt-tests.log
           grep -E '^(FAIL|XPASS):' results/hostrt-tests.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/failures.txt || true
           grep -E '^UNSUPPORTED:' results/hostrt-tests.log | sed -E 's/ \([0-9]+ of [0-9]+\)$//' | sort -u > results/unsupported.txt || true
