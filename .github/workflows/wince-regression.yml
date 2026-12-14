@@ -117,8 +117,13 @@ jobs:
                         armv7-windows-itanium; do
             build/bin/clang -### --target=$triple -c smoke/hello.c \
               -o smoke/hello-$triple.o 2> smoke/driver-$triple.txt
-            build/bin/clang --target=$triple -c smoke/hello.c \
-              -o smoke/hello-$triple.o
+            # Actual compile only where headers exist on the
+            # runner (x86_64 linux); cross triples are -### shape
+            # checks (no sysroot/SDK on the runner).
+            if [ "$triple" = x86_64-unknown-linux-gnu ]; then
+              build/bin/clang --target=$triple -c smoke/hello.c \
+                -o smoke/hello-$triple.o
+            fi
             build/bin/clang++ -### --target=$triple -c smoke/hello.cpp \
               -o smoke/hello-cxx-$triple.o 2> smoke/driver-cxx-$triple.txt
           done
