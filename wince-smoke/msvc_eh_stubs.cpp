@@ -119,3 +119,51 @@ extern "C" void *__emutls_get_address(EmutlsControl *control) {
 // compiler so the allocation is not constant-folded away.
 volatile __SIZE_TYPE__ wince_eh_huge_size =
     static_cast<__SIZE_TYPE__>(1) << 30;
+
+// coredll synchronization imports for the _Init_thread_*
+// runtime (stage E4; the smoke source's function-local
+// statics are guarded by it).  Single-threaded fakes; the
+// real ones come from the coredll import library.
+typedef unsigned int DWORD;
+typedef int BOOL;
+static void fake_InitializeCriticalSection(void *) {}
+static void fake_EnterCriticalSection(void *) {}
+static void fake_LeaveCriticalSection(void *) {}
+static void *fake_CreateEventW(void *, BOOL, BOOL,
+                               const unsigned short *) {
+  static int event;
+  return &event;
+}
+static BOOL fake_EventModify(void *, DWORD) { return 1; }
+static DWORD fake_WaitForSingleObject(void *, DWORD) { return 0; }
+static void fake_Sleep(DWORD) {}
+static int fake_InterlockedCompareExchange(volatile int *target,
+                                           int exchange,
+                                           int comparand) {
+  int old = *target;
+  if (old == comparand)
+    *target = exchange;
+  return old;
+}
+static int fake_InterlockedExchange(volatile int *target, int value) {
+  int old = *target;
+  *target = value;
+  return old;
+}
+extern "C" {
+void *__imp_InitializeCriticalSection =
+    reinterpret_cast<void *>(&fake_InitializeCriticalSection);
+void *__imp_EnterCriticalSection =
+    reinterpret_cast<void *>(&fake_EnterCriticalSection);
+void *__imp_LeaveCriticalSection =
+    reinterpret_cast<void *>(&fake_LeaveCriticalSection);
+void *__imp_CreateEventW = reinterpret_cast<void *>(&fake_CreateEventW);
+void *__imp_EventModify = reinterpret_cast<void *>(&fake_EventModify);
+void *__imp_WaitForSingleObject =
+    reinterpret_cast<void *>(&fake_WaitForSingleObject);
+void *__imp_Sleep = reinterpret_cast<void *>(&fake_Sleep);
+void *__imp_InterlockedCompareExchange =
+    reinterpret_cast<void *>(&fake_InterlockedCompareExchange);
+void *__imp_InterlockedExchange =
+    reinterpret_cast<void *>(&fake_InterlockedExchange);
+}

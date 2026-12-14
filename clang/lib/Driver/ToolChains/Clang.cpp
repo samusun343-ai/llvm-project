@@ -7837,15 +7837,20 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   else if (Args.hasArg(options::OPT_fno_declspec))
     CmdArgs.push_back("-fno-declspec"); // Explicitly disabling __declspec.
 
-  // -fthreadsafe-static is default, except for MSVC compatibility versions less
-  // than 19.  WinCE + Microsoft C++ ABI also defaults it off: the
-  // Microsoft ABI guard would require the _Init_thread_* runtime,
-  // which does not exist for WinCE yet (CE-era MSVC predates
-  // threadsafe statics).  Function-local statics are therefore
-  // not thread-safe in this flavour.
+  // -fthreadsafe-statics is default, except for MSVC compatibility
+  // versions less than 19 on desktop MSVC.  WinCE + Microsoft C++
+  // ABI defaults it on regardless of compatibility version: the
+  // _Init_thread_header/footer/abort + _Init_thread_epoch runtime
+  // is provided by libwince-msvc-rt.a (design/msvc-eh-rtti.md
+  // stage E4), and function-local statics being thread-safe is
+  // the C++11 contract libc++ headers assume.  CE-era MSVC
+  // predates threadsafe statics, but nothing device-side is
+  // linked against this guard protocol.  Explicit
+  // -fno-threadsafe-statics (or /Zc:threadSafeInit- in CL mode)
+  // still opts out.
   if (!Args.hasFlag(options::OPT_fthreadsafe_statics,
                     options::OPT_fno_threadsafe_statics,
-                    !types::isOpenCL(InputType) && !IsWinCEMSVC &&
+                    !types::isOpenCL(InputType) &&
                         (!IsWindowsMSVC || IsMSVC2015Compatible)))
     CmdArgs.push_back("-fno-threadsafe-statics");
 

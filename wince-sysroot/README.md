@@ -64,8 +64,9 @@ package.
                                  libwince-msvc-rt.a -- type_info,
                                  RTTI helpers, exception
                                  personality, terminate/new
-                                 registries -- instead of
-                                 libc++abi.a)
+                                 registries, thread-safe
+                                 statics (_Init_thread_*) --
+                                 instead of libc++abi.a)
     libclang_rt.builtins.a       compiler-rt builtins (AEABI, emutls, atomics)
     libpthread.a libdl.a librt.a empty stubs; merged into libc.a
   include/wince/msvc_compat.h    MSVC CRT name declarations

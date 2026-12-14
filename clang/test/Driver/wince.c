@@ -106,7 +106,9 @@
 // __wince_msvc_personality_v0 runtime in libwince-msvc-rt.a,
 // design/msvc-eh-rtti.md stage E1) and -fno-exceptions opts
 // out; asynchronous/SEH exceptions stay rejected.  RTTI
-// defaults on and -fno-rtti opts out.
+// defaults on and -fno-rtti opts out.  Threadsafe statics
+// default on (the _Init_thread_* runtime is in the same
+// archive, stage E4) and -fno-threadsafe-statics opts out.
 // RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
 // RUN:   -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI \
@@ -114,8 +116,8 @@
 // RUN:       --implicit-check-not='"-fno-cxx-exceptions"' \
 // RUN:       --implicit-check-not='"-fasync-exceptions"' \
 // RUN:       --implicit-check-not='"-fno-rtti"' \
-// RUN:       --implicit-check-not='"-fno-rtti-data"'
-// CHECK-MSVC-ABI: "-fno-threadsafe-statics"
+// RUN:       --implicit-check-not='"-fno-rtti-data"' \
+// RUN:       --implicit-check-not='"-fno-threadsafe-statics"'
 // CHECK-MSVC-ABI: "-fcxx-exceptions"
 // CHECK-MSVC-ABI: "-fexceptions"
 // CHECK-MSVC-ABI: "-fno-sized-deallocation"
@@ -132,6 +134,10 @@
 // RUN:   -fno-rtti -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-RTTI
 // CHECK-MSVC-ABI-RTTI: "-fno-rtti"
+// RUN: %clangxx -### -c --target=armv5te-unknown-wince-msvc \
+// RUN:   -fno-threadsafe-statics -nostdlibinc -nostdinc++ -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-MSVC-ABI-TSS
+// CHECK-MSVC-ABI-TSS: "-fno-threadsafe-statics"
 // clang-cl mode with the wince-msvc triple: MSVC spellings are
 // accepted (/EHs-c-, /GR-, /GS-, /MT) but desktop-MSVC defaults
 // must not leak in (no --dependent-lib=libcmt/msvcrt/oldnames,
@@ -145,6 +151,7 @@
 // RUN:   --target=armv5te-unknown-wince-msvc \
 // RUN:   /EHs-c- /GR- /GS- /MT /std:c++17 -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-MSVC \
+// RUN:       --implicit-check-not='"-fno-threadsafe-statics"' \
 // RUN:       --implicit-check-not="dependent-lib" \
 // RUN:       --implicit-check-not="libcmt" \
 // RUN:       --implicit-check-not="msvcrt" \
@@ -159,7 +166,6 @@
 // CHECK-CL-MSVC: "-fms-compatibility"
 // CHECK-CL-MSVC: "-fms-compatibility-version=19.33"
 // CHECK-CL-MSVC: "-std=c++17"
-// CHECK-CL-MSVC: "-fno-threadsafe-statics"
 // CHECK-CL-MSVC: "-fno-sized-deallocation"
 // CHECK-CL-MSVC: "-fno-aligned-allocation"
 // /EHsc enables C++ exceptions (EHABI transport); /EHa (SEH)
@@ -181,6 +187,10 @@
 // RUN:       --implicit-check-not='"-fno-rtti"' \
 // RUN:       --implicit-check-not='"-fno-rtti-data"'
 // CHECK-CL-GR: "-cc1"
+// RUN: %clang --driver-mode=cl -### -c \
+// RUN:   --target=armv5te-unknown-wince-msvc /Zc:threadSafeInit- -x c++ %s 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=CHECK-CL-TSS
+// CHECK-CL-TSS: "-fno-threadsafe-statics"
 // RUN: not %clang --driver-mode=cl -### -c \
 // RUN:   --target=armv5te-unknown-wince-msvc /GS -x c++ %s 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-GS

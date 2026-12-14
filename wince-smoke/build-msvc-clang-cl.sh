@@ -84,14 +84,17 @@ done
 cat "$OUT_DIR/cl-driver.txt"
 for flag in '"-D_MT"' '"-fms-compatibility"' \
             '"-fms-compatibility-version=19.33"' \
-            '"-fno-threadsafe-statics"' \
             '"-fno-sized-deallocation"' '"-fno-aligned-allocation"'; do
   grep -Fq "$flag" "$OUT_DIR/cl-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
+# Threadsafe statics default on in CL mode too (stage E4);
+# /Zc:threadSafeInit- opt-out is checked in
+# build-msvc-init-thread.sh.
 for bad in 'dependent-lib' 'libcmt' 'msvcrt' 'oldnames' '"-D_DLL"' \
            '"-stack-protector"' '"-fexceptions"' '"-fcxx-exceptions"' \
-           '"-fasync-exceptions"' '"-fno-rtti"' '"-fno-rtti-data"'; do
+           '"-fasync-exceptions"' '"-fno-rtti"' '"-fno-rtti-data"' \
+           '"-fno-threadsafe-statics"'; do
   if grep -Fq "$bad" "$OUT_DIR/cl-driver.txt"; then
     fail "desktop-MSVC default leaked into cc1 line: $bad"
   fi

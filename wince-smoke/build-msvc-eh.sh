@@ -196,11 +196,19 @@ done
 "$CLANGXX" $CXXFLAGS \
   -c "$SYSROOT_DIR/crt/msvc_exception.cpp" \
   -o "$OUT_DIR/rt_msvc_exception.o"
+# The smoke source has function-local statics, guarded by the
+# _Init_thread_* protocol since stage E4 (threadsafe statics
+# default on); the archive must carry that runtime too.
+# Compiled -fno-ms-tls-guards like in the sysroot build.
+# shellcheck disable=SC2086
+"$CLANGXX" $CXXFLAGS -fno-exceptions -fno-ms-tls-guards \
+  -c "$SYSROOT_DIR/crt/msvc_init_thread.cpp" \
+  -o "$OUT_DIR/rt_msvc_init_thread.o"
 "$AR" rcs "$OUT_DIR/libwince-msvc-rt.a" \
   "$OUT_DIR/rt_msvc_type_info.o" "$OUT_DIR/rt_msvc_dynamic_cast.o" \
   "$OUT_DIR/rt_msvc_terminate.o" "$OUT_DIR/rt_msvc_purecall.o" \
   "$OUT_DIR/rt_msvc_new_delete.o" "$OUT_DIR/rt_msvc_eh.o" \
-  "$OUT_DIR/rt_msvc_exception.o"
+  "$OUT_DIR/rt_msvc_exception.o" "$OUT_DIR/rt_msvc_init_thread.o"
 "$NM" "$OUT_DIR/libwince-msvc-rt.a" | tee "$OUT_DIR/msvc-rt-nm.txt"
 for sym in '__wince_msvc_personality_v0' '_CxxThrowException' \
            '__wince_msvc_begin_catch' '__wince_msvc_end_catch' \

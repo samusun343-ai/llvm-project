@@ -69,26 +69,27 @@ for bad in '_ZN' '__cxa_' '_CxxThrowException' '_Init_thread' \
   fi
 done
 
-# Driver defaults must reach cc1.  Threadsafe-statics are
-# disabled with an explicit cc1 flag; C++ exceptions default on
+# Driver defaults must reach cc1.  C++ exceptions default on
 # (stage E1, EHABI transport), so -fexceptions and
 # -fcxx-exceptions must appear and their negative forms must
 # not.  RTTI defaults on, so neither -fno-rtti nor
-# -fno-rtti-data may appear.
+# -fno-rtti-data may appear.  Threadsafe statics default on
+# (stage E4, _Init_thread_* runtime in libwince-msvc-rt.a),
+# so -fno-threadsafe-statics must not appear; the explicit
+# opt-out is checked in build-msvc-init-thread.sh.
 # shellcheck disable=SC2086
 "$CLANG" $MSVC_TARGET -nostdlibinc -nostdinc++ -### \
   -c "$SRC" -o "$OUT_DIR/unused.o" 2> "$OUT_DIR/msvc-abi-driver.txt" || true
 cat "$OUT_DIR/msvc-abi-driver.txt"
-for flag in '"-fno-threadsafe-statics"' '"-fexceptions"' \
-            '"-fcxx-exceptions"'; do
+for flag in '"-fexceptions"' '"-fcxx-exceptions"'; do
   grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt" ||
     fail "driver did not pass $flag to cc1"
 done
 for flag in '"-fno-exceptions"' '"-fno-cxx-exceptions"' \
-            '"-fasync-exceptions"' \
+            '"-fasync-exceptions"' '"-fno-threadsafe-statics"' \
             '"-fno-rtti"' '"-fno-rtti-data"'; do
   if grep -Fq "$flag" "$OUT_DIR/msvc-abi-driver.txt"; then
-    fail "driver passed $flag to cc1 (exceptions and RTTI default on)"
+    fail "driver passed $flag to cc1 (exceptions, RTTI and threadsafe statics default on)"
   fi
 done
 

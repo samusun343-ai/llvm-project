@@ -168,6 +168,19 @@ jobs:
           READOBJ=build/bin/llvm-readobj \
           OUT_DIR=build-msvc-eh \
             sh wince-smoke/build-msvc-eh.sh
+      # Microsoft C++ ABI thread-safe statics, stage E4
+      # (design/msvc-eh-rtti.md): threadsafe statics default
+      # on, _Init_thread_header/footer/abort + epoch runtime
+      # in libwince-msvc-rt.a.  -nostdlib link + PE/EHABI
+      # checks + host verification of the guard protocol with
+      # real competing threads.
+      - name: Smoke test (Microsoft C++ ABI thread-safe statics E4, wince-msvc)
+        run: |
+          CLANG=build/bin/clang CLANGXX=build/bin/clang++ \
+          NM=build/bin/llvm-nm AR=build/bin/llvm-ar \
+          READOBJ=build/bin/llvm-readobj \
+          OUT_DIR=build-msvc-init-thread \
+            sh wince-smoke/build-msvc-init-thread.sh
       # Phase 1a: compiler-rt builtins for armv5te-unknown-wince, built
       # standalone with the just-built clang. CMAKE_SYSTEM_NAME=Windows
       # (COFF/PE); the builtins CMake derives WINCE from the triple and
@@ -392,7 +405,8 @@ jobs:
             build-sysroot/utfconv.o build-sysroot/delayimp.o \
             build-sysroot/crt0_dll.o build-sysroot/dso_handle.o
           # Microsoft C++ ABI runtime (RTTI R1/R2, exceptions
-          # E1-E3): compiled for the wince-msvc flavour,
+          # E1-E3, thread-safe statics E4): compiled for the
+          # wince-msvc flavour,
           # archived separately so the Itanium sysroot
           # libraries stay unmixed.  The driver links it with
           # the Microsoft-ABI libc++.a instead of libc++abi.a
@@ -420,6 +434,18 @@ jobs:
             -I wince-sysroot/crt \
             -c wince-sysroot/crt/msvc_exception.cpp \
             -o build-sysroot/msvc_exception.o
+          # msvc_init_thread.cpp is compiled -fno-ms-tls-guards:
+          # _Init_thread_epoch has a constant initializer, so
+          # accessing it must not emit the __tls_guard check
+          # (that would drag the dynamic-TLS runtime into every
+          # program with a magic static).
+          build/bin/clang++ -target armv5te-unknown-wince-msvc \
+            -mfloat-abi=soft -nostdlibinc -nostdinc++ \
+            -O2 -Wall -Wextra -Werror -fno-exceptions \
+            -fno-ms-tls-guards \
+            -I wince-sysroot/crt \
+            -c wince-sysroot/crt/msvc_init_thread.cpp \
+            -o build-sysroot/msvc_init_thread.o
           build/bin/llvm-ar rcs build-sysroot/libwince-msvc-rt.a \
             build-sysroot/msvc_type_info.o \
             build-sysroot/msvc_type_info_std.o \
@@ -429,7 +455,8 @@ jobs:
             build-sysroot/msvc_new_delete.o \
             build-sysroot/msvc_tls.o \
             build-sysroot/msvc_eh.o \
-            build-sysroot/msvc_exception.o
+            build-sysroot/msvc_exception.o \
+            build-sysroot/msvc_init_thread.o
           build/bin/llvm-nm build-sysroot/libwince-msvc-rt.a |
             tee msvc-rt-nm.txt
           grep -Fq '??_7type_info@@6B@' msvc-rt-nm.txt
@@ -462,6 +489,10 @@ jobs:
           grep -Eq " T __wince_msvc_rethrow_exception$" msvc-rt-nm.txt
           grep -Eq " T set_terminate$" msvc-rt-nm.txt
           grep -Eq " T _get_terminate$" msvc-rt-nm.txt
+          grep -Eq " T _Init_thread_header$" msvc-rt-nm.txt
+          grep -Eq " T _Init_thread_footer$" msvc-rt-nm.txt
+          grep -Eq " T _Init_thread_abort$" msvc-rt-nm.txt
+          grep -Eq " [DB] _Init_thread_epoch$" msvc-rt-nm.txt
           # Dynamic thread_local access must emit the
           # __tls_guard check even from the non-clang-cl entry
           # point (no MSVC compatibility version there):
@@ -933,6 +964,23 @@ jobs:
             build-sysroot/msvc-eh-sysroot.exe
           python3 wince-smoke/check_ehabi.py \
             build-sysroot/msvc-eh-sysroot.exe
+          # Microsoft C++ ABI thread-safe statics (stage E4)
+          # against the msvc sysroot with driver defaults only:
+          # 8 threads racing magic statics, abort/retry and
+          # nesting; run on QEMU in the measurement pass.
+          build/bin/clang++ --target=armv5te-unknown-wince-msvc \
+            --sysroot="$MSVC_SYSROOT" -fuse-ld=lld -std=c++20 \
+            -o build-sysroot/msvc-init-thread-sysroot.exe \
+            wince-smoke/msvc_init_thread_sysroot.cpp
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot/msvc-init-thread-sysroot.exe |
+            tee msvc-init-thread-sysroot-readobj.txt
+          grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" \
+            msvc-init-thread-sysroot-readobj.txt
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/msvc-init-thread-sysroot.exe
+          python3 wince-smoke/check_ehabi.py \
+            build-sysroot/msvc-init-thread-sysroot.exe
           # libc++ Microsoft-ABI sysroot smoke (stages S2/S3):
           # containers/streams, exceptions, exception_ptr,
           # nested_exception and RTTI through libc++ headers,
