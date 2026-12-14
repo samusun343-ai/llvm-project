@@ -129,6 +129,7 @@ jobs:
           done
           # Normalize workspace paths so head/base logs compare equal.
           sed -i "s|$GITHUB_WORKSPACE|WORKSPACE|g" smoke/driver*.txt
+          sed -i 's/^clang version .*/clang version X/' smoke/driver*.txt
           ls -l smoke
       - name: Run lit subsets
         run: |

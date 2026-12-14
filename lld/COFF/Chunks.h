@@ -666,7 +666,13 @@ class RangeExtensionThunkARM : public NonSectionCodeChunk {
 public:
   explicit RangeExtensionThunkARM(COFFLinkerContext &ctx, Defined *t)
       : target(t), ctx(ctx) {
-    setAlignment(4);
+    // The WinCE thunk is ARM code with a stored target word and
+    // needs 4-byte alignment; the desktop Thumb thunk keeps its
+    // historical 2-byte alignment so ordinary ARMNT layout is
+    // unchanged.
+    setAlignment(ctx.config.subsystem == IMAGE_SUBSYSTEM_WINDOWS_CE_GUI
+                     ? 4
+                     : 2);
   }
   size_t getSize() const override;
   void writeTo(uint8_t *buf) const override;

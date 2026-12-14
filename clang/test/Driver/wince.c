@@ -200,7 +200,7 @@
 // RUN:   /ENTRY:cl_entry /SUBSYSTEM:windowsce /OUT:cl.exe 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=CHECK-CL-LINK
 // CHECK-CL-LINK: "-L/wince-libs"
-// CHECK-CL-LINK: "-o" "cl.exe" "--entry" "cl_entry" "--subsystem" "windowsce:6.0"
+// CHECK-CL-LINK: "--entry" "cl_entry" "--subsystem" "windowsce:6.0" "-o" "cl.exe"
 // CHECK-CL-LINK: "-lclhelper"
 // /winsysroot names the root-separated wince-msvc sysroot in
 // clang-cl mode (there is no --sysroot spelling there): the
