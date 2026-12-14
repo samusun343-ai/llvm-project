@@ -57,10 +57,17 @@ fail() {
 "$CLANGXX" $CXXFLAGS -c "$SRC" -o "$OUT_DIR/msvc_init_thread.o"
 "$NM" "$OUT_DIR/msvc_init_thread.o" | tee "$OUT_DIR/msvc-init-thread-nm.txt"
 for sym in '_Init_thread_header' '_Init_thread_footer' \
-           '_Init_thread_abort' '_Init_thread_epoch'; do
+           '_Init_thread_abort'; do
   grep -Fq " U $sym" "$OUT_DIR/msvc-init-thread-nm.txt" ||
     fail "expected undefined guard reference missing: $sym"
 done
+# _Init_thread_epoch is thread_local and WinCE uses emulated
+# TLS, so the object references its emutls control variable
+# (__emutls_v._Init_thread_epoch, resolved via
+# __emutls_get_address), not a plain _Init_thread_epoch symbol.
+grep -Fq ' U __emutls_v._Init_thread_epoch' \
+  "$OUT_DIR/msvc-init-thread-nm.txt" ||
+  fail "expected undefined guard reference missing: __emutls_v._Init_thread_epoch"
 # Per-variable thread-safe guards ($TSS<n>) are emitted.
 grep -Fq '$TSS' "$OUT_DIR/msvc-init-thread-nm.txt" ||
   fail "no \$TSS guard variable emitted"
@@ -137,10 +144,15 @@ done
 "$NM" "$OUT_DIR/rt_msvc_init_thread.o" \
   | tee "$OUT_DIR/msvc-init-thread-rt-nm.txt"
 for sym in '_Init_thread_header' '_Init_thread_footer' \
-           '_Init_thread_abort' '_Init_thread_epoch'; do
+           '_Init_thread_abort'; do
   grep -Eq " [TDB] $sym\$" "$OUT_DIR/msvc-init-thread-rt-nm.txt" ||
     fail "runtime TU does not define: $sym"
 done
+# The epoch definition likewise lands in the emutls control
+# variable (with its __emutls_t template), not a plain symbol.
+grep -Eq ' [DB] __emutls_v\._Init_thread_epoch$' \
+  "$OUT_DIR/msvc-init-thread-rt-nm.txt" ||
+  fail "runtime TU does not define: __emutls_v._Init_thread_epoch"
 for bad in '__tls_guard' '__dyn_tls' '__cxa_guard'; do
   if grep -Fq "$bad" "$OUT_DIR/msvc-init-thread-rt-nm.txt"; then
     fail "runtime TU must not reference: $bad"

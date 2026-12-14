@@ -493,7 +493,7 @@ jobs:
           grep -Eq " T _Init_thread_header$" msvc-rt-nm.txt
           grep -Eq " T _Init_thread_footer$" msvc-rt-nm.txt
           grep -Eq " T _Init_thread_abort$" msvc-rt-nm.txt
-          grep -Eq " [DB] _Init_thread_epoch$" msvc-rt-nm.txt
+          grep -Eq " [DB] __emutls_v\._Init_thread_epoch$" msvc-rt-nm.txt
           # Dynamic thread_local access must emit the
           # __tls_guard check even from the non-clang-cl entry
           # point (no MSVC compatibility version there):
