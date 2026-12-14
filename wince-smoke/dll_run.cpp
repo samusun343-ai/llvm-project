@@ -108,7 +108,21 @@ void *recorded_hinstance;
 int atexit_registered;
 int dtor_log_count;
 
+/* Detach progress markers (artifact49 wedged in cross-dll2-unload
+ * with an empty atexit file): each step appends + fsyncs so the
+ * last marker present localises the wedge inside FreeLibrary. */
+void detach_marker(const char *what) {
+  std::FILE *f = std::fopen("\\Storage Card\\RESULT-DLL-ATEXIT.TXT", "a");
+  if (f) {
+    std::fprintf(f, "DLL-DETACH %s\n", what);
+    std::fflush(f);
+    fsync(fileno(f));
+    std::fclose(f);
+  }
+}
+
 void dll_atexit_handler() {
+  detach_marker("atexit-handler");
   /* Runs during DLL_PROCESS_DETACH, inside the DLL's own libc.
    * Absolute path: this image's cwd is its own business. */
   std::FILE *f = std::fopen("\\Storage Card\\RESULT-DLL-ATEXIT.TXT", "a");
@@ -126,6 +140,7 @@ struct GlobalInit {
     if (std::atexit(dll_atexit_handler) == 0)
       atexit_registered = 1;
   }
+  ~GlobalInit() { detach_marker("global-dtor"); }
 };
 GlobalInit global_init;
 
@@ -154,6 +169,7 @@ extern "C" int DllMain(void *instance, unsigned reason, void *reserved) {
     break;
   case 0: /* DLL_PROCESS_DETACH */
     ++dllmain_detach_count;
+    detach_marker("dllmain-detach");
     break;
   default: /* THREAD_ATTACH / THREAD_DETACH */
     ++dllmain_thread_count;
@@ -380,8 +396,14 @@ static int count_atexit_lines() {
  * took, or -1 if still loaded after the cap. */
 static int unload_fully(HMODULE mod, const WCHAR *bare_name) {
   for (int i = 1; i <= 4; ++i) {
-    FreeLibrary(mod);
-    if (GetModuleHandleW(bare_name) == nullptr)
+    std::fprintf(out, "DLL info unload attempt %d mod=%p\n", i, (void *)mod);
+    sync_out();
+    BOOL freed = FreeLibrary(mod);
+    HMODULE still = GetModuleHandleW(bare_name);
+    std::fprintf(out, "DLL info unload attempt %d freed=%d still=%p err=%lu\n",
+                 i, (int)freed, (void *)still, (unsigned long)GetLastError());
+    sync_out();
+    if (still == nullptr)
       return i;
   }
   return -1;
