@@ -54,7 +54,7 @@ jobs:
       - name: Record commit
         run: git rev-parse HEAD | tee commit.txt
       - name: Install deps
-        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold python3-psutil
       - name: Restore ccache
         id: ccache-restore
         uses: actions/cache/restore@v4
