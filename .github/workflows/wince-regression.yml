@@ -1,0 +1,219 @@
+name: WinCE ordinary-target regression
+# Final-stage check (design/regression-plan.md 4.3): build the same
+# clang+lld test configuration at the WinCE branch head and at the
+# merge-base with upstream, run the same lit subsets on both, and
+# fail if the head has FAIL/XPASS results the base does not have.
+# Existing failures on the base are not attributed to WinCE.
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: "Merge-base commit to compare against"
+        required: true
+        default: "fb423ba07c3ff51fda3caa41d8bbb78d50f61906"
+  push:
+    branches: [wince-test]
+    paths:
+      - ".github/workflows/wince-regression.yml"
+concurrency:
+  group: wince-regression-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPRESS: "true"
+  CCACHE_SLOPPINESS: time_macros
+  BASE_SHA: ${{ inputs.base_sha || 'fb423ba07c3ff51fda3caa41d8bbb78d50f61906' }}
+jobs:
+  lit:
+    name: lit (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [head, base]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.variant == 'base' && env.BASE_SHA || github.sha }}
+          sparse-checkout: |
+            llvm
+            clang
+            lld
+            compiler-rt
+            cmake
+            libc
+            libunwind
+            libcxx
+            libcxxabi
+            runtimes
+            third-party
+            wince-smoke
+            wince-sysroot
+      - name: Record commit
+        run: git rev-parse HEAD | tee commit.txt
+      - name: Install deps
+        run: sudo apt-get update && sudo apt-get install -y ninja-build ccache mold
+      - name: Restore ccache
+        id: ccache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-regression-${{ matrix.variant }}-${{ github.sha }}
+          restore-keys: |
+            wince-regression-${{ matrix.variant }}-
+            wince-ccache-
+      - name: Configure (tests on, ARM/AArch64/X86)
+        run: >
+          cmake -S llvm -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_FLAGS="-g0"
+          -DCMAKE_CXX_FLAGS="-g0"
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache
+          -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+          -DLLVM_USE_LINKER=mold
+          -DLLVM_PARALLEL_LINK_JOBS=2
+          -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
+          -DLLVM_ENABLE_PROJECTS="clang;lld"
+          -DLLVM_TARGETS_TO_BUILD="ARM;AArch64;X86"
+          -DLLVM_ENABLE_ASSERTIONS=OFF
+          -DLLVM_INCLUDE_TESTS=ON
+          -DLLVM_INCLUDE_EXAMPLES=OFF
+          -DLLVM_INCLUDE_BENCHMARKS=OFF
+          -DCLANG_ENABLE_STATIC_ANALYZER=OFF
+          -DCLANG_ENABLE_OBJC_REWRITER=OFF
+          -DLLVM_INCLUDE_DOCS=OFF
+          -DCLANG_INCLUDE_DOCS=OFF
+          -DLLVM_ENABLE_BINDINGS=OFF
+          -DLLVM_ENABLE_LIBXML2=OFF
+      - name: Build test tools
+        run: |
+          ccache -z
+          cmake --build build -j "$(nproc)" --target \
+            clang lld FileCheck count not \
+            llvm-as llvm-dis llvm-mc llc opt \
+            llvm-objdump llvm-readobj llvm-nm llvm-ar \
+            llvm-dlltool llvm-objcopy llvm-symbolizer \
+            llvm-cxxfilt llvm-strings llvm-size llvm-pdbutil \
+            SupportTests TargetParserTests
+          ccache -s
+      - name: Save ccache
+        if: always() && steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: wince-regression-${{ matrix.variant }}-${{ github.sha }}
+      - name: Ordinary-target compile smoke
+        run: |
+          mkdir -p smoke
+          cat > smoke/hello.c <<'EOF'
+          #include <stdio.h>
+          int main(void) { printf("hello\n"); return 0; }
+          EOF
+          cat > smoke/hello.cpp <<'EOF'
+          #include <string>
+          int main() { std::string s = "hello"; return (int)s.size() - 5; }
+          EOF
+          for triple in x86_64-unknown-linux-gnu \
+                        armv7-unknown-linux-gnueabihf \
+                        aarch64-unknown-windows-msvc \
+                        armv7-windows-itanium; do
+            build/bin/clang -### --target=$triple -c smoke/hello.c \
+              -o smoke/hello-$triple.o 2> smoke/driver-$triple.txt
+            build/bin/clang --target=$triple -c smoke/hello.c \
+              -o smoke/hello-$triple.o
+            build/bin/clang++ -### --target=$triple -c smoke/hello.cpp \
+              -o smoke/hello-cxx-$triple.o 2> smoke/driver-cxx-$triple.txt
+          done
+          # Normalize workspace paths so head/base logs compare equal.
+          sed -i "s|$GITHUB_WORKSPACE|WORKSPACE|g" smoke/driver*.txt
+          ls -l smoke
+      - name: Run lit subsets
+        run: |
+          mkdir -p results
+          # File subsets are listed from the source tree and mapped to
+          # the build-tree test roots lit expects.
+          python3 - <<'PY' > results/test-paths.txt
+          import glob, os
+          paths = [
+              "build/tools/clang/test/Driver",
+              "build/tools/clang/test/CodeGen/ARM",
+              "build/test/CodeGen/ARM",
+              "build/test/MC/ARM",
+              "build/test/Object/ARM",
+              "build/tools/lld/test/COFF",
+          ]
+          for pat, root in [
+              ("clang/test/CodeGen/arm-*.c", "build/tools/clang/test"),
+              ("clang/test/CodeGen/arm-*.cpp", "build/tools/clang/test"),
+              ("clang/test/Sema/declspec*.c", "build/tools/clang/test"),
+              ("clang/test/Sema/attr-declspec*.c", "build/tools/clang/test"),
+              ("llvm/test/Object/coff-*.test", "build/test"),
+              ("llvm/test/Object/*coff*.test", "build/test"),
+          ]:
+              for f in sorted(glob.glob(pat)):
+                  rel = f.split("/", 2)[2] if f.startswith("clang/") else f.split("/", 2)[2]
+                  paths.append(os.path.join(root, rel))
+          print("\n".join(dict.fromkeys(paths)))
+          PY
+          cat results/test-paths.txt
+          set +e
+          build/bin/llvm-lit -j "$(nproc)" --timeout 300 \
+            --xunit-xml-output results/lit.xml \
+            $(cat results/test-paths.txt) > results/lit.log 2>&1
+          echo $? > results/lit-exit.txt
+          set -e
+          tail -40 results/lit.log
+          grep -E '^(FAIL|XPASS):' results/lit.log | sort -u > results/failures.txt || true
+          wc -l results/failures.txt
+          # A lit crash (no summary) is a job failure; individual test
+          # failures are judged by the compare job against the base.
+          grep -q "Testing Time" results/lit.log
+      - name: Triple unit tests
+        run: |
+          build/unittests/Support/SupportTests \
+            --gtest_filter='*Triple*' 2>&1 | tee results/triple-tests.log
+          build/unittests/TargetParser/TargetParserTests \
+            2>&1 | tee results/targetparser-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regression-${{ matrix.variant }}
+          path: |
+            commit.txt
+            results/
+            smoke/driver*.txt
+          retention-days: 14
+  compare:
+    name: compare FAIL sets
+    needs: lit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: regression-head
+          path: head
+      - uses: actions/download-artifact@v4
+        with:
+          name: regression-base
+          path: base
+      - name: Diff failures and driver lines
+        run: |
+          echo "head $(cat head/commit.txt)"
+          echo "base $(cat base/commit.txt)"
+          echo "head failures: $(wc -l < head/results/failures.txt)"
+          echo "base failures: $(wc -l < base/results/failures.txt)"
+          comm -13 base/results/failures.txt head/results/failures.txt \
+            > head-only-failures.txt
+          echo "head-only failures: $(wc -l < head-only-failures.txt)"
+          cat head-only-failures.txt
+          for f in base/smoke/driver*.txt; do
+            b=$(basename "$f")
+            if ! diff -u "$f" "head/smoke/$b" > "driver-diff-$b.txt"; then
+              echo "driver line differs: $b"
+              cat "driver-diff-$b.txt"
+            fi
+          done
+          test ! -s head-only-failures.txt
