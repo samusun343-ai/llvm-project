@@ -54,6 +54,10 @@ LIBC_INLINE void call_exit_callbacks(ExitCallbackList &callbacks) {
     unit.callback(unit.payload);
     handler_list_mtx.lock();
   }
+  // WinCE DLL unload/reload runs fini then init in the same image:
+  // leaving the mutex locked here deadlocks the next __cxa_atexit
+  // registration (flush handler in __wince_libc_init) on reload.
+  handler_list_mtx.unlock();
   ExitCallbackList::destroy(&callbacks);
 }
 
