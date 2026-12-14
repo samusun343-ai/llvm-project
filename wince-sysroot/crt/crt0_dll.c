@@ -891,7 +891,35 @@ static void run_terminators(void) {
   __wince_libc_reset_after_fini();
 }
 
-BOOL DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
+/* The loader enters DllMainCRTStartup with SP only 4-byte aligned
+ * on this device (measured in PROCESS_DETACH: SP & 7 == 4 in
+ * DllMain, the global destructor and the atexit handler), violating
+ * the AAPCS 8-byte stack alignment compiled code assumes at public
+ * interfaces.  Most code survives, but snprintf/fopen fault on
+ * 8-byte accesses, which wedged FreeLibrary inside the DLL's
+ * atexit handler (dll sample cross-dll2-unload, artifact49).
+ * Realign SP in a naked entry shim before any C code runs, the
+ * same treatment the pthread trampoline needed for CreateThread
+ * entry.  Arguments arrive in r0-r2 and are preserved; r3 is the
+ * scratch register. */
+static BOOL dll_main_crt_startup(HINSTANCE instance, DWORD reason,
+                                 void *reserved)
+    __asm__("__wince_dll_main_crt_startup");
+__attribute__((naked)) BOOL
+DllMainCRTStartup(HINSTANCE instance, DWORD reason, void *reserved) {
+  __asm__ volatile("push {r4, lr}\n"
+                   "mov r4, sp\n"
+                   "mov r3, sp\n"
+                   "lsrs r3, r3, #3\n"
+                   "lsls r3, r3, #3\n"
+                   "mov sp, r3\n"
+                   "bl __wince_dll_main_crt_startup\n"
+                   "mov sp, r4\n"
+                   "pop {r4, pc}\n");
+}
+
+__attribute__((used)) static BOOL
+dll_main_crt_startup(HINSTANCE instance, DWORD reason, void *reserved) {
   switch (reason) {
   case WINCE_DLL_PROCESS_ATTACH: {
     if (dll_state == DLL_INITIALISED)

@@ -109,16 +109,36 @@ int atexit_registered;
 int dtor_log_count;
 
 /* Detach progress markers (artifact49 wedged in cross-dll2-unload
- * with an empty atexit file): each step appends + fsyncs so the
- * last marker present localises the wedge inside FreeLibrary. */
+ * with an empty atexit file): each step appends + flushes so the
+ * last marker present localises the wedge inside FreeLibrary.
+ * Raw coredll I/O, not libc fopen: DllMain runs under the loader
+ * lock, and a marker that itself wedges in the DLL's libc would
+ * be indistinguishable from detach never being called. */
 void detach_marker(const char *what) {
-  std::FILE *f = std::fopen("\\Storage Card\\RESULT-DLL-ATEXIT.TXT", "a");
-  if (f) {
-    std::fprintf(f, "DLL-DETACH %s\n", what);
-    std::fflush(f);
-    fsync(fileno(f));
-    std::fclose(f);
-  }
+  static const WCHAR path[] = {
+      '\\', 'S', 't', 'o', 'r', 'a', 'g', 'e', ' ', 'C', 'a', 'r', 'd',
+      '\\', 'R', 'E', 'S', 'U', 'L', 'T', '-', 'D', 'L', 'L', '-', 'A',
+      'T', 'E', 'X', 'I', 'T', '.', 'T', 'X', 'T', 0};
+  HANDLE h = CreateFileW(path, WINCE_GENERIC_WRITE, WINCE_FILE_SHARE_RW,
+                         nullptr, WINCE_OPEN_ALWAYS,
+                         WINCE_FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == WINCE_INVALID_HANDLE_VALUE)
+    return;
+  SetFilePointer(h, 0, nullptr, 2 /* FILE_END */);
+  /* Manual copy, no snprintf: formatting in DllMain under the
+   * loader lock is exactly what this marker must not depend on. */
+  char buf[96];
+  int n = 0;
+  const char *pre = "DLL-DETACH ";
+  while (*pre)
+    buf[n++] = *pre++;
+  while (*what && n < 90)
+    buf[n++] = *what++;
+  buf[n++] = '\n';
+  DWORD written = 0;
+  WriteFile(h, buf, (DWORD)n, &written, nullptr);
+  FlushFileBuffers(h);
+  CloseHandle(h);
 }
 
 void dll_atexit_handler() {
