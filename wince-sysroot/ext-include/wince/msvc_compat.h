@@ -58,6 +58,14 @@ long long _atoi64(const char *str);
 long long _strtoi64(const char *str, char **endptr, int base);
 unsigned long long _strtoui64(const char *str, char **endptr, int base);
 unsigned short _byteswap_ushort(unsigned short value);
+/* Device CSPRNG entry point (coredll rand_s @2655).  errno_t is
+ * the Annex K typedef; LLVM libc only defines it under
+ * LIBC_HAS_ANNEX_K, so provide it here when absent. */
+#ifndef _WINCE_ERRNO_T_DEFINED
+#define _WINCE_ERRNO_T_DEFINED
+typedef int errno_t;
+#endif
+errno_t rand_s(unsigned int *value);
 unsigned long _byteswap_ulong(unsigned long value);
 unsigned long long _byteswap_uint64(unsigned long long value);
 void _splitpath(const char *path, char *drive, char *dir, char *fname,
