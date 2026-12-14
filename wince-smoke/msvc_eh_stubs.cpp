@@ -56,16 +56,55 @@ extern "C" void *memset(void *dst, int c, __SIZE_TYPE__ n) {
     *d++ = static_cast<char>(c);
   return dst;
 }
+// AEABI spellings the compiler emits for memcpy/memmove/
+// memset, including the 4/8-byte-aligned variants it picks
+// when the destination alignment is known (e.g. the emutls
+// stub zeroing its 128-byte slot lowers to __aeabi_memclr4).
+// In a sysroot link compiler-rt builtins provides them.
 extern "C" void __aeabi_memcpy(void *dst, const void *src, __SIZE_TYPE__ n) {
   memcpy(dst, src, n);
 }
 extern "C" void __aeabi_memcpy4(void *dst, const void *src, __SIZE_TYPE__ n) {
   memcpy(dst, src, n);
 }
+extern "C" void __aeabi_memcpy8(void *dst, const void *src, __SIZE_TYPE__ n) {
+  memcpy(dst, src, n);
+}
+extern "C" void __aeabi_memmove(void *dst, const void *src, __SIZE_TYPE__ n) {
+  char *d = static_cast<char *>(dst);
+  const char *s = static_cast<const char *>(src);
+  if (d < s) {
+    while (n--)
+      *d++ = *s++;
+  } else {
+    d += n;
+    s += n;
+    while (n--)
+      *--d = *--s;
+  }
+}
+extern "C" void __aeabi_memmove4(void *dst, const void *src, __SIZE_TYPE__ n) {
+  __aeabi_memmove(dst, src, n);
+}
+extern "C" void __aeabi_memmove8(void *dst, const void *src, __SIZE_TYPE__ n) {
+  __aeabi_memmove(dst, src, n);
+}
 extern "C" void __aeabi_memset(void *dst, __SIZE_TYPE__ n, int c) {
   memset(dst, c, n);
 }
+extern "C" void __aeabi_memset4(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
+extern "C" void __aeabi_memset8(void *dst, __SIZE_TYPE__ n, int c) {
+  memset(dst, c, n);
+}
 extern "C" void __aeabi_memclr(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+extern "C" void __aeabi_memclr4(void *dst, __SIZE_TYPE__ n) {
+  memset(dst, 0, n);
+}
+extern "C" void __aeabi_memclr8(void *dst, __SIZE_TYPE__ n) {
   memset(dst, 0, n);
 }
 
