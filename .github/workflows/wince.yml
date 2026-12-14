@@ -601,7 +601,7 @@ jobs:
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
       # threads ON via the sysroot pthread layer (Phase 2b).
       # Monotonic clock (clock_gettime), random_device
-      # (coredll rand_s), localization (POSIX locale_t surface,
+      # (getentropy over the device CSPRNG), localization (POSIX locale_t surface,
       # C/POSIX locale only) and unicode are ON.
       - name: Build libc++ + libc++abi (armv5te-unknown-wince)
         run: |
@@ -672,7 +672,7 @@ jobs:
             grep -Eq " [TW] ${sym}\$" libcxx-nm.txt || { echo "missing $sym"; exit 1; }
           done
           ! grep -Eq " U (TlsAlloc|TlsFree|_aligned_malloc|_aligned_free|dladdr|__imp_)" libcxx-nm.txt
-          grep -Eq " U rand_s$" libcxx-nm.txt
+          grep -Eq " U getentropy$" libcxx-nm.txt
           grep -Eq " U clock_gettime$" libcxx-nm.txt
           build/bin/llvm-objdump -d --triple=armv5te-unknown-wince "$LIBCXX" > libcxx-dis.txt
           ! grep -Eiq "\b(movw|movt|ldr\.w|vstmia|vldmia)\b" libcxx-dis.txt
@@ -795,7 +795,7 @@ jobs:
             echo "desktop Win32 references in MS libc++"; exit 1
           fi
           for sym in __wince_msvc_current_exception \
-                     __wince_msvc_make_exception_ptr rand_s clock_gettime; do
+                     __wince_msvc_make_exception_ptr getentropy clock_gettime; do
             grep -E " U ${sym}$" libcxx-msvc-nm.txt > /dev/null || {
               echo "missing undefined $sym"; exit 1; }
           done
