@@ -1139,6 +1139,13 @@ jobs:
       - name: Build python-run (CPython embedded)
         run: |
           set -x
+          # Stdlib zip (stored entries only: the device zlib inflate
+          # path is not wired up yet, so deflate entries would be
+          # unreadable on device).
+          python3 wince-smoke/python/make_stdlib_zip.py \
+            "$GITHUB_WORKSPACE/oss-fetch/Python-3.13.9/Lib" \
+            build-sysroot/python313.zip
+          ls -la build-sysroot/python313.zip
           OUT_SUFFIX=-llvm \
           OUT_DIR="$GITHUB_WORKSPACE/build-sysroot-llvm-python" \
           BUILTINS="$(head -1 builtins-archive.txt)" \
