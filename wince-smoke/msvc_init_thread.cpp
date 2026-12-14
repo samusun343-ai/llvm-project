@@ -79,8 +79,17 @@ __attribute__((noinline)) int &trivial_value() {
   return value;
 }
 
+// Referenced so LLD defines them; check_ehabi.py verifies
+// they bound the .exidx section.  libunwind does this in a
+// sysroot link; this -nostdlib link has no libunwind, and an
+// unreferenced synthetic symbol does not reach the COFF
+// symbol table (same pattern as msvc_eh.cpp).
+extern "C" char __exidx_start;
+extern "C" char __exidx_end;
+
 extern "C" int init_thread_entry() {
   int ok = 1;
+  ok &= &__exidx_start < &__exidx_end;
   ok &= counter().value == 41;
   ok &= counter().value == 41;
   ok &= Counter::constructions == 1;
