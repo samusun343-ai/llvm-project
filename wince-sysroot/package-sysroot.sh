@@ -9,15 +9,9 @@
 # (--sysroot may be omitted when <OUT> is installed as
 # <toolchain-prefix>/armv5te-unknown-wince.)
 #
-# Which C library the sysroot carries (design/libc-migration.md
-# section 9): LLVM libc is the default flavor (libc.a + libm.a
-# + hdrgen-generated headers + the WinCE extension headers).
-# LIBC_FLAVOR=libc-min packages libc-min instead; it remains only
-# as the comparison / fallback sysroot until its final removal,
-# and must be requested explicitly.  Missing inputs for the
-# selected flavor are a hard error (no silent fallback).  The
-# layout is identical either way, so the driver default link line
-# does not change with the flavor.
+# The C library is LLVM libc (libc.a + libm.a + hdrgen-generated
+# headers + the WinCE extension headers); libc-min is removed.
+# Missing inputs are a hard error (no silent fallback).
 #
 # Which C++ ABI the sysroot carries (design/msvc-libcxx-sysroot.md
 # section 3.2): the flavours are root-separated, because the
@@ -26,11 +20,9 @@
 # default triple's sysroot (libc++ + libc++abi).
 # CXX_FLAVOR=msvc packages the armv5te-unknown-wince-msvc
 # sysroot: Microsoft-ABI libc++ + libwince-msvc-rt.a, no
-# libc++abi, and LLVM libc only (no libc-min flavour there;
-# the comparison sysroot exists on the Itanium side only).
-# The C archives are the same inputs in both roots.  TRIPLE
-# must match the flavour; a mismatch is a hard error, as is a
-# missing input for the selected flavour.
+# libc++abi.  The C archives are the same inputs in both roots.
+# TRIPLE must match the flavour; a mismatch is a hard error, as
+# is a missing input.
 #
 # Re-assembling into an existing OUT first removes the known
 # sysroot subtrees (include/, lib/, device/, share/) so stale
@@ -41,7 +33,6 @@
 #
 # Inputs (environment; defaults match the CI layout):
 #   OUT         sysroot root to create            (required)
-#   LIBC_FLAVOR llvm (default) | libc-min         (see above)
 #   CXX_FLAVOR  itanium (default) | msvc          (see below)
 #   TRIPLE      target triple                     (default: armv5te-unknown-wince;
 #               armv5te-unknown-wince-msvc for CXX_FLAVOR=msvc)
@@ -51,7 +42,6 @@
 #   MSVC_RT_LIB libwince-msvc-rt.a  (default: build-sysroot/libwince-msvc-rt.a)
 #               Microsoft C++ ABI runtime, linked instead of
 #               libc++abi in the CXX_FLAVOR=msvc sysroot
-#   LIBC_LIB    libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   LLVM_LIBC_A LLVM libc libc.a    (default: build-llvm-libc/libc/lib/libc.a)
 #   LLVM_LIBM_A LLVM libc libm.a    (default: build-llvm-libc/libc/lib/libm.a)
 #   LLVM_LIBC_INC generated LLVM libc headers dir
@@ -81,11 +71,9 @@ DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 AR=${AR:-build/bin/llvm-ar}
 CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
 MSVC_RT_LIB=${MSVC_RT_LIB:-build-sysroot/libwince-msvc-rt.a}
-LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
 LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
 LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
-LIBC_FLAVOR=${LIBC_FLAVOR:-llvm}
 CXX_FLAVOR=${CXX_FLAVOR:-itanium}
 case "$CXX_FLAVOR" in
   itanium)
@@ -101,10 +89,6 @@ case "$CXX_FLAVOR" in
       *-msvc) ;;
       *) echo "package-sysroot: CXX_FLAVOR=msvc needs a *-msvc TRIPLE, got: $TRIPLE" >&2; exit 1 ;;
     esac
-    if [ "$LIBC_FLAVOR" != llvm ]; then
-      echo "package-sysroot: CXX_FLAVOR=msvc is LLVM-libc only, got LIBC_FLAVOR=$LIBC_FLAVOR" >&2
-      exit 1
-    fi
     ;;
   *) echo "package-sysroot: CXX_FLAVOR must be itanium or msvc, got: $CXX_FLAVOR" >&2; exit 1 ;;
 esac
@@ -127,17 +111,9 @@ need_tool() { # name path -- a path with a slash must be executable;
     */*) [ -x "$2" ] || { echo "package-sysroot: $1 not executable: $2" >&2; exit 1; } ;;
   esac
 }
-case "$LIBC_FLAVOR" in
-  llvm)
-    need_file LLVM_LIBC_A "$LLVM_LIBC_A"
-    need_file LLVM_LIBM_A "$LLVM_LIBM_A"
-    need_dir LLVM_LIBC_INC "$LLVM_LIBC_INC"
-    ;;
-  libc-min)
-    need_file LIBC_LIB "$LIBC_LIB"
-    ;;
-  *) echo "package-sysroot: LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
-esac
+need_file LLVM_LIBC_A "$LLVM_LIBC_A"
+need_file LLVM_LIBM_A "$LLVM_LIBM_A"
+need_dir LLVM_LIBC_INC "$LLVM_LIBC_INC"
 need_file CRT_LIB "$CRT_LIB"
 need_file BUILTINS "$BUILTINS"
 need_file LIBUNWIND "$LIBUNWIND"
@@ -178,62 +154,52 @@ mkdir -p "$OUT/include/c++/v1" "$LIB_DIR" \
 # \Storage Card\zoneinfo (or TZDIR points at them).  POSIX TZ
 # strings and the device zone work without any files.
 
-if [ "$LIBC_FLAVOR" = llvm ]; then
-  # Headers: hdrgen-generated LLVM libc headers are the public C
-  # headers.  Copy only *.h (the build dir also holds .rsp/.d
-  # files and CMake bookkeeping), preserving subdirectories
-  # (sys/, llvm-libc-macros/).
-  (cd "$LLVM_LIBC_INC" && find . -name '*.h' -print) |
-  while IFS= read -r hdr; do
-    mkdir -p "$OUT/include/$(dirname "$hdr")"
-    cp "$LLVM_LIBC_INC/$hdr" "$OUT/include/$hdr"
+# Headers: hdrgen-generated LLVM libc headers are the public C
+# headers.  Copy only *.h (the build dir also holds .rsp/.d
+# files and CMake bookkeeping), preserving subdirectories
+# (sys/, llvm-libc-macros/).
+(cd "$LLVM_LIBC_INC" && find . -name '*.h' -print) |
+while IFS= read -r hdr; do
+  mkdir -p "$OUT/include/$(dirname "$hdr")"
+  cp "$LLVM_LIBC_INC/$hdr" "$OUT/include/$hdr"
+done
+# Generated headers can reference llvm-libc-types/*.h that
+# hdrgen did not emit because the owning header is not in
+# headers.txt yet (e.g. sys/types.h -> pthread_condattr_t.h
+# before the pthread stage).  Fill only the missing type
+# headers from the source tree -- they are byte-identical
+# copies of what hdrgen emits -- so the sysroot headers are
+# self-consistent at every stage.  Generated files win.
+types_src="$SCRIPT_DIR/../libc/include/llvm-libc-types"
+if [ -d "$types_src" ]; then
+  mkdir -p "$OUT/include/llvm-libc-types"
+  for hdr in "$types_src"/*.h; do
+    base=$(basename "$hdr")
+    [ -e "$OUT/include/llvm-libc-types/$base" ] ||
+      cp "$hdr" "$OUT/include/llvm-libc-types/$base"
   done
-  # Generated headers can reference llvm-libc-types/*.h that
-  # hdrgen did not emit because the owning header is not in
-  # headers.txt yet (e.g. sys/types.h -> pthread_condattr_t.h
-  # before the pthread stage).  Fill only the missing type
-  # headers from the source tree -- they are byte-identical
-  # copies of what hdrgen emits -- so the sysroot headers are
-  # self-consistent at every stage.  Generated files win.
-  types_src="$SCRIPT_DIR/../libc/include/llvm-libc-types"
-  if [ -d "$types_src" ]; then
-    mkdir -p "$OUT/include/llvm-libc-types"
-    for hdr in "$types_src"/*.h; do
-      base=$(basename "$hdr")
-      [ -e "$OUT/include/llvm-libc-types/$base" ] ||
-        cp "$hdr" "$OUT/include/llvm-libc-types/$base"
-    done
-  fi
-  # WinCE extension headers: surface LLVM libc does not generate.
-  # windows.h/io.h/direct.h/process.h/intrin.h/sal.h/uuid are
-  # permanent extensions; sys/sysmacros.h is not generated yet
-  # and drops off this list as headers.txt grows.
-  # langinfo.h/sys/times.h became generated headers at stage L6,
-  # sys/random.h at stage L7.
-  # pthread.h/sched.h became generated
-  # headers at stage L4 and poll.h/netdb.h/arpa/inet.h/
-  # netinet/{in,tcp}.h/sys/{select,socket}.h at stage L5 (Winsock
-  # constant values via wince macro headers), so the libc-min
-  # copies are no longer installed in this flavor -- they would
-  # collide with the generated types.  The remaining headers are
-  # copied from libc-min/include so there is one source of truth
-  # until then; their declarations describe the libc-min ABI,
-  # which the OS layer must keep or replace together with the header.
-  for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-             sys/sysmacros.h uuid/uuid.h; do
-    mkdir -p "$OUT/include/$(dirname "$hdr")"
-    cp "$SCRIPT_DIR/libc-min/include/$hdr" "$OUT/include/$hdr"
-  done
-else
-  # Headers: the bootstrap headers in include/ first (assert.h,
-  # inttypes.h, stdint.h only exist there), then the real libc
-  # headers from libc-min/include on top (they win every name
-  # collision, matching the -I order of the build-*.sh scripts).
-  cp "$SCRIPT_DIR"/include/*.h "$OUT/include/"
-  cp -R "$SCRIPT_DIR"/libc-min/include/. "$OUT/include/"
 fi
-# MSVC CRT name declarations (wince/msvc_compat.h), pulled in by
-# <io.h>; installed in both flavors so <io.h> behaves the same.
+# WinCE extension headers: surface LLVM libc does not generate.
+# windows.h/io.h/direct.h/process.h/intrin.h/sal.h/uuid are
+# permanent extensions; sys/sysmacros.h is not generated yet
+# and drops off this list as headers.txt grows.
+# langinfo.h/sys/times.h became generated headers at stage L6,
+# sys/random.h at stage L7.
+# pthread.h/sched.h became generated
+# headers at stage L4 and poll.h/netdb.h/arpa/inet.h/
+# netinet/{in,tcp}.h/sys/{select,socket}.h at stage L5 (Winsock
+# constant values via wince macro headers).  The remaining
+# headers are
+# copied from ext-include/ (their permanent home since libc-min
+# was removed); their declarations describe the OS-layer ABI,
+# which must be kept or replaced together with the header.
+for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
+           sys/sysmacros.h uuid/uuid.h; do
+  mkdir -p "$OUT/include/$(dirname "$hdr")"
+  cp "$SCRIPT_DIR/ext-include/$hdr" "$OUT/include/$hdr"
+done
+# MSVC CRT name declarations (wince/msvc_compat.h), pulled in
+# by <io.h>.
 mkdir -p "$OUT/include/wince"
 cp -R "$SCRIPT_DIR"/ext-include/wince/. "$OUT/include/wince/"
 # type_info and std::exception declarations for the Microsoft
@@ -244,19 +210,15 @@ cp "$SCRIPT_DIR/crt/msvc_exception.h" "$OUT/include/wince/"
 cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
 
 # Libraries, under the canonical names the driver links by full
-# path.  Whichever libc the flavor selects becomes libc.a so a
-# plain -lc also works; LLVM libc additionally provides a real
-# libm.a (the driver links it by full path, see README.md).
+# path.  LLVM libc becomes libc.a so a plain -lc also works, and
+# provides a real libm.a (the driver links it by full path, see
+# README.md).
 cp "$CRT_LIB"   "$LIB_DIR/libwince-crt.a"
 if [ "$CXX_FLAVOR" = msvc ]; then
   cp "$MSVC_RT_LIB" "$LIB_DIR/libwince-msvc-rt.a"
 fi
-if [ "$LIBC_FLAVOR" = llvm ]; then
-  cp "$LLVM_LIBC_A" "$LIB_DIR/libc.a"
-  cp "$LLVM_LIBM_A" "$LIB_DIR/libm.a"
-else
-  cp "$LIBC_LIB"  "$LIB_DIR/libc.a"
-fi
+cp "$LLVM_LIBC_A" "$LIB_DIR/libc.a"
+cp "$LLVM_LIBM_A" "$LIB_DIR/libm.a"
 cp "$LIBCXX"    "$LIB_DIR/libc++.a"
 if [ "$CXX_FLAVOR" = itanium ]; then
   cp "$LIBCXXABI" "$LIB_DIR/libc++abi.a"
@@ -267,13 +229,8 @@ cp "$BUILTINS"  "$LIB_DIR/libclang_rt.builtins.a"
 # libpthread/libdl/librt are merged into libc.a; empty stub
 # archives keep OSS build systems that pass -lpthread/-ldl/-lrt
 # working.  (The symbols are already in the default link line.)
-# libm is a stub only in the libc-min flavor; LLVM libc ships a
-# real libm.a above and it must not be overwritten.
-if [ "$LIBC_FLAVOR" = llvm ]; then
-  stubs="pthread dl rt"
-else
-  stubs="m pthread dl rt"
-fi
+# LLVM libc ships a real libm.a above; it must not be stubbed.
+stubs="pthread dl rt"
 for stub in $stubs; do
   rm -f "$LIB_DIR/lib$stub.a"
   "$AR" rcs "$LIB_DIR/lib$stub.a"
@@ -321,4 +278,4 @@ for f in include/stdio.h include/c++/v1/vector \
   }
 done
 
-echo "sysroot assembled at $OUT (triple $TRIPLE, libc flavor $LIBC_FLAVOR, cxx flavor $CXX_FLAVOR)"
+echo "sysroot assembled at $OUT (triple $TRIPLE, cxx flavor $CXX_FLAVOR)"

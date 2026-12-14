@@ -94,7 +94,7 @@ for sym in _finite _isnan _fpclass _hypot _copysign _chgsign _scalb _logb _nexta
 done
 
 TARGET="-target armv5te-unknown-wince -mfloat-abi=soft"
-INCLUDES="-nostdlibinc -I$LLVM_LIBC_INC -I$SCRIPT_DIR/../wince-sysroot/ext-include -I$SCRIPT_DIR/../wince-sysroot/libc-min/include"
+INCLUDES="-nostdlibinc -I$LLVM_LIBC_INC -I$SCRIPT_DIR/../wince-sysroot/ext-include"
 
 # shellcheck disable=SC2086
 "$CLANG" $TARGET $INCLUDES -fno-builtin -Wall -Wextra \

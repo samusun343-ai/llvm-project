@@ -23,12 +23,10 @@ the root matching the triple; the wrong root fails loudly with
 the missing library path, never a silent wrong-ABI link.
 
 Assemble a sysroot from build outputs with `package-sysroot.sh`
-(see its header for inputs).  **LLVM libc is the default flavor**
+(see its header for inputs).  The C library is **LLVM libc**
 (`libc.a` + real `libm.a` + hdrgen-generated headers + WinCE
-extension headers); `LIBC_FLAVOR=libc-min` selects the legacy
-comparison/fallback sysroot explicitly, until its final removal.
-Missing inputs for the selected flavor are a hard error -- there
-is no silent fallback.  The layout below is identical either way.
+extension headers from `ext-include/`); libc-min is removed.
+Missing inputs are a hard error -- there is no silent fallback.
 See design/libc-migration.md section 9.
 
 `CXX_FLAVOR=msvc` (with `TRIPLE=armv5te-unknown-wince-msvc`)
@@ -57,11 +55,8 @@ package.
   include/c++/v1/                public: libc++ headers
   lib/armv5te-unknown-wince/     public: static libraries
     libwince-crt.a               crt0 (main/WinMain entries, argv, UTF conv)
-    libc.a                       the selected libc (LLVM libc, or
-                                 libc-min in the fallback flavor)
-    libm.a                       LLVM libc math (empty stub in the
-                                 libc-min flavor, where math is
-                                 merged into libc.a)
+    libc.a                       LLVM libc
+    libm.a                       LLVM libc math
     libc++.a  libc++abi.a  libunwind.a
                                  (in the msvc root, under
                                  lib/armv5te-unknown-wince-msvc/:

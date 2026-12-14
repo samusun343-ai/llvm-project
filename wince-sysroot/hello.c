@@ -1,4 +1,4 @@
-//===-- hello.c - Phase 1b hello: crt0 + libc-min self-check -----*- C -*-===//
+//===-- hello.c - hello: crt0 + LLVM libc self-check -----*- C -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
   if (fmt_len != (int)strlen(fmt) ||
       strcmp(fmt, "-42|4000000000|dead|str|Z|00017") != 0)
     fail_mask |= CHK_PRINTF;
-  if (printf("hello from WinCE crt0+libc-min\n") != 31)
+  if (printf("hello from WinCE crt0+LLVM libc\n") != 32)
     fail_mask |= CHK_PRINTF;
 
   /* --- malloc ------------------------------------------------------ */

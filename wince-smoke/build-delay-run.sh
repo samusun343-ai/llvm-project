@@ -1,8 +1,7 @@
 #!/bin/sh
 # Build delay-run.exe + delay-fail-run.exe: delay_run.cpp (ws2.dll
 # delay-loaded; DELAY_FAIL_MODE variant imports from a nonexistent
-# DLL) + crt0 + libc (libc-min by default, LLVM libc with
-# LIBC_FLAVOR=llvm; socket layer over ws2.dll either way) + libc++ +
+# DLL) + crt0 + LLVM libc (socket layer over ws2.dll) + libc++ +
 # libc++abi + libunwind + compiler-rt builtins + coredll/ws2 import
 # libraries.  Delay-load sample; see design/delayload.md.
 #
@@ -29,20 +28,12 @@
 #   LIBCXX_INC directory containing the generated libc++ headers
 #             (default: build-runtimes/include/c++/v1)
 #   CRT_LIB   libwince-crt.a      (default: build-sysroot/libwince-crt.a)
-#   LIBC_LIB  libwince-libc-min.a (default: build-sysroot/libwince-libc-min.a)
 #   OUT_DIR   output directory    (default: build-sysroot)
-#   LIBC_FLAVOR libc-min (default) | llvm -- which C library to
-#             compile against and link (design/libc-migration.md
-#             section 15).  llvm uses the generated headers plus
-#             the WinCE extension headers (ext-include, then
-#             libc-min/include for windows.h/io.h/... only, the
-#             packaged-sysroot order) and links libc.a + libm.a;
-#             libc-min is exactly the historical link.
-#   LLVM_LIBC_A   LLVM libc archive (LIBC_FLAVOR=llvm;
+#   LLVM_LIBC_A   LLVM libc archive (
 #             default: build-llvm-libc/libc/lib/libc.a)
-#   LLVM_LIBM_A   LLVM libm archive (LIBC_FLAVOR=llvm;
+#   LLVM_LIBM_A   LLVM libm archive (
 #             default: build-llvm-libc/libc/lib/libm.a)
-#   LLVM_LIBC_INC generated LLVM libc headers (LIBC_FLAVOR=llvm;
+#   LLVM_LIBC_INC generated LLVM libc headers (
 #             default: build-llvm-libc/libc/include)
 #   OUT_SUFFIX  appended to the output exe name(s), e.g. -llvm
 #             for the parallel LLVM libc build (default: empty)
@@ -61,38 +52,24 @@ CLANG=${CLANG:-build/bin/clang}
 DLLTOOL=${DLLTOOL:-build/bin/llvm-dlltool}
 NM=${NM:-build/bin/llvm-nm}
 CRT_LIB=${CRT_LIB:-build-sysroot/libwince-crt.a}
-LIBC_LIB=${LIBC_LIB:-build-sysroot/libwince-libc-min.a}
 LIBCXX_INC=${LIBCXX_INC:-build-runtimes/include/c++/v1}
 OUT_DIR=${OUT_DIR:-build-sysroot}
 
-# C library flavor (see header): LIBC_LIBS / LIBC_INC_FLAGS are
-# the only places the two flavors differ on compile/link lines.
-LIBC_FLAVOR=${LIBC_FLAVOR:-libc-min}
+# LLVM libc is the only C library (libc-min removed).
 LLVM_LIBC_A=${LLVM_LIBC_A:-build-llvm-libc/libc/lib/libc.a}
 LLVM_LIBM_A=${LLVM_LIBM_A:-build-llvm-libc/libc/lib/libm.a}
 LLVM_LIBC_INC=${LLVM_LIBC_INC:-build-llvm-libc/libc/include}
 OUT_SUFFIX=${OUT_SUFFIX:-}
-case "$LIBC_FLAVOR" in
-  libc-min)
-    LIBC_LIBS="$LIBC_LIB"
-    LIBC_INC_FLAGS="-I$SYSROOT_DIR/libc-min/include -I$SYSROOT_DIR/include"
-    WS2_LIBS=""
-    DELAY_WS2_FLAG=""
-    ;;
-  llvm)
-    [ -f "$LLVM_LIBC_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_A: $LLVM_LIBC_A" >&2; exit 1; }
-    [ -f "$LLVM_LIBM_A" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBM_A: $LLVM_LIBM_A" >&2; exit 1; }
-    [ -d "$LLVM_LIBC_INC" ] || { echo "LIBC_FLAVOR=llvm: no such LLVM_LIBC_INC: $LLVM_LIBC_INC" >&2; exit 1; }
-    LIBC_LIBS="$LLVM_LIBC_A $LLVM_LIBM_A"
-    LIBC_INC_FLAGS="-I$LLVM_LIBC_INC -I$SYSROOT_DIR/ext-include -I$SYSROOT_DIR/libc-min/include"
-    # Same for delay-fail: if a pulled LLVM libc member imports
-    # ws2, it must delay-load like delay-run's, not bind eagerly
-    # (and not fail the link for a missing ws2.lib).
-    WS2_LIBS="$OUT_DIR/ws2.lib"
-    DELAY_WS2_FLAG="-Wl,--delayload=ws2.dll"
-    ;;
-  *) echo "LIBC_FLAVOR must be llvm or libc-min, got: $LIBC_FLAVOR" >&2; exit 1 ;;
-esac
+[ -f "$LLVM_LIBC_A" ] || { echo "no such LLVM_LIBC_A: $LLVM_LIBC_A" >&2; exit 1; }
+[ -f "$LLVM_LIBM_A" ] || { echo "no such LLVM_LIBM_A: $LLVM_LIBM_A" >&2; exit 1; }
+[ -d "$LLVM_LIBC_INC" ] || { echo "no such LLVM_LIBC_INC: $LLVM_LIBC_INC" >&2; exit 1; }
+LIBC_LIBS="$LLVM_LIBC_A $LLVM_LIBM_A"
+LIBC_INC_FLAGS="-I$LLVM_LIBC_INC -I$SYSROOT_DIR/ext-include"
+# Same for delay-fail: if a pulled LLVM libc member imports
+# ws2, it must delay-load like delay-run's, not bind eagerly
+# (and not fail the link for a missing ws2.lib).
+WS2_LIBS="$OUT_DIR/ws2.lib"
+DELAY_WS2_FLAG="-Wl,--delayload=ws2.dll"
 : "${BUILTINS:?set BUILTINS to the compiler-rt builtins archive path}"
 : "${LIBUNWIND:?set LIBUNWIND to the baremetal libunwind.a path}"
 : "${LIBCXXABI:?set LIBCXXABI to the libc++abi.a path}"
@@ -115,7 +92,7 @@ else
   # Same flags as the CI crt compile step.
   # shellcheck disable=SC2086
   "$CLANG" $TARGET -nostdlibinc -fno-builtin -Wall -Wextra \
-    -I"$SYSROOT_DIR/libc-min/include" -I"$SYSROOT_DIR/include" \
+    $LIBC_INC_FLAGS \
     -I"$SYSROOT_DIR/crt" \
     -c "$SYSROOT_DIR/crt/delayimp.c" -o "$OUT_DIR/delayimp.o"
   "$NM" "$OUT_DIR/delayimp.o" | grep -Eq " T __delayLoadHelper2\$" || {
