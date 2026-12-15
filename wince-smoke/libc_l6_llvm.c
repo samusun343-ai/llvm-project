@@ -479,15 +479,24 @@ static int check_math(void) {
 }
 
 static int check_fenv(void) {
-  /* Soft-float environment: round-to-nearest only, no flags. */
+  /* Soft-float environment: round-to-nearest only; exception flags
+   * are kept in software (thread-local) since there is no FPU. */
   int ok = fegetround() == FE_TONEAREST && fesetround(FE_TONEAREST) == 0 &&
            fesetround(FE_DOWNWARD) != 0 && fegetround() == FE_TONEAREST;
   ok = ok && feclearexcept(FE_ALL_EXCEPT) == 0 &&
        fetestexcept(FE_ALL_EXCEPT) == 0 && feraiseexcept(FE_INVALID) == 0 &&
+       fetestexcept(FE_ALL_EXCEPT) == FE_INVALID &&
+       feclearexcept(FE_ALL_EXCEPT) == 0 &&
        fetestexcept(FE_ALL_EXCEPT) == 0;
   fexcept_t flag = 0x1234;
   ok = ok && fegetexceptflag(&flag, FE_ALL_EXCEPT) == 0 && flag == 0 &&
-       fesetexceptflag(&flag, FE_ALL_EXCEPT) == 0;
+       fesetexceptflag(&flag, FE_ALL_EXCEPT) == 0 &&
+       feraiseexcept(FE_OVERFLOW) == 0 &&
+       fegetexceptflag(&flag, FE_ALL_EXCEPT) == 0 &&
+       (flag & FE_OVERFLOW) != 0 && feclearexcept(FE_ALL_EXCEPT) == 0 &&
+       fesetexceptflag(&flag, FE_ALL_EXCEPT) == 0 &&
+       fetestexcept(FE_ALL_EXCEPT) == (flag & FE_ALL_EXCEPT) &&
+       feclearexcept(FE_ALL_EXCEPT) == 0;
   fenv_t env;
   ok = ok && fegetenv(&env) == 0 && fesetenv(&env) == 0 &&
        fesetenv(FE_DFL_ENV) == 0 && feholdexcept(&env) == 0 &&
