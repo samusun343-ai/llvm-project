@@ -954,6 +954,7 @@ set(TARGET_LIBM_ENTRYPOINTS
     libc.src.math.erfc
     libc.src.math.erfcf
     libc.src.math.lgamma
+    libc.src.math.lgamma_r
     libc.src.math.lgammaf
     libc.src.math.tgamma
     libc.src.math.tgammaf

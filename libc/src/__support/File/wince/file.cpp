@@ -142,6 +142,20 @@ ErrorOr<WinceFile *> create_file_from_fd(int fd, const char *mode) {
   if ((want_read && !wince::fd_readable(fd)) ||
       (want_write && !wince::fd_writable(fd)))
     return Error(EINVAL);
+  bool append =
+      (modeflags & static_cast<File::ModeFlags>(OpenMode::APPEND)) != 0;
+  if (append) {
+    // POSIX fdopen: "a" positions the stream at end-of-file and
+    // writes append.  The fd itself may have been opened without
+    // O_APPEND, so set the description flag (fd_write then seeks
+    // to the end on every write) and move to the end now, which
+    // is also the initial read position for "a+".
+    auto flags = wince::fd_flags(fd);
+    if (flags.has_value())
+      wince::fd_setfl(fd, flags.value() | wince::O_APPEND_V);
+    if (wince::fd_kind(fd) == wince::FdKind::FILE)
+      wince::fd_seek(fd, 0, 2 /* SEEK_END */);
+  }
   return make_file(fd, modeflags);
 }
 

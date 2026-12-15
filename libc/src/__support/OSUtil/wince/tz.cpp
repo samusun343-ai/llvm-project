@@ -886,11 +886,37 @@ struct tm *localtime_r_locked(const time_t *timer, struct tm *result) {
   return result;
 }
 
+// Civil fields as if UTC, with out-of-range fields normalised
+// arithmetically (tm_mon may be any int, tm_mday/hour/min/sec may
+// overflow their usual ranges).  Returns false when the result
+// cannot be represented back into a struct tm (normalised tm_year
+// would not fit in int); the bound matches the generic LLVM libc
+// update_from_seconds range so mktime/timegm agree with it.
+// Field magnitudes are bounded by int, so every intermediate fits
+// in int64_t.
+bool civil_seconds(const struct tm *tm, int64_t *out) {
+  int64_t year = static_cast<int64_t>(tm->tm_year) + 1900;
+  int64_t mon = tm->tm_mon;
+  int64_t q = mon >= 0 ? mon / 12 : -((-mon + 11) / 12);
+  int64_t r = mon - q * 12; // [0, 11]
+  year += q;
+  int64_t days = days_from_civil(year, static_cast<unsigned>(r) + 1, 1) +
+                 (static_cast<int64_t>(tm->tm_mday) - 1);
+  int64_t secs = days * 86400 + static_cast<int64_t>(tm->tm_hour) * 3600 +
+                 static_cast<int64_t>(tm->tm_min) * 60 + tm->tm_sec;
+  constexpr int64_t kMaxSecs = 2147483647LL * 31622400LL;
+  constexpr int64_t kMinSecs = -2147483648LL * 31622400LL;
+  if (secs > kMaxSecs || secs < kMinSecs)
+    return false;
+  *out = secs;
+  return true;
+}
+
 time_t timegm_internal(struct tm *tm) {
-  int64_t days = days_from_civil(tm->tm_year + 1900,
-                                 static_cast<unsigned>(tm->tm_mon) + 1,
-                                 static_cast<unsigned>(tm->tm_mday));
-  time_t t = days * 86400 + tm->tm_hour * 3600 + tm->tm_min * 60 + tm->tm_sec;
+  int64_t secs;
+  if (!civil_seconds(tm, &secs))
+    return static_cast<time_t>(-1);
+  time_t t = static_cast<time_t>(secs);
   // Normalise the caller's struct, as mktime does.
   struct tm norm;
   gmtime_r_internal(&t, &norm);
@@ -919,6 +945,11 @@ time_t timegm_impl(struct tm *tm) {
     libc_errno = EINVAL;
     return static_cast<time_t>(-1);
   }
+  int64_t secs;
+  if (!civil_seconds(tm, &secs)) {
+    libc_errno = EOVERFLOW;
+    return static_cast<time_t>(-1);
+  }
   return timegm_internal(tm);
 }
 
@@ -937,6 +968,11 @@ time_t mktime_impl(struct tm *tm) {
   // (spring forward); the pre-transition offset is used, shifting
   // the result forward past the gap.
   struct tm as_utc = want;
+  int64_t civil_secs;
+  if (!civil_seconds(&as_utc, &civil_secs)) {
+    libc_errno = EOVERFLOW;
+    return static_cast<time_t>(-1);
+  }
   time_t civil = timegm_internal(&as_utc);
   long offs[2];
   int n_offs = 0;
@@ -1006,6 +1042,23 @@ void tz_offset_now(long *off, int *isdst) {
 }
 
 // --- strftime: LC_TIME locale names/formats, %Z/%z from the tm ---
+//
+// Conversion syntax: % [flags] [width] [E|O] [:...] spec, where
+// flags are any of 0 + - _ ^ # and width is a decimal minimum
+// field width.  This matches the generic LLVM libc strftime_core
+// semantics (width replaces the default pad length, '0' forces
+// zero padding, '+' forces a sign on year/century conversions
+// whose value or width exceeds the default width, string
+// conversions space-pad to the width, composite conversions pad
+// their first numeric field so the whole conversion reaches the
+// width, out-of-range weekday/month names print "?", and %z/%Z
+// print nothing when tm_isdst < 0) while keeping the LC_TIME
+// locale names/formats this layer exists for.
+//
+// Only the fields a conversion actually needs are read: in
+// particular tm_zone/tm_gmtoff are touched only for %Z/%z (and
+// only when tm_isdst >= 0), so a tm with uninitialised extension
+// fields is safe for every other conversion.
 
 namespace {
 
@@ -1014,7 +1067,18 @@ struct FmtOut {
   size_t max;
   size_t len; // would-be length, excluding NUL
   const LocaleData *loc;
-  char zone_fallback[64]; // tzname copy for %Z when tm_zone is empty
+};
+
+struct FmtOpts {
+  int width = 0;      // minimum field width when width_set
+  bool width_set = false;
+  bool zero = false;  // '0' flag
+  bool plus = false;  // '+' flag
+  bool nopad = false; // '-' flag
+  bool space = false; // '_' flag
+  bool upper = false; // '^' flag
+  bool swapcase = false; // '#' flag
+  int colons = 0;     // %:z / %::z / %:::z
 };
 
 void fmt_putc(FmtOut *o, char c) {
@@ -1022,242 +1086,477 @@ void fmt_putc(FmtOut *o, char c) {
     o->buf[o->len] = c;
   ++o->len;
 }
-void fmt_puts(FmtOut *o, const char *s) {
-  while (*s)
-    fmt_putc(o, *s++);
+size_t fmt_strlen(const char *s) {
+  size_t n = 0;
+  while (s[n])
+    ++n;
+  return n;
 }
-void fmt_puts_lower(FmtOut *o, const char *s) {
-  for (; *s; ++s)
-    fmt_putc(o, *s >= 'A' && *s <= 'Z' ? static_cast<char>(*s - 'A' + 'a')
-                                       : *s);
+void fmt_puts_raw(FmtOut *o, const char *s, const FmtOpts &opts) {
+  for (; *s; ++s) {
+    char c = *s;
+    if (opts.upper && c >= 'a' && c <= 'z')
+      c = static_cast<char>(c - 'a' + 'A');
+    else if (opts.swapcase && c >= 'a' && c <= 'z')
+      c = static_cast<char>(c - 'a' + 'A');
+    else if (opts.swapcase && c >= 'A' && c <= 'Z')
+      c = static_cast<char>(c - 'A' + 'a');
+    fmt_putc(o, c);
+  }
 }
-void fmt_num(FmtOut *o, long value, int width, char pad) {
+// String conversion: space-pad on the left to the field width.
+void fmt_str(FmtOut *o, const char *s, const FmtOpts &opts) {
+  if (opts.width_set && !opts.nopad) {
+    size_t n = fmt_strlen(s);
+    for (int i = static_cast<int>(n); i < opts.width; ++i)
+      fmt_putc(o, ' ');
+  }
+  fmt_puts_raw(o, s, opts);
+}
+void fmt_str_lower(FmtOut *o, const char *s, const FmtOpts &opts) {
+  char lower[64];
+  size_t i = 0;
+  for (; s[i] && i + 1 < sizeof(lower); ++i)
+    lower[i] = s[i] >= 'A' && s[i] <= 'Z'
+                   ? static_cast<char>(s[i] - 'A' + 'a')
+                   : s[i];
+  lower[i] = 0;
+  fmt_str(o, lower, opts);
+}
+
+// Numeric conversion.  default_width/default_pad are the
+// conversion's usual padding; an explicit width replaces the pad
+// length.  plus_threshold > 0 marks year-like conversions where
+// the '+' flag may force a sign (value above the threshold, or a
+// width above the default width).
+void fmt_num(FmtOut *o, int64_t value, int default_width, char default_pad,
+             const FmtOpts &opts, int64_t plus_threshold = 0) {
   char rev[24];
   int ri = 0;
   bool neg = value < 0;
-  unsigned long uv =
-      neg ? static_cast<unsigned long>(-value)
-          : static_cast<unsigned long>(value);
+  uint64_t uv = neg ? static_cast<uint64_t>(-(value + 1)) + 1
+                    : static_cast<uint64_t>(value);
   if (uv == 0)
     rev[ri++] = '0';
   while (uv) {
     rev[ri++] = static_cast<char>('0' + uv % 10);
     uv /= 10;
   }
-  int total = ri + (neg ? 1 : 0);
-  if (pad == '0' && neg)
-    fmt_putc(o, '-');
+  char sign = 0;
+  if (neg)
+    sign = '-';
+  else if (opts.plus && plus_threshold > 0 &&
+           (value > plus_threshold ||
+            (opts.width_set && opts.width > default_width)))
+    sign = '+';
+  int width = opts.nopad ? 0
+              : opts.width_set ? opts.width
+                               : default_width;
+  if (width < 0)
+    width = 0;
+  char pad = opts.zero ? '0' : opts.space ? ' ' : default_pad;
+  int total = ri + (sign ? 1 : 0);
+  if (pad == '0' && sign)
+    fmt_putc(o, sign);
   for (int i = total; i < width; ++i)
     fmt_putc(o, pad);
-  if (pad != '0' && neg)
-    fmt_putc(o, '-');
+  if (pad != '0' && sign)
+    fmt_putc(o, sign);
   while (ri)
     fmt_putc(o, rev[--ri]);
 }
 
-// %z / %:z / %::z / %:::z from tm_gmtoff.
-void fmt_zone_offset(FmtOut *o, const struct tm *tm, int colons) {
-  long off = tm->tm_gmtoff;
-  fmt_putc(o, off < 0 ? '-' : '+');
-  unsigned long a = off < 0 ? static_cast<unsigned long>(-off)
-                            : static_cast<unsigned long>(off);
-  unsigned hh = static_cast<unsigned>(a / 3600),
-           mm = static_cast<unsigned>((a / 60) % 60),
-           ss = static_cast<unsigned>(a % 60);
-  fmt_num(o, static_cast<long>(hh), 2, '0');
-  if (colons >= 1)
-    fmt_putc(o, ':');
-  fmt_num(o, static_cast<long>(mm), 2, '0');
-  if (colons >= 2 || (colons == 0 && ss != 0)) {
-    if (colons >= 2)
-      fmt_putc(o, ':');
-    fmt_num(o, static_cast<long>(ss), 2, '0');
-  }
+// Options for the first numeric field of a composite conversion:
+// the width applies to the whole conversion, so the first field
+// is padded to (width - trailing length); a width at or below
+// the trailing length removes its padding entirely.
+FmtOpts fmt_first_opts(const FmtOpts &opts, int trailing_len) {
+  FmtOpts first = opts;
+  if (opts.width_set)
+    first.width = opts.width - trailing_len;
+  return first;
+}
+// Options for the remaining fields of a composite conversion:
+// default padding, but flags still apply (e.g. %026c zero-pads
+// the %e day).
+FmtOpts fmt_rest_opts(const FmtOpts &opts) {
+  FmtOpts rest = opts;
+  rest.width = 0;
+  rest.width_set = false;
+  return rest;
 }
 
-void fmt_recurse(FmtOut *o, const char *fmt, const struct tm *tm);
+bool fmt_is_leap(int64_t y) {
+  return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+}
 
-void fmt_conv(FmtOut *o, char spec, int colons, const struct tm *tm) {
+// ISO 8601 week date from tm_year/tm_yday/tm_wday only (the
+// fields the conversion is defined on).
+void fmt_iso(const struct tm *tm, int64_t *iso_year, int *iso_week) {
+  int64_t year = static_cast<int64_t>(tm->tm_year) + 1900;
+  int wday = ((tm->tm_wday % 7) + 7) % 7; // 0=Sunday
+  int iso_day = wday == 0 ? 7 : wday;     // 1=Monday .. 7=Sunday
+  int diy = fmt_is_leap(year) ? 366 : 365;
+  // Ordinal (0-based, may leave the year) of this week's Thursday;
+  // the ISO year is the year that Thursday falls in.
+  int thursday = tm->tm_yday + (4 - iso_day);
+  int64_t iy = year + (thursday < 0 ? -1 : thursday >= diy ? 1 : 0);
+  int thursday_iso = thursday + (iy < year
+                                     ? (fmt_is_leap(year - 1) ? 366 : 365)
+                                 : iy > year ? -diy
+                                             : 0);
+  // Weekday of Jan 4 of the ISO year, from Jan 1 of this year.
+  int jan1_wday = (((wday - tm->tm_yday) % 7) + 7) % 7;
+  int jan4_offset = 3 + (iy < year ? -(fmt_is_leap(year - 1) ? 366 : 365)
+                        : iy > year ? diy
+                                    : 0);
+  int jan4_wday = (((jan1_wday + jan4_offset) % 7) + 7) % 7;
+  int jan4_iso_day = jan4_wday == 0 ? 7 : jan4_wday;
+  int week1_thursday = 3 + (4 - jan4_iso_day);
+  *iso_year = iy;
+  *iso_week = (thursday_iso - week1_thursday) / 7 + 1;
+}
+
+void fmt_recurse(FmtOut *o, const char *fmt, const struct tm *tm,
+                 const FmtOpts &inherit);
+
+// Render a locale format string, then space-pad the whole result
+// to the field width (composite %c/%x/%X with a width).
+void fmt_composite(FmtOut *o, const char *fmt, const struct tm *tm,
+                   const FmtOpts &opts) {
+  char tmp[1024];
+  FmtOut sub;
+  sub.buf = tmp;
+  sub.max = sizeof(tmp);
+  sub.len = 0;
+  sub.loc = o->loc;
+  fmt_recurse(&sub, fmt, tm, fmt_rest_opts(opts));
+  size_t stored = sub.len < sizeof(tmp) - 1 ? sub.len : sizeof(tmp) - 1;
+  tmp[stored] = 0;
+  if (opts.width_set && !opts.nopad) {
+    for (int i = static_cast<int>(sub.len); i < opts.width; ++i)
+      fmt_putc(o, ' ');
+  }
+  for (size_t i = 0; i < stored; ++i)
+    fmt_putc(o, tmp[i]);
+  if (sub.len > stored)
+    o->len += sub.len - stored; // count what did not fit the temp
+}
+
+bool fmt_streq(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+
+void fmt_conv(FmtOut *o, char spec, const FmtOpts &opts,
+              const struct tm *tm, const char *raw, size_t raw_len) {
   const LocaleData *loc = o->loc;
-  int hour12 = tm->tm_hour % 12;
-  if (hour12 == 0)
-    hour12 = 12;
+  int hour12 = ((tm->tm_hour % 12) + 11) % 12 + 1;
   switch (spec) {
   case 'a':
-    fmt_puts(o, loc->abday[((tm->tm_wday % 7) + 7) % 7]);
+    fmt_str(o,
+            tm->tm_wday >= 0 && tm->tm_wday <= 6 ? loc->abday[tm->tm_wday]
+                                                 : "?",
+            opts);
     break;
   case 'A':
-    fmt_puts(o, loc->day[((tm->tm_wday % 7) + 7) % 7]);
+    fmt_str(o,
+            tm->tm_wday >= 0 && tm->tm_wday <= 6 ? loc->day[tm->tm_wday]
+                                                 : "?",
+            opts);
     break;
   case 'b':
   case 'h':
-    fmt_puts(o, loc->abmon[((tm->tm_mon % 12) + 12) % 12]);
+    fmt_str(o,
+            tm->tm_mon >= 0 && tm->tm_mon <= 11 ? loc->abmon[tm->tm_mon]
+                                                : "?",
+            opts);
     break;
   case 'B':
-    fmt_puts(o, loc->mon[((tm->tm_mon % 12) + 12) % 12]);
+    fmt_str(o,
+            tm->tm_mon >= 0 && tm->tm_mon <= 11 ? loc->mon[tm->tm_mon] : "?",
+            opts);
     break;
   case 'c':
-    fmt_recurse(o, loc->d_t_fmt, tm);
+    fmt_composite(o, loc->d_t_fmt, tm, opts);
     break;
   case 'C':
-    fmt_num(o, (tm->tm_year + 1900) / 100, 2, '0');
+    fmt_num(o, (static_cast<int64_t>(tm->tm_year) + 1900) / 100, 2, '0',
+            opts, 99);
     break;
   case 'd':
-    fmt_num(o, tm->tm_mday, 2, '0');
+    fmt_num(o, tm->tm_mday, 2, '0', opts);
     break;
-  case 'D':
-    fmt_recurse(o, "%m/%d/%y", tm);
+  case 'D': { // %m/%d/%y
+    fmt_num(o, tm->tm_mon + 1, 2, '0', fmt_first_opts(opts, 6));
+    fmt_putc(o, '/');
+    fmt_num(o, tm->tm_mday, 2, '0', fmt_rest_opts(opts));
+    fmt_putc(o, '/');
+    fmt_num(o, ((tm->tm_year % 100) + 100) % 100, 2, '0',
+            fmt_rest_opts(opts));
     break;
+  }
   case 'e':
-    fmt_num(o, tm->tm_mday, 2, ' ');
+    fmt_num(o, tm->tm_mday, 2, ' ', opts);
     break;
-  case 'F':
-    fmt_recurse(o, "%Y-%m-%d", tm);
+  case 'F': { // %Y-%m-%d
+    fmt_num(o, static_cast<int64_t>(tm->tm_year) + 1900, 4, '0',
+            fmt_first_opts(opts, 6), 9999);
+    fmt_putc(o, '-');
+    fmt_num(o, tm->tm_mon + 1, 2, '0', fmt_rest_opts(opts));
+    fmt_putc(o, '-');
+    fmt_num(o, tm->tm_mday, 2, '0', fmt_rest_opts(opts));
     break;
+  }
   case 'G':
   case 'g':
   case 'V': {
-    // ISO week date: the Thursday of the current week fixes the
-    // ISO year; week 1 contains Jan 4.
-    int64_t days = days_from_civil(tm->tm_year + 1900,
-                                   static_cast<unsigned>(tm->tm_mon) + 1,
-                                   static_cast<unsigned>(tm->tm_mday));
-    int iso_wday = tm->tm_wday == 0 ? 7 : tm->tm_wday;
-    int64_t thursday = days + (4 - iso_wday);
     int64_t iso_year;
-    unsigned m, d;
-    civil_from_days(thursday, &iso_year, &m, &d);
+    int iso_week;
+    fmt_iso(tm, &iso_year, &iso_week);
     if (spec == 'G')
-      fmt_num(o, static_cast<long>(iso_year), 4, '0');
+      fmt_num(o, iso_year, 4, '0', opts, 9999);
     else if (spec == 'g')
-      fmt_num(o, static_cast<long>(((iso_year % 100) + 100) % 100), 2, '0');
-    else {
-      int64_t jan4 = days_from_civil(iso_year, 1, 4);
-      int64_t jan4_wday = (jan4 + 4) % 7;
-      if (jan4_wday < 0)
-        jan4_wday += 7;
-      int64_t week1_thursday =
-          jan4 + (4 - (jan4_wday == 0 ? 7 : jan4_wday));
-      fmt_num(o, static_cast<long>((thursday - week1_thursday) / 7 + 1), 2,
-              '0');
-    }
+      fmt_num(o, ((iso_year % 100) + 100) % 100, 2, '0', opts);
+    else
+      fmt_num(o, iso_week, 2, '0', opts);
     break;
   }
   case 'H':
-    fmt_num(o, tm->tm_hour, 2, '0');
+    fmt_num(o, tm->tm_hour, 2, '0', opts);
     break;
   case 'I':
-    fmt_num(o, hour12, 2, '0');
+    fmt_num(o, hour12, 2, '0', opts);
     break;
   case 'j':
-    fmt_num(o, tm->tm_yday + 1, 3, '0');
+    fmt_num(o, tm->tm_yday + 1, 3, '0', opts);
     break;
   case 'k':
-    fmt_num(o, tm->tm_hour, 2, ' ');
+    fmt_num(o, tm->tm_hour, 2, ' ', opts);
     break;
   case 'l':
-    fmt_num(o, hour12, 2, ' ');
+    fmt_num(o, hour12, 2, ' ', opts);
     break;
   case 'm':
-    fmt_num(o, tm->tm_mon + 1, 2, '0');
+    fmt_num(o, tm->tm_mon + 1, 2, '0', opts);
     break;
   case 'M':
-    fmt_num(o, tm->tm_min, 2, '0');
+    fmt_num(o, tm->tm_min, 2, '0', opts);
     break;
   case 'n':
     fmt_putc(o, '\n');
     break;
   case 'p':
-    fmt_puts(o, tm->tm_hour < 12 ? loc->am_str : loc->pm_str);
+    fmt_str(o, tm->tm_hour < 12 ? loc->am_str : loc->pm_str, opts);
     break;
   case 'P':
-    fmt_puts_lower(o, tm->tm_hour < 12 ? loc->am_str : loc->pm_str);
+    fmt_str_lower(o, tm->tm_hour < 12 ? loc->am_str : loc->pm_str, opts);
     break;
-  case 'r':
-    fmt_recurse(o, loc->t_fmt_ampm, tm);
+  case 'r': // locale 12-hour time; the C locale form is %I:%M:%S %p
+    if (fmt_streq(loc->t_fmt_ampm, "%I:%M:%S %p")) {
+      fmt_num(o, hour12, 2, '0', fmt_first_opts(opts, 9));
+      fmt_putc(o, ':');
+      fmt_num(o, tm->tm_min, 2, '0', fmt_rest_opts(opts));
+      fmt_putc(o, ':');
+      fmt_num(o, tm->tm_sec, 2, '0', fmt_rest_opts(opts));
+      fmt_putc(o, ' ');
+      fmt_str(o, tm->tm_hour < 12 ? loc->am_str : loc->pm_str,
+              fmt_rest_opts(opts));
+    } else {
+      fmt_composite(o, loc->t_fmt_ampm, tm, opts);
+    }
     break;
-  case 'R':
-    fmt_recurse(o, "%H:%M", tm);
+  case 'R': // %H:%M
+    fmt_num(o, tm->tm_hour, 2, '0', fmt_first_opts(opts, 3));
+    fmt_putc(o, ':');
+    fmt_num(o, tm->tm_min, 2, '0', fmt_rest_opts(opts));
     break;
   case 's': {
+    // Seconds since the epoch for this local time: mktime()
+    // semantics, without reading tm_gmtoff/tm_zone.
     struct tm copy = *tm;
-    fmt_num(o, static_cast<long>(timegm_internal(&copy) - tm->tm_gmtoff), 1,
-            '0');
+    TzGuard guard;
+    tz_ensure_locked();
+    int64_t civil;
+    if (!civil_seconds(&copy, &civil)) {
+      fmt_num(o, -1, 1, '0', opts);
+      break;
+    }
+    long off;
+    int isdst;
+    const char *abbr;
+    tz_offset_at(static_cast<time_t>(civil), &off, &isdst, &abbr);
+    fmt_num(o, civil - off, 1, '0', opts);
     break;
   }
   case 'S':
-    fmt_num(o, tm->tm_sec, 2, '0');
+    fmt_num(o, tm->tm_sec, 2, '0', opts);
     break;
   case 't':
     fmt_putc(o, '\t');
     break;
-  case 'T':
-    fmt_recurse(o, "%H:%M:%S", tm);
+  case 'T': // %H:%M:%S
+    fmt_num(o, tm->tm_hour, 2, '0', fmt_first_opts(opts, 6));
+    fmt_putc(o, ':');
+    fmt_num(o, tm->tm_min, 2, '0', fmt_rest_opts(opts));
+    fmt_putc(o, ':');
+    fmt_num(o, tm->tm_sec, 2, '0', fmt_rest_opts(opts));
     break;
-  case 'u':
-    fmt_num(o, tm->tm_wday == 0 ? 7 : tm->tm_wday, 1, '0');
+  case 'u': {
+    int wday = ((tm->tm_wday % 7) + 7) % 7;
+    fmt_num(o, wday == 0 ? 7 : wday, 1, '0', opts);
     break;
+  }
   case 'U':
-    fmt_num(o, (tm->tm_yday - tm->tm_wday + 7) / 7, 2, '0');
+    fmt_num(o, (tm->tm_yday - tm->tm_wday + 7) / 7, 2, '0', opts);
     break;
   case 'w':
-    fmt_num(o, tm->tm_wday, 1, '0');
+    fmt_num(o, tm->tm_wday, 1, '0', opts);
     break;
   case 'W':
-    fmt_num(o, (tm->tm_yday - ((tm->tm_wday + 6) % 7) + 7) / 7, 2, '0');
+    fmt_num(o, (tm->tm_yday - ((tm->tm_wday + 6) % 7) + 7) / 7, 2, '0',
+            opts);
     break;
   case 'x':
-    fmt_recurse(o, loc->d_fmt, tm);
+    if (fmt_streq(loc->d_fmt, "%m/%d/%y"))
+      fmt_conv(o, 'D', opts, tm, raw, raw_len);
+    else
+      fmt_composite(o, loc->d_fmt, tm, opts);
     break;
   case 'X':
-    fmt_recurse(o, loc->t_fmt, tm);
+    if (fmt_streq(loc->t_fmt, "%H:%M:%S"))
+      fmt_conv(o, 'T', opts, tm, raw, raw_len);
+    else
+      fmt_composite(o, loc->t_fmt, tm, opts);
     break;
   case 'y':
-    fmt_num(o, ((tm->tm_year % 100) + 100) % 100, 2, '0');
+    fmt_num(o, ((tm->tm_year % 100) + 100) % 100, 2, '0', opts);
     break;
   case 'Y':
-    fmt_num(o, tm->tm_year + 1900, 4, '0');
+    fmt_num(o, static_cast<int64_t>(tm->tm_year) + 1900, 4, '0', opts,
+            9999);
     break;
-  case 'z':
-    fmt_zone_offset(o, tm, colons);
+  case 'z': {
+    if (tm->tm_isdst < 0)
+      break; // no zone information in the tm
+    char tmp[32];
+    FmtOut sub;
+    sub.buf = tmp;
+    sub.max = sizeof(tmp);
+    sub.len = 0;
+    sub.loc = o->loc;
+    long off = tm->tm_gmtoff;
+    fmt_putc(&sub, off < 0 ? '-' : '+');
+    unsigned long a = off < 0 ? static_cast<unsigned long>(-off)
+                              : static_cast<unsigned long>(off);
+    unsigned hh = static_cast<unsigned>(a / 3600),
+             mm = static_cast<unsigned>((a / 60) % 60),
+             ss = static_cast<unsigned>(a % 60);
+    FmtOpts plain;
+    fmt_num(&sub, static_cast<long>(hh), 2, '0', plain);
+    if (opts.colons >= 1)
+      fmt_putc(&sub, ':');
+    fmt_num(&sub, static_cast<long>(mm), 2, '0', plain);
+    if (opts.colons >= 2 || (opts.colons == 0 && ss != 0)) {
+      if (opts.colons >= 2)
+        fmt_putc(&sub, ':');
+      fmt_num(&sub, static_cast<long>(ss), 2, '0', plain);
+    }
+    tmp[sub.len < sizeof(tmp) ? sub.len : sizeof(tmp) - 1] = 0;
+    fmt_str(o, tmp, opts);
     break;
-  case 'Z':
-    if (tm->tm_zone && *tm->tm_zone)
-      fmt_puts(o, tm->tm_zone);
-    else
-      fmt_puts(o, o->zone_fallback);
+  }
+  case 'Z': {
+    if (tm->tm_isdst < 0)
+      break; // no zone information in the tm
+    if (tm->tm_zone && *tm->tm_zone) {
+      fmt_str(o, tm->tm_zone, opts);
+    } else {
+      // No zone in the tm: the current zone's name.  Computed
+      // here, on demand, so other conversions never read tm_zone.
+      char fallback[64];
+      {
+        TzGuard guard;
+        tz_ensure_locked();
+        str_ncopy(fallback, tzname[tm->tm_isdst > 0 ? 1 : 0],
+                  sizeof(fallback));
+      }
+      fmt_str(o, fallback, opts);
+    }
     break;
+  }
   case '%':
     fmt_putc(o, '%');
     break;
   default:
-    fmt_putc(o, '%');
-    fmt_putc(o, spec);
+    // Unknown conversion: print it literally, as written.
+    for (size_t i = 0; i < raw_len; ++i)
+      fmt_putc(o, raw[i]);
     break;
   }
 }
 
-void fmt_recurse(FmtOut *o, const char *fmt, const struct tm *tm) {
+void fmt_recurse(FmtOut *o, const char *fmt, const struct tm *tm,
+                 const FmtOpts &inherit) {
   for (const char *p = fmt; *p; ++p) {
-    if (*p != '%' || !p[1]) {
+    if (*p != '%') {
       fmt_putc(o, *p);
       continue;
     }
+    const char *raw = p;
     ++p;
-    // %E/%O modifiers: no era/alternative-digit data in the built-in
-    // locales, so they select the plain conversion.
+    if (!*p) {
+      fmt_putc(o, '%');
+      break;
+    }
+    FmtOpts opts = inherit;
+    opts.width = 0;
+    opts.width_set = false;
+    opts.colons = 0;
+    // Flags.
+    for (;; ++p) {
+      if (*p == '0')
+        opts.zero = true;
+      else if (*p == '+')
+        opts.plus = true;
+      else if (*p == '-')
+        opts.nopad = true;
+      else if (*p == '_')
+        opts.space = true;
+      else if (*p == '^')
+        opts.upper = true;
+      else if (*p == '#')
+        opts.swapcase = true;
+      else
+        break;
+    }
+    // Minimum field width.
+    if (*p >= '0' && *p <= '9') {
+      int width = 0;
+      while (*p >= '0' && *p <= '9') {
+        if (width < 100000)
+          width = width * 10 + (*p - '0');
+        ++p;
+      }
+      opts.width = width;
+      opts.width_set = true;
+    }
+    // %E/%O modifiers: no era/alternative-digit data in the
+    // built-in locales, so they select the plain conversion.
     if ((*p == 'E' || *p == 'O') && p[1])
       ++p;
-    int colons = 0;
-    while (*p == ':' && colons < 3) {
-      ++colons;
+    while (*p == ':' && opts.colons < 3) {
+      ++opts.colons;
       ++p;
     }
     if (!*p) {
       fmt_putc(o, '%');
       break;
     }
-    fmt_conv(o, *p, colons, tm);
+    fmt_conv(o, *p, opts, tm, raw, static_cast<size_t>(p - raw) + 1);
   }
 }
 
@@ -1272,15 +1571,8 @@ size_t strftime_impl(char *buffer, size_t buffsz, const char *format,
   o.max = buffsz;
   o.len = 0;
   o.loc = locale_data_for(loc, LC_TIME);
-  o.zone_fallback[0] = 0;
-  if (!timeptr->tm_zone || !*timeptr->tm_zone) {
-    // %Z with no zone in the tm: the current zone's name.
-    TzGuard guard;
-    tz_ensure_locked();
-    str_ncopy(o.zone_fallback, tzname[timeptr->tm_isdst > 0 ? 1 : 0],
-              sizeof(o.zone_fallback));
-  }
-  fmt_recurse(&o, format, timeptr);
+  FmtOpts inherit;
+  fmt_recurse(&o, format, timeptr, inherit);
   if (o.len >= buffsz)
     return 0; // does not fit, per C standard
   buffer[o.len] = 0;

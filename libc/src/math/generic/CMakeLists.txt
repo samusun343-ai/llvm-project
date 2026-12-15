@@ -5126,6 +5126,17 @@ add_entrypoint_object(
 )
 
 add_entrypoint_object(
+  lgamma_r
+  SRCS
+    lgamma_r.cpp
+  HDRS
+    ../lgamma_r.h
+  DEPENDS
+    libc.src.__support.math.lgamma
+    libc.src.errno.errno
+)
+
+add_entrypoint_object(
   lgammaf
   SRCS
     lgammaf.cpp

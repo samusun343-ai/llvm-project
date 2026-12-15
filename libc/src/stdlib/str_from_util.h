@@ -116,6 +116,18 @@ int strfromfloat_convert(printf_core::Writer<write_mode> *writer,
   if (strfromfloat_bits.is_inf_or_nan())
     return convert_inf_nan(writer, section);
 
+  // For f/e/a conversions the output is at least precision + 2
+  // characters (a digit, the decimal point, and precision digits
+  // after it), so a precision near INT_MAX cannot be represented
+  // in the int return value.  Report overflow up front instead of
+  // counting billions of dropped characters (and wrapping the
+  // count on 32-bit size_t targets).
+  if (section.precision >= 2147483646 &&
+      (section.conv_name == 'f' || section.conv_name == 'F' ||
+       section.conv_name == 'e' || section.conv_name == 'E' ||
+       section.conv_name == 'a' || section.conv_name == 'A'))
+    return -printf_core::OVERFLOW_ERROR;
+
   switch (section.conv_name) {
   case 'f':
   case 'F':

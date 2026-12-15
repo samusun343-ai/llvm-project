@@ -1021,6 +1021,21 @@ path __temp_directory_path(error_code* ec) {
   if (ret == nullptr) {
 #  if defined(__ANDROID__)
     ret = "/data/local/tmp";
+#  elif defined(__WINCE__)
+    // WinCE has no /tmp and no per-process temp directory.  Fall
+    // back to the first candidate that exists and is a directory:
+    // the storage card (the usual writable volume), then the
+    // current directory, then the root.
+    for (const char* candidate : {"/Storage Card", ".", "/"}) {
+      error_code candidate_ec;
+      file_status candidate_st = detail::posix_stat(path(candidate), &candidate_ec);
+      if (exists(candidate_st) && is_directory(candidate_st)) {
+        ret = candidate;
+        break;
+      }
+    }
+    if (ret == nullptr)
+      ret = "/";
 #  else
     ret = "/tmp";
 #  endif

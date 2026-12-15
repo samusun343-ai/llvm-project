@@ -31,8 +31,10 @@ LLVM_LIBC_FUNCTION(int, strfromf,
   else
     result = writer.write(section.raw_string);
 
-  if (result < 0)
-    return result;
+  if (result < 0) {
+    libc_errno = printf_core::internal_error_to_errno(-result);
+    return -1;
+  }
 
   if (n > 0)
     wb.buff[wb.buff_cur] = '\0';

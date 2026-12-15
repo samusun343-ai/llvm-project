@@ -54,6 +54,18 @@ LIBC_INLINE double lgamma(double x) {
          + series + shift;
 }
 
+LIBC_INLINE double lgamma_r(double x, int *signp) {
+  // Sign of Gamma(x): positive for x > 0; for x < 0 the reflection
+  // formula gives sign(Gamma(x)) = sign(sin(pi x)) because
+  // Gamma(1-x) > 0 there.  Poles and NaN report +1.
+  int sign = 1;
+  if (x < 0 && x != trunc(x))
+    sign = sin(3.14159265358979323846 * x) < 0 ? -1 : 1;
+  if (signp)
+    *signp = sign;
+  return lgamma(x);
+}
+
 LIBC_INLINE double tgamma(double x) {
   using FPBits = fputil::FPBits<double>;
   if (x == trunc(x) && x <= 0) {
