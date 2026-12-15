@@ -1059,6 +1059,27 @@ ErrorOr<int64_t> fd_seek(int fd, int64_t offset, int whence) {
     method = FILE_END;
   else if (whence != 0)
     return Error(EINVAL);
+  // A negative resulting offset is EINVAL (POSIX); WinCE reports a
+  // generic error, so check the target position first.
+  {
+    int64_t base = 0;
+    if (whence == 1 && offset < 0) {
+      int32_t hi = 0;
+      DWORD lo = ::SetFilePointer(fd_table[fd].handle, 0, &hi,
+                                  FILE_CURRENT);
+      if (lo == INVALID_SET_FILE_POINTER && last_errno() != 0)
+        return Error(last_errno());
+      base = (static_cast<int64_t>(static_cast<uint32_t>(hi)) << 32) | lo;
+    } else if (whence == 2 && offset < 0) {
+      BY_HANDLE_FILE_INFORMATION info;
+      if (!::GetFileInformationByHandle(fd_table[fd].handle, &info))
+        return Error(last_errno());
+      base = (static_cast<int64_t>(info.file_size_high) << 32) |
+             info.file_size_low;
+    }
+    if (base + offset < 0)
+      return Error(EINVAL);
+  }
   int32_t low = static_cast<int32_t>(offset & 0xffffffff);
   int32_t high = static_cast<int32_t>(offset >> 32);
   DWORD result = ::SetFilePointer(fd_table[fd].handle, low, &high, method);
