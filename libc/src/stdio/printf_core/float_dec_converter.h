@@ -515,6 +515,12 @@ LIBC_INLINE int convert_float_decimal_typed(Writer<write_mode> *writer,
 
   // If to_conv doesn't specify a precision, the precision defaults to 6.
   const unsigned int precision = to_conv.precision < 0 ? 6 : to_conv.precision;
+  // The output is at least precision + 2 characters (a digit, the
+  // decimal point, and precision digits after it); a precision
+  // that cannot fit in the int return value is an overflow, not
+  // a wrapped count.
+  if (precision >= 2147483646u)
+    return OVERFLOW_ERROR;
   bool has_decimal_point =
       (precision > 0) || ((to_conv.flags & FormatFlags::ALTERNATE_FORM) != 0);
 
@@ -625,6 +631,11 @@ LIBC_INLINE int convert_float_dec_exp_typed(Writer<write_mode> *writer,
 
   // If to_conv doesn't specify a precision, the precision defaults to 6.
   const unsigned int precision = to_conv.precision < 0 ? 6 : to_conv.precision;
+  // The output is at least precision + 6 characters (digit,
+  // decimal point, precision digits, and the exponent); see
+  // convert_float_decimal_typed.
+  if (precision >= 2147483642u)
+    return OVERFLOW_ERROR;
   bool has_decimal_point =
       (precision > 0) || ((to_conv.flags & FormatFlags::ALTERNATE_FORM) != 0);
 

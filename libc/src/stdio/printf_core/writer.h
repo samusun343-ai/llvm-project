@@ -171,6 +171,23 @@ template <WriteMode write_mode> class Writer final {
   size_t chars_written = 0;
 
   LIBC_INLINE int pad(char new_char, size_t length) {
+    // With a drop-overflow buffer, padding past the end of the
+    // buffer is discarded; the caller has already counted it in
+    // chars_written, so there is nothing to loop over.  (A
+    // precision near INT_MAX otherwise iterates tens of millions
+    // of times writing into the void.)
+    if (write_mode == WriteMode::FILL_BUFF_AND_DROP_OVERFLOW ||
+        (write_mode == WriteMode::RUNTIME_DISPATCH &&
+         wb.write_mode_ == WriteMode::FILL_BUFF_AND_DROP_OVERFLOW)) {
+      if (wb.buff_cur < wb.buff_len) {
+        size_t fill = wb.buff_len - wb.buff_cur;
+        if (fill > length)
+          fill = length;
+        inline_memset(wb.buff + wb.buff_cur, new_char, fill);
+        wb.buff_cur += fill;
+      }
+      return WRITE_OK;
+    }
     // First, fill as much of the buffer as possible with the padding char.
     size_t written = 0;
     const size_t buff_space = wb.buff_len - wb.buff_cur;

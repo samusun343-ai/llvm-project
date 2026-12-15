@@ -126,7 +126,7 @@ int strfromfloat_convert(printf_core::Writer<write_mode> *writer,
       (section.conv_name == 'f' || section.conv_name == 'F' ||
        section.conv_name == 'e' || section.conv_name == 'E' ||
        section.conv_name == 'a' || section.conv_name == 'A'))
-    return -printf_core::OVERFLOW_ERROR;
+    return printf_core::OVERFLOW_ERROR;
 
   switch (section.conv_name) {
   case 'f':
