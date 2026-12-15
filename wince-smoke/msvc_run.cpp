@@ -69,6 +69,23 @@ static_assert(sizeof(__int32) == 4, "__int32 is 4 bytes");
 static_assert(sizeof(void *) == 4, "pointer is 4 bytes");
 static_assert((char)-1 < 0, "plain char is signed (MSVC default)");
 
+// -fms-extensions is on by default for the MS syntax surface, but
+// list-init narrowing must stay ill-formed (standard C++ semantics,
+// as on windows-msvc): narrowing-detection SFINAE must see it.
+namespace {
+struct NarrowTrue { static constexpr bool value = true; };
+struct NarrowFalse { static constexpr bool value = false; };
+template <typename To, typename From>
+constexpr auto is_non_narrowing(From a)
+    -> decltype(To{a}, NarrowTrue()) { return {}; }
+template <typename To>
+constexpr auto is_non_narrowing(...) -> NarrowFalse { return {}; }
+} // namespace
+static_assert(!decltype(is_non_narrowing<char>(32768))::value,
+              "narrowing list-init is ill-formed under -fms-extensions");
+static_assert(decltype(is_non_narrowing<int>(42))::value,
+              "non-narrowing list-init stays well-formed");
+
 #pragma pack(push, 1)
 struct Packed {
   char c;

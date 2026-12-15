@@ -9941,8 +9941,16 @@ static void DiagnoseNarrowingInInitList(Sema &S,
                       unsigned ConstRefDiagID, unsigned WarnDiagID) {
     unsigned DiagID;
     auto &L = S.getLangOpts();
-    if (L.CPlusPlus11 && !L.HLSL &&
-        (!L.MicrosoftExt || L.isCompatibleWithMSVC(LangOptions::MSVC2015)))
+    // Windows CE defaults -fms-extensions on for the MS syntax surface
+    // (__pragma, __int64, ...) without an MSVC compatibility version,
+    // but it is not emulating a pre-MSVC2015 front end: list-init
+    // narrowing stays ill-formed there, as on windows-msvc, so that
+    // narrowing-detection SFINAE (e.g. libc++ charconv test helpers)
+    // works. -Wno-error=c++11-narrowing remains the escape hatch.
+    bool StrictNarrowing =
+        !L.MicrosoftExt || L.isCompatibleWithMSVC(LangOptions::MSVC2015) ||
+        S.getASTContext().getTargetInfo().getTriple().isOSWinCE();
+    if (L.CPlusPlus11 && !L.HLSL && StrictNarrowing)
       DiagID = IsConstRef ? ConstRefDiagID : DefaultDiagID;
     else
       DiagID = WarnDiagID;
