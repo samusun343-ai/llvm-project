@@ -6,19 +6,25 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// No asynchronous signal delivery exists on WinCE, so there is no
-// signal mask to save or restore: sigsetjmp/siglongjmp are the same
-// operations as setjmp/longjmp (the libc-min semantics).
+// The synchronous signal mask (src/signal/wince) is saved on the
+// first return and restored on the siglongjmp return, mirroring
+// the Linux epilogue.
 
 #include "src/setjmp/sigsetjmp_epilogue.h"
 
+#include "hdr/signal_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
+#include "src/signal/wince/signal_state.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-[[gnu::returns_twice]] int sigsetjmp_epilogue(
-    [[maybe_unused]] sigjmp_buf buffer, int retval) {
+[[gnu::returns_twice]] int sigsetjmp_epilogue(sigjmp_buf buffer,
+                                              int retval) {
+  if (retval == 0)
+    wince::signal_mask_update(0, nullptr, &buffer->sigmask);
+  else
+    wince::signal_mask_update(SIG_SETMASK, &buffer->sigmask, nullptr);
   return retval;
 }
 

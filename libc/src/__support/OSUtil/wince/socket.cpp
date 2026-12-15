@@ -1696,15 +1696,29 @@ int sock_getnameinfo(const struct sockaddr *addr, socklen_t addrlen, char *host,
 }
 
 int sock_gethostname(char *name, size_t len) {
-  if (name == nullptr || len == 0) {
+  if (name == nullptr) {
     libc_errno = EFAULT;
+    return -1;
+  }
+  if (len == 0) {
+    libc_errno = ENAMETOOLONG;
     return -1;
   }
   if (ensure_ws() != 0)
     return -1;
-  if (__wince_ws2_gethostname(name, (int)len) == WINCE_SOCKET_ERROR)
+  char tmp[256];
+  if (__wince_ws2_gethostname(tmp, (int)sizeof(tmp)) == WINCE_SOCKET_ERROR)
     return fail_wsa();
-  name[len - 1] = '\0'; /* guarantee termination */
+  tmp[sizeof(tmp) - 1] = '\0';
+  size_t n = 0;
+  while (tmp[n] != '\0')
+    ++n;
+  if (n >= len) {
+    libc_errno = ENAMETOOLONG;
+    return -1;
+  }
+  for (size_t i = 0; i <= n; ++i)
+    name[i] = tmp[i];
   return 0;
 }
 

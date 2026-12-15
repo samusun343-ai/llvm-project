@@ -14,12 +14,14 @@
 
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
+#include "hdr/errno_macros.h"
+#include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, isatty, (int fd)) {
-  (void)fd;
+  libc_errno = wince::fd_is_open(fd) ? ENOTTY : EBADF;
   return 0; // no terminal
 }
 

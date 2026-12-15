@@ -160,6 +160,10 @@ ErrorOr<uintptr_t> fd_socket(int fd);
 // shutdown() state for socket fds: after SHUT_RD, reads report EOF
 // (ws2 recv would fail with ENOTCONN instead); after SHUT_WR,
 // writes report EPIPE.
+// VirtualQuery walk: is [buf, buf+count) committed and accessible?
+// WinCE faults (and wedges) on bad user buffers instead of
+// returning an error, so entrypoints validate and report EFAULT.
+bool buffer_accessible(const void *buf, size_t count, bool writable);
 void fd_mark_shutdown(int fd, int how);
 bool fd_shutdown_rd(int fd);
 bool fd_shutdown_wr(int fd);

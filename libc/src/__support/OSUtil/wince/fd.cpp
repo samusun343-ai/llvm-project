@@ -116,6 +116,8 @@ void clear_entry(FdEntry &e) {
   e.nonblock = false;
   e.readable = false;
   e.writable = false;
+  e.shutdown_rd = false;
+  e.shutdown_wr = false;
 }
 
 // Advisory locks, process-local.  Record locks are keyed by
@@ -911,7 +913,7 @@ ErrorOr<int> fd_open(const char *path, OpenAccess access,
 // buffer into an error return -- ReadFile/WriteFile on an unmapped
 // address faults and wedges the process in an OS dialog.  Walk the
 // range with VirtualQuery and report EFAULT like POSIX instead.
-static bool buffer_accessible(const void *buf, size_t count, bool writable) {
+bool buffer_accessible(const void *buf, size_t count, bool writable) {
   if (count == 0)
     return true;
   uintptr_t addr = reinterpret_cast<uintptr_t>(buf);

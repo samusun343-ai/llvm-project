@@ -5,9 +5,11 @@ add_object_library(
   SRCS
     sigsetjmp_epilogue.cpp
   DEPENDS
+    libc.hdr.signal_macros
     libc.hdr.types.sigjmp_buf
     libc.src.__support.common
     libc.src.__support.macros.config
+    libc.src.signal.wince.signal_state
 )
 
 add_entrypoint_object(

@@ -10,6 +10,7 @@ add_object_library(
     libc.hdr.types.siginfo_t
     libc.hdr.types.sigset_t
     libc.src.__support.OSUtil.wince.api
+    libc.src.__support.OSUtil.wince.fd
     libc.src.__support.macros.config
     libc.src.stdlib.abort_utils
 )

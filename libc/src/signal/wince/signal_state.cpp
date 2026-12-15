@@ -11,6 +11,7 @@
 #include "hdr/errno_macros.h"
 #include "hdr/types/siginfo_t.h"
 #include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/macros/config.h"
 #include "src/stdlib/abort_utils.h"
 
@@ -90,6 +91,11 @@ int signal_mask_update(int how, const sigset_t *set, sigset_t *oldset) {
   if (set != nullptr && how != SIG_BLOCK && how != SIG_UNBLOCK &&
       how != SIG_SETMASK)
     return EINVAL;
+  if ((set != nullptr &&
+       !buffer_accessible(set, sizeof(sigset_t), /*writable=*/false)) ||
+      (oldset != nullptr &&
+       !buffer_accessible(oldset, sizeof(sigset_t), /*writable=*/true)))
+    return EFAULT;
   if (oldset != nullptr)
     *oldset = signal_mask;
   if (set == nullptr)
