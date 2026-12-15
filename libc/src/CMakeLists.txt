@@ -39,6 +39,7 @@ elseif(${LIBC_TARGET_OS} STREQUAL "wince")
   # Stage L3 POSIX/file surface, stage L4 pthread/sched, stage
   # L5 socket/netdb/poll (design/libc-migration.md).
   add_subdirectory(dirent)
+  add_subdirectory(err)
   add_subdirectory(fcntl)
   add_subdirectory(netdb)
   add_subdirectory(poll)
