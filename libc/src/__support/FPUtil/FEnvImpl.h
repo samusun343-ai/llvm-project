@@ -104,6 +104,88 @@ LIBC_INLINE int set_round(int rounding_mode) {
 #include "arm/FEnvImpl.h"
 #elif defined(LIBC_TARGET_ARCH_IS_ANY_RISCV) && defined(__riscv_flen)
 #include "riscv/FEnvImpl.h"
+#elif defined(__WINCE__)
+
+// WinCE on ARM926EJ-S has no FPU: floating point is compiler-rt
+// soft-float, which always rounds to nearest and does not maintain
+// exception flags in hardware.  The environment is therefore kept in
+// software: feraiseexcept/fesetexcept set flags that fetestexcept
+// and friends read back, fegetenv/fesetenv round-trip them, and the
+// trap-enable mask is stored (no traps are delivered).  Rounding
+// modes other than FE_TONEAREST are rejected visibly rather than
+// silently computing with the wrong rounding.  fenv_t.__fpscr holds
+// flags in the FE_* bit positions and the enable mask above them.
+namespace LIBC_NAMESPACE_DECL {
+namespace fputil {
+namespace wince_fenv_state {
+LIBC_INLINE_VAR thread_local unsigned flags = 0;
+LIBC_INLINE_VAR thread_local unsigned enabled = 0;
+} // namespace wince_fenv_state
+
+LIBC_INLINE int clear_except(int excepts) {
+  wince_fenv_state::flags &= ~static_cast<unsigned>(excepts);
+  return 0;
+}
+
+LIBC_INLINE int test_except(int excepts) {
+  return static_cast<int>(wince_fenv_state::flags &
+                          static_cast<unsigned>(excepts));
+}
+
+LIBC_INLINE int get_except() {
+  return static_cast<int>(wince_fenv_state::enabled);
+}
+
+LIBC_INLINE int set_except(int excepts) {
+  wince_fenv_state::flags |=
+      static_cast<unsigned>(excepts) & FE_ALL_EXCEPT;
+  return 0;
+}
+
+LIBC_INLINE int raise_except(int excepts) { return set_except(excepts); }
+
+LIBC_INLINE int enable_except(int excepts) {
+  int previous = static_cast<int>(wince_fenv_state::enabled);
+  wince_fenv_state::enabled |=
+      static_cast<unsigned>(excepts) & FE_ALL_EXCEPT;
+  return previous;
+}
+
+LIBC_INLINE int disable_except(int excepts) {
+  int previous = static_cast<int>(wince_fenv_state::enabled);
+  wince_fenv_state::enabled &= ~static_cast<unsigned>(excepts);
+  return previous;
+}
+
+LIBC_INLINE int get_round() { return FE_TONEAREST; }
+
+LIBC_INLINE int set_round(int rounding_mode) {
+  return (rounding_mode == FE_TONEAREST) ? 0 : -1;
+}
+
+LIBC_INLINE int get_env(fenv_t *envp) {
+  if (!envp)
+    return -1;
+  envp->__fpscr =
+      wince_fenv_state::flags | (wince_fenv_state::enabled << 8);
+  return 0;
+}
+
+LIBC_INLINE int set_env(const fenv_t *envp) {
+  if (envp == FE_DFL_ENV) {
+    wince_fenv_state::flags = 0;
+    wince_fenv_state::enabled = 0;
+    return 0;
+  }
+  if (!envp)
+    return -1;
+  wince_fenv_state::flags = envp->__fpscr & FE_ALL_EXCEPT;
+  wince_fenv_state::enabled = (envp->__fpscr >> 8) & FE_ALL_EXCEPT;
+  return 0;
+}
+
+} // namespace fputil
+} // namespace LIBC_NAMESPACE_DECL
 #else
 
 namespace LIBC_NAMESPACE_DECL {

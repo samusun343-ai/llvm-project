@@ -1,16 +1,3 @@
-# Stage L6: WinCE has no FPU (soft-float only), so its fenv
-# entrypoints use wince_fenv.h instead of the VFP FEnvImpl.
-add_header_library(
-  wince_fenv
-  HDRS
-    wince_fenv.h
-  DEPENDS
-    libc.hdr.fenv_macros
-    libc.hdr.types.fenv_t
-    libc.src.__support.macros.attributes
-    libc.src.__support.macros.config
-)
-
 add_entrypoint_object(
   fegetround
   SRCS
@@ -18,7 +5,6 @@ add_entrypoint_object(
   HDRS
     fegetround.h
   DEPENDS
-    .wince_fenv
     libc.src.__support.FPUtil.fenv_impl
 )
 
@@ -29,7 +15,6 @@ add_entrypoint_object(
   HDRS
     fesetround.h
   DEPENDS
-    .wince_fenv
     libc.src.__support.FPUtil.fenv_impl
 )
 
@@ -40,7 +25,6 @@ add_entrypoint_object(
   HDRS
     feclearexcept.h
   DEPENDS
-    .wince_fenv
     libc.src.__support.FPUtil.fenv_impl
 )
 
@@ -51,7 +35,6 @@ add_entrypoint_object(
   HDRS
     feraiseexcept.h
   DEPENDS
-    .wince_fenv
     libc.src.__support.FPUtil.fenv_impl
 )
 
@@ -62,7 +45,6 @@ add_entrypoint_object(
   HDRS
     fetestexcept.h
   DEPENDS
-    .wince_fenv
     libc.src.__support.FPUtil.fenv_impl
 )
 
@@ -84,7 +66,6 @@ add_entrypoint_object(
   HDRS
     fegetenv.h
   DEPENDS
-    .wince_fenv
     libc.hdr.types.fenv_t
     libc.src.__support.FPUtil.fenv_impl
 )
@@ -96,7 +77,6 @@ add_entrypoint_object(
   HDRS
     fesetenv.h
   DEPENDS
-    .wince_fenv
     libc.hdr.types.fenv_t
     libc.src.__support.FPUtil.fenv_impl
 )
@@ -108,7 +88,6 @@ add_entrypoint_object(
   HDRS
     fegetexceptflag.h
   DEPENDS
-    .wince_fenv
     libc.hdr.fenv_macros
     libc.hdr.types.fexcept_t
     libc.src.__support.FPUtil.fenv_impl
@@ -131,7 +110,6 @@ add_entrypoint_object(
   HDRS
     fesetexceptflag.h
   DEPENDS
-    .wince_fenv
     libc.hdr.fenv_macros
     libc.hdr.types.fexcept_t
     libc.src.__support.FPUtil.fenv_impl
@@ -144,7 +122,6 @@ add_entrypoint_object(
   HDRS
     feholdexcept.h
   DEPENDS
-    .wince_fenv
     libc.hdr.fenv_macros
     libc.hdr.types.fenv_t
     libc.src.__support.FPUtil.fenv_impl
@@ -157,7 +134,6 @@ add_entrypoint_object(
   HDRS
     feupdateenv.h
   DEPENDS
-    .wince_fenv
     libc.hdr.fenv_macros
     libc.hdr.types.fenv_t
     libc.src.__support.FPUtil.fenv_impl

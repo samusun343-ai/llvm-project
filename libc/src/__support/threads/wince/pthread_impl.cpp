@@ -585,6 +585,7 @@ int pthread_mutexattr_init(::pthread_mutexattr_t *attr) {
     return EINVAL;
   attr->__type = PTHREAD_MUTEX_NORMAL;
   attr->__pshared = PTHREAD_PROCESS_PRIVATE;
+  attr->__robust = PTHREAD_MUTEX_STALLED;
   return 0;
 }
 int pthread_mutexattr_destroy(::pthread_mutexattr_t *attr) {

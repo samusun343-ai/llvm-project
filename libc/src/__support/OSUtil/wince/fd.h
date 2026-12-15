@@ -157,6 +157,12 @@ int fd_flock(int fd, int operation);
 // a SOCKET fd can only exist when that layer is linked).
 ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock);
 ErrorOr<uintptr_t> fd_socket(int fd);
+// shutdown() state for socket fds: after SHUT_RD, reads report EOF
+// (ws2 recv would fail with ENOTCONN instead); after SHUT_WR,
+// writes report EPIPE.
+void fd_mark_shutdown(int fd, int how);
+bool fd_shutdown_rd(int fd);
+bool fd_shutdown_wr(int fd);
 
 // Directory fds: allocate one owning a copy of a resolved path,
 // and detach one for fdopendir (hands the path to the caller,

@@ -8,13 +8,117 @@
 
 #include "src/signal/wince/signal_state.h"
 
+#include "hdr/errno_macros.h"
+#include "hdr/types/siginfo_t.h"
+#include "src/__support/OSUtil/wince/api.h"
 #include "src/__support/macros/config.h"
+#include "src/stdlib/abort_utils.h"
+
+extern "C" [[noreturn]] void __wince_exit_process(int code);
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
 
 SignalHandler signal_handlers[NSIG];
 int signal_flags[NSIG];
+sigset_t signal_sa_masks[NSIG];
+thread_local sigset_t signal_mask{};
+thread_local sigset_t signal_pending{};
+
+int signal_raise(int sig) {
+  if (!signal_valid(sig))
+    return EINVAL;
+  if (signal_catchable(sig) && sigset_contains(signal_mask, sig)) {
+    sigset_add(signal_pending, sig);
+    return 0;
+  }
+  SignalHandler handler = signal_handlers[sig];
+  if (handler == SIG_IGN)
+    return 0;
+  if (handler != SIG_DFL) {
+    int flags = signal_flags[sig];
+    sigset_t sa_mask = signal_sa_masks[sig];
+    // Keep the handler installed (BSD semantics), which is what
+    // interpreter SIGINT hooks want, unless SA_RESETHAND was set.
+    if ((flags & SA_RESETHAND) != 0) {
+      signal_handlers[sig] = SIG_DFL;
+      signal_flags[sig] = 0;
+      signal_sa_masks[sig] = sigset_t{};
+    }
+    // Block sa_mask plus (unless SA_NODEFER) the signal itself
+    // while the handler runs; deliver anything that pends.
+    sigset_t saved_mask = signal_mask;
+    for (int s = 1; s < NSIG; ++s)
+      if (sigset_contains(sa_mask, s))
+        sigset_add(signal_mask, s);
+    if ((flags & SA_NODEFER) == 0)
+      sigset_add(signal_mask, sig);
+    if ((flags & SA_SIGINFO) != 0) {
+      siginfo_t info{};
+      info.si_signo = sig;
+      using SigactionHandler = void (*)(int, siginfo_t *, void *);
+      reinterpret_cast<SigactionHandler>(
+          reinterpret_cast<void *>(handler))(sig, &info, nullptr);
+    } else {
+      handler(sig);
+    }
+    signal_mask = saved_mask;
+    for (int s = 1; s < NSIG; ++s) {
+      if (sigset_contains(signal_pending, s) &&
+          !sigset_contains(signal_mask, s)) {
+        sigset_remove(signal_pending, s);
+        signal_raise(s);
+      }
+    }
+    return 0;
+  }
+  switch (sig) {
+  case SIGCHLD:
+  case SIGURG:
+  case SIGWINCH:
+  case SIGCONT:
+    return 0; // Default action is to ignore.
+  case SIGABRT:
+    abort_utils::abort();
+  default:
+    ::RaiseException(0xE0000000u + static_cast<DWORD>(sig), 0, 0, nullptr);
+    __wince_exit_process(128 + sig);
+  }
+}
+
+int signal_mask_update(int how, const sigset_t *set, sigset_t *oldset) {
+  if (set != nullptr && how != SIG_BLOCK && how != SIG_UNBLOCK &&
+      how != SIG_SETMASK)
+    return EINVAL;
+  if (oldset != nullptr)
+    *oldset = signal_mask;
+  if (set == nullptr)
+    return 0;
+  for (int sig = 1; sig < NSIG; ++sig) {
+    if (!signal_catchable(sig))
+      continue; // SIGKILL/SIGSTOP can never be blocked.
+    bool in_set = sigset_contains(*set, sig);
+    if (how == SIG_BLOCK && in_set)
+      sigset_add(signal_mask, sig);
+    else if (how == SIG_UNBLOCK && in_set)
+      sigset_remove(signal_mask, sig);
+    else if (how == SIG_SETMASK) {
+      if (in_set)
+        sigset_add(signal_mask, sig);
+      else
+        sigset_remove(signal_mask, sig);
+    }
+  }
+  // Deliver pending signals that are no longer blocked.
+  for (int sig = 1; sig < NSIG; ++sig) {
+    if (sigset_contains(signal_pending, sig) &&
+        !sigset_contains(signal_mask, sig)) {
+      sigset_remove(signal_pending, sig);
+      signal_raise(sig);
+    }
+  }
+  return 0;
+}
 
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL

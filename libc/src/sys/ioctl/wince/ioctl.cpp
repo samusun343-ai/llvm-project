@@ -98,7 +98,8 @@ LLVM_LIBC_FUNCTION(int, ioctl, (int fd, unsigned long request, ...)) {
     libc_errno = ENOTTY;
     return -1;
   default:
-    libc_errno = ENOSYS;
+    // Unknown request on a non-terminal: ENOTTY, as Linux reports.
+    libc_errno = ENOTTY;
     return -1;
   }
 }

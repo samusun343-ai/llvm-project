@@ -584,6 +584,7 @@ int sock_shutdown(int fd, int how) {
   }
   if (__wince_ws2_shutdown(s, how) == WINCE_SOCKET_ERROR)
     return fail_wsa();
+  fd_mark_shutdown(fd, how);
   return 0;
 }
 
@@ -781,6 +782,10 @@ static ssize_t send_common(int fd, const void *buf, size_t len, int flags,
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0)
     return -1;
+  if (fd_shutdown_wr(fd)) {
+    libc_errno = EPIPE;
+    return -1;
+  }
   if (buf == nullptr && len != 0) {
     libc_errno = EFAULT;
     return -1;
@@ -817,6 +822,8 @@ static ssize_t recv_common(int fd, void *buf, size_t len, int flags,
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0)
     return -1;
+  if (fd_shutdown_rd(fd))
+    return 0; // EOF after shutdown(SHUT_RD)
   if (buf == nullptr && len != 0) {
     libc_errno = EFAULT;
     return -1;
@@ -1233,6 +1240,12 @@ int sock_pselect(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
 }
 
 int sock_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
+  // Like Linux, an nfds beyond any possible fd table is EINVAL,
+  // checked before touching the array.
+  if (nfds > 1024 * 1024) {
+    libc_errno = EINVAL;
+    return -1;
+  }
   if (nfds > 0 && fds == nullptr) {
     libc_errno = EFAULT;
     return -1;

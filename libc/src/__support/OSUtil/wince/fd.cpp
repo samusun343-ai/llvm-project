@@ -58,6 +58,8 @@ struct FdEntry {
   bool nonblock = false;
   bool readable = false;
   bool writable = false;
+  bool shutdown_rd = false; // SOCKET only
+  bool shutdown_wr = false; // SOCKET only
 };
 
 FdEntry fd_table[MAX_FDS];
@@ -904,11 +906,47 @@ ErrorOr<int> fd_open(const char *path, OpenAccess access,
   return fd_open_flags(AT_FDCWD_VALUE, path, flags);
 }
 
+
+// User-buffer validation for read/write: WinCE does not turn a bad
+// buffer into an error return -- ReadFile/WriteFile on an unmapped
+// address faults and wedges the process in an OS dialog.  Walk the
+// range with VirtualQuery and report EFAULT like POSIX instead.
+static bool buffer_accessible(const void *buf, size_t count, bool writable) {
+  if (count == 0)
+    return true;
+  uintptr_t addr = reinterpret_cast<uintptr_t>(buf);
+  if (addr == 0 || addr + count < addr)
+    return false;
+  uintptr_t end = addr + count;
+  while (addr < end) {
+    MEMORY_BASIC_INFORMATION info;
+    if (::VirtualQuery(reinterpret_cast<const void *>(addr), &info,
+                       sizeof(info)) == 0)
+      return false;
+    if (info.state != MEM_COMMIT || info.protect == PAGE_NOACCESS)
+      return false;
+    if (writable && info.protect != PAGE_READWRITE &&
+        info.protect != PAGE_EXECUTE_READWRITE && info.protect != 0x08u &&
+        info.protect != 0x80u)
+      return false;
+    uintptr_t region_end =
+        reinterpret_cast<uintptr_t>(info.base_address) + info.region_size;
+    if (region_end <= addr)
+      return false;
+    addr = region_end;
+  }
+  return true;
+}
+
 IoResult fd_read(int fd, void *buf, size_t count) {
   if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE ||
       !fd_table[fd].readable)
     return {0, EBADF};
+  if (!buffer_accessible(buf, count, /*writable=*/true))
+    return {0, EFAULT};
   FdEntry &e = fd_table[fd];
+  if (e.kind == FdKind::SOCKET && e.shutdown_rd)
+    return {0, 0}; // EOF after shutdown(SHUT_RD)
   if (e.kind == FdKind::NULL_IN)
     return {0, 0}; // EOF
   if (e.kind == FdKind::DIR)
@@ -950,6 +988,10 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
     return {0, EISDIR};
   if (!e.writable)
     return {0, EBADF};
+  if (!buffer_accessible(buf, count, /*writable=*/false))
+    return {0, EFAULT};
+  if (e.kind == FdKind::SOCKET && e.shutdown_wr)
+    return {0, EPIPE};
   if (e.kind == FdKind::SOCKET) {
     if (__wince_socket_write == nullptr)
       return {0, EBADF};
@@ -1303,6 +1345,25 @@ ErrorOr<uintptr_t> fd_socket(int fd) {
   if (fd_table[fd].kind != FdKind::SOCKET)
     return Error(ENOTSOCK);
   return fd_table[fd].sock;
+}
+
+void fd_mark_shutdown(int fd, int how) {
+  if (!fd_is_open(fd) || fd_table[fd].kind != FdKind::SOCKET)
+    return;
+  if (how == 0 || how == 2) // SHUT_RD / SHUT_RDWR
+    fd_table[fd].shutdown_rd = true;
+  if (how == 1 || how == 2) // SHUT_WR / SHUT_RDWR
+    fd_table[fd].shutdown_wr = true;
+}
+
+bool fd_shutdown_rd(int fd) {
+  return fd_is_open(fd) && fd_table[fd].kind == FdKind::SOCKET &&
+         fd_table[fd].shutdown_rd;
+}
+
+bool fd_shutdown_wr(int fd) {
+  return fd_is_open(fd) && fd_table[fd].kind == FdKind::SOCKET &&
+         fd_table[fd].shutdown_wr;
 }
 
 ErrorOr<int> open_dir_fd(const char *resolved) {

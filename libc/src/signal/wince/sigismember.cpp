@@ -18,11 +18,12 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, sigismember, (const sigset_t *set, int sig)) {
-  if (set == nullptr || !wince::signal_valid(sig)) {
+  if (set == nullptr || sig <= 0 || sig > int(8 * sizeof(sigset_t))) {
     libc_errno = EINVAL;
     return -1;
   }
-  return static_cast<int>((set->__signals[sig / 32] >> (sig % 32)) & 1ul);
+  return static_cast<int>(
+      (set->__signals[(sig - 1) / 32] >> ((sig - 1) % 32)) & 1ul);
 }
 
 } // namespace LIBC_NAMESPACE_DECL

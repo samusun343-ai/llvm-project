@@ -89,6 +89,8 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.signal.sigaddset
     libc.src.signal.sigdelset
     libc.src.signal.sigismember
+    libc.src.signal.sigprocmask
+    libc.src.signal.pthread_sigmask
 
     # stdio.h entrypoints (generic stdio over File/wince)
     libc.src.stdio.asprintf
@@ -1217,6 +1219,20 @@ set(TARGET_LIBM_ENTRYPOINTS
     libc.src.math.ufromfpx
     libc.src.math.ufromfpxf
     libc.src.math.ufromfpxl
+    libc.src.math.cospif
+    libc.src.math.sinpif
+    libc.src.math.tanpif
+    libc.src.math.exp10m1f
+    libc.src.math.exp2m1f
+    libc.src.math.rsqrtf
+    libc.src.math.fmul
+    libc.src.math.fmull
+    libc.src.math.daddl
+    libc.src.math.ddivl
+    libc.src.math.dfmal
+    libc.src.math.dmull
+    libc.src.math.dsqrtl
+    libc.src.math.dsubl
     libc.src.math.wince._isnan
     libc.src.math.wince._fpclass
     libc.src.math.wince._hypot

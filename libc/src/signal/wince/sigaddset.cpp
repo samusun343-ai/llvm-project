@@ -18,11 +18,11 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, sigaddset, (sigset_t *set, int sig)) {
-  if (set == nullptr || !wince::signal_valid(sig)) {
+  if (set == nullptr || sig <= 0 || sig > int(8 * sizeof(sigset_t))) {
     libc_errno = EINVAL;
     return -1;
   }
-  set->__signals[sig / 32] |= 1ul << (sig % 32);
+  set->__signals[(sig - 1) / 32] |= 1ul << ((sig - 1) % 32);
   return 0;
 }
 

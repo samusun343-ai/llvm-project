@@ -5,8 +5,13 @@ add_object_library(
   HDRS
     signal_state.h
   DEPENDS
+    libc.hdr.errno_macros
     libc.hdr.signal_macros
+    libc.hdr.types.siginfo_t
+    libc.hdr.types.sigset_t
+    libc.src.__support.OSUtil.wince.api
     libc.src.__support.macros.config
+    libc.src.stdlib.abort_utils
 )
 
 add_entrypoint_object(
@@ -33,13 +38,26 @@ add_entrypoint_object(
   DEPENDS
     .signal_state
     libc.hdr.errno_macros
-    libc.hdr.signal_macros
-    libc.src.__support.OSUtil.wince.api
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
-    libc.src.stdlib.abort_utils
 )
+
+foreach(mask_entrypoint sigprocmask pthread_sigmask)
+  add_entrypoint_object(
+    ${mask_entrypoint}
+    SRCS
+      ${mask_entrypoint}.cpp
+    HDRS
+      ../${mask_entrypoint}.h
+    DEPENDS
+      .signal_state
+      libc.hdr.types.sigset_t
+      libc.src.__support.common
+      libc.src.__support.libc_errno
+      libc.src.__support.macros.config
+  )
+endforeach()
 
 add_entrypoint_object(
   sigaction
