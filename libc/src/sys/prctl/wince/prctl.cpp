@@ -8,9 +8,13 @@
 //
 // POSIX extension surface: thin entrypoint over the WinCE OS
 // layer (src/__support/OSUtil/wince/ext.cpp), which carries the
-// emulation semantics and their stated limits.
+// emulation semantics and their stated limits.  prctl is variadic
+// in the public header; the trailing arguments are read as
+// unsigned long, matching the Linux calling convention.
 
 #include "src/sys/prctl/prctl.h"
+
+#include <stdarg.h>
 
 #include "hdr/errno_macros.h"
 #include "src/__support/common.h"
@@ -20,8 +24,15 @@
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(int, prctl, (int option, unsigned long arg2, unsigned long arg3, unsigned long arg4, unsigned long arg5)) {
-int error = 0;
+LLVM_LIBC_FUNCTION(int, prctl, (int option, ...)) {
+  va_list ap;
+  va_start(ap, option);
+  unsigned long arg2 = va_arg(ap, unsigned long);
+  unsigned long arg3 = va_arg(ap, unsigned long);
+  unsigned long arg4 = va_arg(ap, unsigned long);
+  unsigned long arg5 = va_arg(ap, unsigned long);
+  va_end(ap);
+  int error = 0;
   int rc = wince::ext::prctl_impl(option, arg2, arg3, arg4, arg5, &error);
   if (rc < 0)
     libc_errno = error;
