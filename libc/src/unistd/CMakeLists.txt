@@ -790,3 +790,10 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.sync
 )
+
+add_entrypoint_object(
+  getpwuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpwuid
+)
