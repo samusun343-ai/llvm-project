@@ -35,7 +35,6 @@
 #include "src/__support/OSUtil/wince/heap.h"
 #include "src/__support/OSUtil/wince/posix.h"
 #include "src/__support/OSUtil/wince/process.h"
-#include "src/__support/OSUtil/wince/socket.h"
 #include "src/__support/threads/wince/pthread_impl.h"
 #include "src/__support/time/wince/clock_impl.h"
 #include "src/signal/wince/signal_state.h"
@@ -56,6 +55,10 @@ extern "C" __attribute__((weak)) int __wince_ext_gethostname(char *name,
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
+// Weak so ext does not pull the ws2 socket layer into programs
+// that never use sockets (hello must not import ws2).
+__attribute__((weak)) int sock_socketpair(int domain, int type,
+                                          int protocol, int sv[2]);
 namespace ext {
 namespace {
 
@@ -1823,6 +1826,10 @@ void __wince_ext_fd_closed(int fd) {
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
+// Weak so ext does not pull the ws2 socket layer into programs
+// that never use sockets (hello must not import ws2).
+__attribute__((weak)) int sock_socketpair(int domain, int type,
+                                          int protocol, int sv[2]);
 namespace ext {
 
 // --- semaphores -----------------------------------------------------------
@@ -2103,7 +2110,8 @@ int posix_openpt_impl(int flags) {
   if (flags & ~(O_RDWR_V | O_NOCTTY_V | O_CLOEXEC_V | O_NONBLOCK_V))
     return -EINVAL;
   int pair[2];
-  if (sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0)
+  if (sock_socketpair == nullptr ||
+      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0)
     return -EIO;
   auto *pty = static_cast<PtyShared *>(heap_alloc(sizeof(PtyShared)));
   if (pty == nullptr) {
@@ -2409,6 +2417,10 @@ extern "C" int __wince_ext_open_special(const char *resolved, int flags,
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
+// Weak so ext does not pull the ws2 socket layer into programs
+// that never use sockets (hello must not import ws2).
+__attribute__((weak)) int sock_socketpair(int domain, int type,
+                                          int protocol, int sv[2]);
 namespace ext {
 
 // --- system / popen / exec --------------------------------------------------
@@ -2563,7 +2575,8 @@ int popen_impl(const char *command, const char *type, int *fd_out,
     return EINVAL;
   }
   int pair[2];
-  if (sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0) {
+  if (sock_socketpair == nullptr ||
+      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0) {
     free_argv(argv, argc);
     return EIO;
   }

@@ -246,7 +246,6 @@ add_object_library(
     .posix
     .process
     .socket
-    .socket_impl
     libc.hdr.errno_macros
     libc.src.__support.CPP.string_view
     libc.src.__support.common
