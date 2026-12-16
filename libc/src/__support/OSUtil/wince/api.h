@@ -133,6 +133,33 @@ struct MEMORY_BASIC_INFORMATION {
   DWORD type;
 };
 
+// STARTUPINFO / PROCESS_INFORMATION in the Win32 contract layout
+// (cb is the struct size; the std-handle fields are unused on CE,
+// where there are no std handles -- spawn stdio travels in the
+// descriptor, see process.h).
+struct WINCE_STARTUPINFO {
+  DWORD cb;
+  WCHAR *reserved;
+  WCHAR *desktop;
+  WCHAR *title;
+  DWORD x, y, x_size, y_size;
+  DWORD x_count_chars, y_count_chars;
+  DWORD fill_attribute;
+  DWORD flags;
+  uint16_t show_window;
+  uint16_t reserved2_count;
+  unsigned char *reserved2;
+  HANDLE std_input;
+  HANDLE std_output;
+  HANDLE std_error;
+};
+struct WINCE_PROCESS_INFORMATION {
+  HANDLE process;
+  HANDLE thread;
+  DWORD process_id;
+  DWORD thread_id;
+};
+
 // ws2.dll socket types (stage L5, design/socket.md).  The device
 // entry points are declared below under __wince_ws2_* names: the
 // POSIX names (socket, bind, select, ...) are the libc entrypoints
@@ -368,6 +395,24 @@ GetProcAddressA(LIBC_NAMESPACE::wince::HANDLE module,
                 const char *name); // @1230
 LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
 GetModuleHandleW(const LIBC_NAMESPACE::wince::WCHAR *name); // @1177
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetModuleFileNameW(
+    LIBC_NAMESPACE::wince::HANDLE module,
+    LIBC_NAMESPACE::wince::WCHAR *name,
+    LIBC_NAMESPACE::wince::DWORD size); // @537
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL GetExitCodeProcess(
+    LIBC_NAMESPACE::wince::HANDLE process,
+    LIBC_NAMESPACE::wince::DWORD *code); // @519
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD
+GetTempPathW(LIBC_NAMESPACE::wince::DWORD size,
+             LIBC_NAMESPACE::wince::WCHAR *path); // @162
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL CreateProcessW(
+    const LIBC_NAMESPACE::wince::WCHAR *app_name,
+    LIBC_NAMESPACE::wince::WCHAR *cmd_line, void *proc_attrs,
+    void *thread_attrs, LIBC_NAMESPACE::wince::BOOL inherit_handles,
+    LIBC_NAMESPACE::wince::DWORD flags, void *environment,
+    const LIBC_NAMESPACE::wince::WCHAR *cur_dir,
+    LIBC_NAMESPACE::wince::WINCE_STARTUPINFO *startup,
+    LIBC_NAMESPACE::wince::WINCE_PROCESS_INFORMATION *info); // @493
 // Device CSPRNG: each call yields 32 fresh bits, 0 on success.
 LIBC_WINCE_API int rand_s(unsigned int *value); // @2655
 

@@ -796,6 +796,28 @@ namespace {
 // Open an already-resolved path with POSIX flags.  Takes
 // ownership of `resolved` only on success.
 ErrorOr<int> open_resolved(char *resolved, int flags) {
+  // /dev/null and /dev/zero are synthesised: std's
+  // sanitize_standard_fds and Stdio::null open /dev/null O_RDWR,
+  // and there is no such device file on the volume.  Takes
+  // ownership of `resolved` only on success, like the rest.
+  bool is_dev_null = str_eq(resolved, "/dev/null");
+  bool is_dev_zero = str_eq(resolved, "/dev/zero");
+  if (is_dev_null || is_dev_zero) {
+    if ((flags & O_DIRECTORY_V) != 0)
+      return Error(ENOTDIR);
+    int fd = alloc_fd();
+    if (fd < 0)
+      return Error(EMFILE);
+    FdEntry &e = fd_table[fd];
+    clear_entry(e);
+    e.kind = FdKind::NULL_DEV;
+    e.path = resolved;
+    e.flags = flags | (is_dev_zero ? O_BINARY_V : 0);
+    e.nonblock = (flags & O_NONBLOCK_V) != 0;
+    e.readable = (flags & O_ACCMODE_V) != O_WRONLY_V;
+    e.writable = (flags & O_ACCMODE_V) != O_RDONLY_V;
+    return fd;
+  }
   int error = 0;
   WCHAR *wide = resolved_to_utf16(resolved, &error);
   if (wide == nullptr)
@@ -951,6 +973,14 @@ IoResult fd_read(int fd, void *buf, size_t count) {
     return {0, 0}; // EOF after shutdown(SHUT_RD)
   if (e.kind == FdKind::NULL_IN)
     return {0, 0}; // EOF
+  if (e.kind == FdKind::NULL_DEV) {
+    if ((e.flags & O_BINARY_V) == 0)
+      return {0, 0}; // /dev/null: EOF
+    auto *bytes = static_cast<unsigned char *>(buf); // /dev/zero
+    for (size_t i = 0; i < count; ++i)
+      bytes[i] = 0;
+    return {count, 0};
+  }
   if (e.kind == FdKind::DIR)
     return {0, EISDIR};
   if (e.kind == FdKind::SOCKET) {
@@ -1003,6 +1033,8 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
       return {0, error != 0 ? error : EIO};
     return {static_cast<size_t>(n), 0};
   }
+  if (e.kind == FdKind::NULL_DEV)
+    return {count, 0}; // discard
   if (e.kind == FdKind::DEBUG_OUT) {
     const char *p = static_cast<const char *>(buf);
     size_t remaining = count;
@@ -1050,6 +1082,8 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
 ErrorOr<int64_t> fd_seek(int fd, int64_t offset, int whence) {
   if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE)
     return Error(EBADF);
+  if (fd_table[fd].kind == FdKind::NULL_DEV)
+    return int64_t(0);
   if (fd_table[fd].kind != FdKind::FILE)
     return Error(ESPIPE);
   DWORD method = FILE_BEGIN;
@@ -1640,7 +1674,8 @@ int access_at(int dirfd, const char *path, int mode) {
   char *resolved = resolve_at(dirfd, path, &error);
   if (resolved == nullptr)
     return error;
-  if (str_eq(resolved, "/")) {
+  if (str_eq(resolved, "/") || str_eq(resolved, "/dev/null") ||
+      str_eq(resolved, "/dev/zero")) {
     heap_free(resolved);
     return 0;
   }
@@ -1655,6 +1690,32 @@ int access_at(int dirfd, const char *path, int mode) {
   if ((mode & 2) != 0 && (attrs & FILE_ATTRIBUTE_READONLY) != 0 &&
       (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
     return EACCES; // W_OK on a read-only file
+  return 0;
+}
+
+ErrorOr<int> fd_open_debug() {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return Error(EMFILE);
+  FdEntry &e = fd_table[fd];
+  clear_entry(e);
+  e.kind = FdKind::DEBUG_OUT;
+  e.flags = O_WRONLY_V;
+  e.writable = true;
+  return fd;
+}
+
+int fd_socket_addref(int fd) {
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind != FdKind::SOCKET)
+    return EBADF;
+  if (fd_table[fd].refcount == nullptr) {
+    auto *rc = static_cast<int *>(heap_alloc(sizeof(int)));
+    if (rc == nullptr)
+      return ENOMEM;
+    *rc = 1;
+    fd_table[fd].refcount = rc;
+  }
+  ++(*fd_table[fd].refcount);
   return 0;
 }
 

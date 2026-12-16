@@ -75,6 +75,10 @@ enum class FdKind : uint8_t {
   NULL_IN,
   DIR,
   SOCKET,
+  // /dev/null and /dev/zero: readable (EOF / zero bytes) and
+  // writable (discard).  `flags` bit O_BINARY_V distinguishes
+  // /dev/zero (set) from /dev/null (clear) internally.
+  NULL_DEV,
 };
 
 enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
@@ -152,6 +156,16 @@ int fd_setfl(int fd, int flags);
 int fd_record_lock(int fd, int type, int64_t start, int64_t len);
 // BSD flock: operation is LOCK_SH/EX/UN (|LOCK_NB), values 1/2/8/4.
 int fd_flock(int fd, int operation);
+
+// Allocate a fresh DEBUG_OUT fd (spawn descriptor application
+// needs one even when fd 1/2 have been redirected).
+ErrorOr<int> fd_open_debug();
+// Add a reference to a socket fd's description without allocating
+// a new slot: the spawn pipe proxy holds the child's pipe end
+// this way, so the caller's close does not close the socket
+// under it.  The holder releases with fd_close on the same fd
+// number; the slot stays allocated until the last reference.
+int fd_socket_addref(int fd); // 0 or errno
 
 // Socket fds (stage L5 plugs the ws2 side in through weak hooks;
 // a SOCKET fd can only exist when that layer is linked).

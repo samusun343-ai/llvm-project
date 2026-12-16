@@ -48,6 +48,14 @@ add_header_library(
     libc.src.__support.macros.config
 )
 
+add_header_library(
+  process
+  HDRS
+    process.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
 add_object_library(
   wince_util
   SRCS
@@ -57,6 +65,7 @@ add_object_library(
     heap.cpp
     io.cpp
     posix.cpp
+    process.cpp
   HDRS
     api.h
     errno.h
@@ -64,6 +73,7 @@ add_object_library(
     heap.h
     io.h
     posix.h
+    process.h
   DEPENDS
     libc.hdr.errno_macros
     libc.src.__support.CPP.string_view

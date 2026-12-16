@@ -1,0 +1,1736 @@
+//===-- WinCE child-process layer (posix_spawn/wait/kill) -------*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+//===----------------------------------------------------------------------===//
+//
+// See process.h for the mapping and its honest limits.  The spawn
+// descriptor is a small length-prefixed binary file; its format is
+// private to this file (parent writer and child reader ship in the
+// same libc), versioned by the magic word.
+//
+//===----------------------------------------------------------------------===//
+
+#include "src/__support/OSUtil/wince/process.h"
+
+#include "hdr/errno_macros.h"
+#include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/errno.h"
+#include "src/__support/OSUtil/wince/fd.h"
+#include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/macros/config.h"
+#include "src/string/memory_utils/inline_memcpy.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+// setenv is the public entrypoint; the descriptor applier runs
+// during __wince_libc_init, before any user code, and the
+// EnvironmentManager behind setenv is safe to touch then.
+extern "C" int setenv(const char *name, const char *value, int overwrite);
+extern "C" char *getenv(const char *name);
+extern "C" int raise(int sig);
+
+namespace LIBC_NAMESPACE_DECL {
+namespace wince {
+namespace {
+
+// --- small string helpers (no libc string dependency) --------------------
+
+size_t str_len(const char *s) {
+  size_t n = 0;
+  while (s[n] != '\0')
+    ++n;
+  return n;
+}
+
+bool str_eq(const char *a, const char *b) {
+  size_t i = 0;
+  while (a[i] != '\0' && a[i] == b[i])
+    ++i;
+  return a[i] == b[i];
+}
+
+bool str_has_prefix(const char *s, const char *prefix) {
+  for (size_t i = 0; prefix[i] != '\0'; ++i)
+    if (s[i] != prefix[i])
+      return false;
+  return true;
+}
+
+char *str_dup(const char *s) {
+  size_t n = str_len(s);
+  auto *out = static_cast<char *>(heap_alloc(n + 1));
+  if (out != nullptr)
+    inline_memcpy(out, s, n + 1);
+  return out;
+}
+
+// Join dir + '/' + name into a fresh allocation (dir may be "/").
+char *path_join(const char *dir, const char *name) {
+  size_t dl = str_len(dir);
+  size_t nl = str_len(name);
+  bool slash = dl == 0 || dir[dl - 1] != '/';
+  auto *out = static_cast<char *>(heap_alloc(dl + (slash ? 1 : 0) + nl + 1));
+  if (out == nullptr)
+    return nullptr;
+  inline_memcpy(out, dir, dl);
+  size_t pos = dl;
+  if (slash)
+    out[pos++] = '/';
+  inline_memcpy(out + pos, name, nl + 1);
+  return out;
+}
+
+bool is_absolute(const char *path) {
+  return path[0] == '/' || path[0] == '\\';
+}
+
+bool has_separator(const char *path) {
+  for (const char *p = path; *p != '\0'; ++p)
+    if (*p == '/' || *p == '\\')
+      return true;
+  return false;
+}
+
+// Resolve `path` against an explicit base directory (the spawn
+// cwd), returning a normalised absolute '/'-path.  Caller frees.
+char *resolve_against(const char *base, const char *path, int *error) {
+  if (is_absolute(path))
+    return resolve_path(path, error);
+  char *joined = path_join(base, path);
+  if (joined == nullptr) {
+    *error = ENOMEM;
+    return nullptr;
+  }
+  char *resolved = resolve_path(joined, error);
+  heap_free(joined);
+  return resolved;
+}
+
+bool file_exists_resolved(const char *resolved, bool *is_dir) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return false;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  heap_free(wide);
+  if (attrs == INVALID_FILE_ATTRIBUTES)
+    return false;
+  if (is_dir != nullptr)
+    *is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  return true;
+}
+
+// --- registry lock --------------------------------------------------------
+// Lazily initialised CRITICAL_SECTION, same pattern as heap.cpp.
+
+CRITICAL_SECTION registry_lock;
+volatile int32_t registry_lock_state = 0; // 0=uninit, 1=initialising, 2=ready
+
+void lock_registry() {
+  if (registry_lock_state != 2) {
+    if (::InterlockedCompareExchange(&registry_lock_state, 1, 0) == 0) {
+      ::InitializeCriticalSection(&registry_lock);
+      ::InterlockedExchange(&registry_lock_state, 2);
+    } else {
+      while (registry_lock_state != 2)
+        ::Sleep(0);
+    }
+  }
+  ::EnterCriticalSection(&registry_lock);
+}
+
+void unlock_registry() { ::LeaveCriticalSection(&registry_lock); }
+
+// --- child registry -------------------------------------------------------
+
+constexpr int MAX_CHILDREN = 64;
+
+struct Child {
+  int32_t pid = 0; // 0 = free slot
+  HANDLE process = nullptr;
+  HANDLE thread = nullptr;
+  int killed_sig = 0;   // signal that terminated it via proc_kill
+  char *descriptor = nullptr; // descriptor file to clean up on reap
+};
+
+Child children[MAX_CHILDREN];
+int32_t next_pid = 1000;
+int32_t parent_pid = 1; // set from the spawn descriptor, if any
+
+Child *find_child(int32_t pid) {
+  for (int i = 0; i < MAX_CHILDREN; ++i)
+    if (children[i].pid == pid)
+      return &children[i];
+  return nullptr;
+}
+
+int child_count() {
+  int n = 0;
+  for (int i = 0; i < MAX_CHILDREN; ++i)
+    if (children[i].pid != 0)
+      ++n;
+  return n;
+}
+
+// --- CreateProcessW -------------------------------------------------------
+// Direct ordinal import (@493, declared in api.h).  The signature
+// is the Win32 contract form; STARTUPINFO/PROCESS_INFORMATION
+// layouts are in api.h.  CE ignores the security/inherit/
+// environment parameters, which is exactly why env/cwd/stdio
+// travel in the descriptor.
+
+// --- ws2 runtime resolution (pipe proxy + child connect) -----------------
+// ws2.dll exports are named (82 named exports, design/socket.md),
+// so name lookup is the documented route here and keeps this layer
+// free of a link-time ws2 import: programs that never spawn with
+// piped stdio never load ws2 through us.
+
+struct Ws2 {
+  int (*startup)(uint16_t, void *);
+  uintptr_t (*socket)(int, int, int);
+  int (*bind)(uintptr_t, const void *, int);
+  int (*listen)(uintptr_t, int);
+  uintptr_t (*accept)(uintptr_t, void *, int *);
+  int (*connect)(uintptr_t, const void *, int);
+  int (*send)(uintptr_t, const char *, int, int);
+  int (*recv)(uintptr_t, char *, int, int);
+  int (*closesocket)(uintptr_t);
+  int (*getsockname)(uintptr_t, void *, int *);
+  int (*shutdown)(uintptr_t, int);
+  int (*select)(int, WINCE_FD_SET *, WINCE_FD_SET *, WINCE_FD_SET *,
+                const WINCE_TIMEVAL *);
+};
+
+Ws2 *resolve_ws2() {
+  static Ws2 ws2;
+  static volatile int32_t state = 0; // 0=uninit 1=busy 2=ready 3=failed
+  if (state == 2)
+    return &ws2;
+  if (state == 3)
+    return nullptr;
+  if (::InterlockedCompareExchange(&state, 1, 0) != 0) {
+    while (state == 1)
+      ::Sleep(0);
+    return state == 2 ? &ws2 : nullptr;
+  }
+  static const WCHAR ws2_name[] = {'w', 's', '2', '.', 'd', 'l', 'l', 0};
+  HANDLE module = ::LoadLibraryW(ws2_name);
+  bool ok = module != nullptr;
+  if (ok) {
+    auto sym = [module](const char *name) {
+      return ::GetProcAddressA(module, name);
+    };
+    ws2.startup = reinterpret_cast<decltype(ws2.startup)>(sym("WSAStartup"));
+    ws2.socket = reinterpret_cast<decltype(ws2.socket)>(sym("socket"));
+    ws2.bind = reinterpret_cast<decltype(ws2.bind)>(sym("bind"));
+    ws2.listen = reinterpret_cast<decltype(ws2.listen)>(sym("listen"));
+    ws2.accept = reinterpret_cast<decltype(ws2.accept)>(sym("accept"));
+    ws2.connect = reinterpret_cast<decltype(ws2.connect)>(sym("connect"));
+    ws2.send = reinterpret_cast<decltype(ws2.send)>(sym("send"));
+    ws2.recv = reinterpret_cast<decltype(ws2.recv)>(sym("recv"));
+    ws2.closesocket =
+        reinterpret_cast<decltype(ws2.closesocket)>(sym("closesocket"));
+    ws2.getsockname =
+        reinterpret_cast<decltype(ws2.getsockname)>(sym("getsockname"));
+    ws2.shutdown = reinterpret_cast<decltype(ws2.shutdown)>(sym("shutdown"));
+    ws2.select = reinterpret_cast<decltype(ws2.select)>(sym("select"));
+    ok = ws2.startup && ws2.socket && ws2.bind && ws2.listen && ws2.accept &&
+         ws2.connect && ws2.send && ws2.recv && ws2.closesocket &&
+         ws2.getsockname && ws2.shutdown && ws2.select;
+  }
+  if (ok) {
+    // WSADATA is opaque here; 1024 bytes is the socket layer's
+    // measured-safe reservation (design/socket.md).
+    static unsigned char wsadata[1024];
+    ok = ws2.startup(0x0202, wsadata) == 0 ||
+         ws2.startup(0x0101, wsadata) == 0;
+  }
+  ::InterlockedExchange(&state, ok ? 2 : 3);
+  return ok ? &ws2 : nullptr;
+}
+
+// sockaddr_in in the Winsock layout (identical to the public one).
+struct SockaddrIn {
+  int16_t family;   // AF_INET = 2
+  uint16_t port;    // network byte order
+  uint32_t addr;    // network byte order
+  unsigned char zero[8];
+};
+static_assert(sizeof(SockaddrIn) == 16, "sockaddr_in size");
+
+uint16_t host_to_net16(uint16_t v) {
+  return static_cast<uint16_t>((v << 8) | (v >> 8));
+}
+
+SockaddrIn loopback_addr(uint16_t port_host) {
+  SockaddrIn a{};
+  a.family = 2;                                // AF_INET
+  a.port = host_to_net16(port_host);
+  a.addr = 0x0100007Fu;                        // 127.0.0.1, network order
+  return a;
+}
+
+// --- pipe proxy -----------------------------------------------------------
+// One thread per proxied fd: accept the child's loopback
+// connection, then copy both directions between it and the pipe
+// socket the parent holds for the child.  The pipe fd slot is
+// addref'd (fd_socket_addref) so the caller's close of its copy
+// does not close the socket under the proxy; the proxy's final
+// fd_close releases the last reference.
+
+struct Proxy {
+  Ws2 *ws2;
+  uintptr_t listen_sock;
+  int pipe_fd;
+  uintptr_t pipe_sock;
+};
+
+bool proxy_send_all(Ws2 *ws2, uintptr_t sock, const char *buf, int len) {
+  while (len > 0) {
+    int n = ws2->send(sock, buf, len, 0);
+    if (n <= 0)
+      return false;
+    buf += n;
+    len -= n;
+  }
+  return true;
+}
+
+DWORD proxy_thread(void *param) {
+  auto *proxy = static_cast<Proxy *>(param);
+  Ws2 *ws2 = proxy->ws2;
+  // Wait for the child to connect, but not forever: a child that
+  // crashes before libc init (or a foreign exe that never applies
+  // the descriptor) must not hold the pipe end open and block the
+  // parent's read past EOF.  Two minutes is far beyond any real
+  // child startup on this device.
+  uintptr_t conn = WINCE_INVALID_SOCKET;
+  for (int waited = 0; waited < 120; ++waited) {
+    WINCE_FD_SET read_set{};
+    read_set.fd_count = 1;
+    read_set.fd_array[0] = static_cast<WINCE_SOCKET>(proxy->listen_sock);
+    WINCE_TIMEVAL tv{1, 0};
+    int rc = ws2->select(0, &read_set, nullptr, nullptr, &tv);
+    if (rc > 0) {
+      conn = ws2->accept(proxy->listen_sock, nullptr, nullptr);
+      break;
+    }
+    if (rc < 0)
+      break;
+  }
+  ws2->closesocket(proxy->listen_sock);
+  if (conn != WINCE_INVALID_SOCKET) {
+    bool conn_open = true;
+    bool pipe_open = true;
+    char buf[4096];
+    while (conn_open || pipe_open) {
+      WINCE_FD_SET read_set{};
+      read_set.fd_count = 0;
+      if (conn_open)
+        read_set.fd_array[read_set.fd_count++] =
+            static_cast<WINCE_SOCKET>(conn);
+      if (pipe_open)
+        read_set.fd_array[read_set.fd_count++] =
+            static_cast<WINCE_SOCKET>(proxy->pipe_sock);
+      WINCE_TIMEVAL tv{5, 0};
+      int rc = ws2->select(0, &read_set, nullptr, nullptr, &tv);
+      if (rc < 0)
+        break;
+      if (rc == 0)
+        continue;
+      for (unsigned int i = 0; i < read_set.fd_count; ++i) {
+        uintptr_t from = read_set.fd_array[i];
+        bool from_conn = from == conn;
+        int n = ws2->recv(from, buf, sizeof(buf), 0);
+        if (n <= 0) {
+          // EOF/error on one side: half-close the other so its
+          // reader sees EOF, keep copying the reverse direction.
+          if (from_conn) {
+            conn_open = false;
+            ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
+          } else {
+            pipe_open = false;
+            ws2->shutdown(conn, 1);
+          }
+          continue;
+        }
+        uintptr_t to = from_conn ? proxy->pipe_sock : conn;
+        if (!proxy_send_all(ws2, to, buf, n)) {
+          if (from_conn)
+            pipe_open = false;
+          else
+            conn_open = false;
+        }
+      }
+    }
+    ws2->closesocket(conn);
+  }
+  fd_close(proxy->pipe_fd); // releases the proxy's reference
+  heap_free(proxy);
+  return 0;
+}
+
+// Start a proxy for `pipe_fd`; on success returns the loopback
+// port the child should connect to, or an errno value in *error.
+int start_pipe_proxy(int pipe_fd, uint16_t *port_out) {
+  Ws2 *ws2 = resolve_ws2();
+  if (ws2 == nullptr)
+    return ENOSYS;
+  auto sock = fd_socket(pipe_fd);
+  if (!sock.has_value())
+    return EBADF;
+  uintptr_t listener = ws2->socket(2, 1, 0); // AF_INET, SOCK_STREAM
+  if (listener == WINCE_INVALID_SOCKET)
+    return EIO;
+  SockaddrIn addr = loopback_addr(0);
+  if (ws2->bind(listener, &addr, sizeof(addr)) != 0 ||
+      ws2->listen(listener, 1) != 0) {
+    ws2->closesocket(listener);
+    return EIO;
+  }
+  SockaddrIn bound{};
+  int bound_len = sizeof(bound);
+  if (ws2->getsockname(listener, &bound, &bound_len) != 0) {
+    ws2->closesocket(listener);
+    return EIO;
+  }
+  *port_out = host_to_net16(bound.port);
+  if (fd_socket_addref(pipe_fd) != 0) {
+    ws2->closesocket(listener);
+    return EBADF;
+  }
+  auto *proxy = static_cast<Proxy *>(heap_alloc(sizeof(Proxy)));
+  if (proxy == nullptr) {
+    ws2->closesocket(listener);
+    fd_close(pipe_fd);
+    return ENOMEM;
+  }
+  proxy->ws2 = ws2;
+  proxy->listen_sock = listener;
+  proxy->pipe_fd = pipe_fd;
+  proxy->pipe_sock = sock.value();
+  HANDLE thread = ::CreateThread(nullptr, 64 * 1024, &proxy_thread, proxy, 0,
+                                 nullptr);
+  if (thread == nullptr) {
+    ws2->closesocket(listener);
+    fd_close(pipe_fd);
+    heap_free(proxy);
+    return EAGAIN;
+  }
+  ::CloseHandle(thread);
+  return 0;
+}
+
+// Child side: connect to a proxy port and install the socket on
+// `target_fd`.  Best effort (descriptor application cannot report).
+void connect_proxy_fd(uint16_t port, int target_fd) {
+  Ws2 *ws2 = resolve_ws2();
+  if (ws2 == nullptr)
+    return;
+  uintptr_t sock = ws2->socket(2, 1, 0);
+  if (sock == WINCE_INVALID_SOCKET)
+    return;
+  SockaddrIn addr = loopback_addr(port);
+  if (ws2->connect(sock, &addr, sizeof(addr)) != 0) {
+    ws2->closesocket(sock);
+    return;
+  }
+  auto fd = fd_alloc_socket(sock, false);
+  if (!fd.has_value()) {
+    ws2->closesocket(sock);
+    return;
+  }
+  if (fd.value() != target_fd) {
+    fd_dup(fd.value(), 0, target_fd);
+    fd_close(fd.value());
+  }
+}
+
+} // namespace
+
+// --- spawnattr ------------------------------------------------------------
+
+int spawnattr_init(SpawnAttr *attr) {
+  if (attr == nullptr)
+    return EINVAL;
+  for (size_t i = 0; i < sizeof(SpawnAttr); ++i)
+    reinterpret_cast<unsigned char *>(attr)[i] = 0;
+  return 0;
+}
+
+int spawnattr_destroy(SpawnAttr *attr) {
+  if (attr == nullptr)
+    return EINVAL;
+  return 0; // no owned resources
+}
+
+int spawnattr_setflags(SpawnAttr *attr, int16_t flags) {
+  if (attr == nullptr)
+    return EINVAL;
+  constexpr int known = SPAWN_RESETIDS | SPAWN_SETPGROUP | SPAWN_SETSIGDEF |
+                        SPAWN_SETSIGMASK | SPAWN_SETSCHEDPARAM |
+                        SPAWN_SETSCHEDULER | SPAWN_USEVFORK | SPAWN_SETSID;
+  if ((flags & ~known) != 0)
+    return EINVAL;
+  attr->flags = flags;
+  return 0;
+}
+
+int spawnattr_getflags(const SpawnAttr *attr, int16_t *flags) {
+  if (attr == nullptr || flags == nullptr)
+    return EINVAL;
+  *flags = attr->flags;
+  return 0;
+}
+
+int spawnattr_setpgroup(SpawnAttr *attr, int32_t pgroup) {
+  if (attr == nullptr || pgroup < 0)
+    return EINVAL;
+  attr->pgroup = pgroup;
+  return 0;
+}
+
+int spawnattr_setsigdefault(SpawnAttr *attr, const void *sigset) {
+  if (attr == nullptr || sigset == nullptr)
+    return EINVAL;
+  const auto *words = static_cast<const uint32_t *>(sigset);
+  attr->sigdefault[0] = words[0];
+  attr->sigdefault[1] = words[1];
+  return 0;
+}
+
+int spawnattr_setsigmask(SpawnAttr *attr, const void *sigset) {
+  if (attr == nullptr || sigset == nullptr)
+    return EINVAL;
+  const auto *words = static_cast<const uint32_t *>(sigset);
+  attr->sigmask[0] = words[0];
+  attr->sigmask[1] = words[1];
+  return 0;
+}
+
+// --- file actions ---------------------------------------------------------
+
+constexpr uint32_t ACTIONS_MAGIC = 0x57535041u; // 'WSPA'
+
+int spawn_actions_init(SpawnFileActions *actions) {
+  if (actions == nullptr)
+    return EINVAL;
+  actions->head = nullptr;
+  actions->tail = nullptr;
+  actions->magic = ACTIONS_MAGIC;
+  actions->count = 0;
+  return 0;
+}
+
+int spawn_actions_destroy(SpawnFileActions *actions) {
+  if (actions == nullptr || actions->magic != ACTIONS_MAGIC)
+    return EINVAL;
+  SpawnFileAction *node = actions->head;
+  while (node != nullptr) {
+    SpawnFileAction *next = node->next;
+    heap_free(node->path);
+    heap_free(node);
+    node = next;
+  }
+  actions->head = nullptr;
+  actions->tail = nullptr;
+  actions->magic = 0;
+  actions->count = 0;
+  return 0;
+}
+
+namespace {
+
+int actions_add(SpawnFileActions *actions, int32_t type, int fd, int newfd,
+                int oflag, uint32_t mode, const char *path) {
+  if (actions == nullptr || actions->magic != ACTIONS_MAGIC)
+    return EINVAL;
+  if (fd < 0 || fd >= MAX_FDS)
+    return EBADF;
+  auto *node =
+      static_cast<SpawnFileAction *>(heap_alloc(sizeof(SpawnFileAction)));
+  if (node == nullptr)
+    return ENOMEM;
+  node->type = type;
+  node->fd = fd;
+  node->newfd = newfd;
+  node->oflag = oflag;
+  node->mode = mode;
+  node->path = nullptr;
+  node->next = nullptr;
+  if (path != nullptr) {
+    node->path = str_dup(path);
+    if (node->path == nullptr) {
+      heap_free(node);
+      return ENOMEM;
+    }
+  }
+  if (actions->tail != nullptr)
+    actions->tail->next = node;
+  else
+    actions->head = node;
+  actions->tail = node;
+  ++actions->count;
+  return 0;
+}
+
+} // namespace
+
+int spawn_actions_addopen(SpawnFileActions *actions, int fd, const char *path,
+                          int oflag, uint32_t mode) {
+  if (path == nullptr || path[0] == '\0')
+    return EINVAL;
+  return actions_add(actions, 1, fd, -1, oflag, mode, path);
+}
+
+int spawn_actions_addclose(SpawnFileActions *actions, int fd) {
+  return actions_add(actions, 2, fd, -1, 0, 0, nullptr);
+}
+
+int spawn_actions_adddup2(SpawnFileActions *actions, int fd, int newfd) {
+  if (newfd < 0 || newfd >= MAX_FDS)
+    return EBADF;
+  return actions_add(actions, 3, fd, newfd, 0, 0, nullptr);
+}
+
+int spawn_actions_addchdir(SpawnFileActions *actions, const char *path) {
+  if (path == nullptr || path[0] == '\0')
+    return EINVAL;
+  // fd field is unused for chdir; store 0 to pass the range check.
+  return actions_add(actions, 4, 0, -1, 0, 0, path);
+}
+
+// --- spawn descriptor -----------------------------------------------------
+// Binary format (all integers little-endian, native):
+//   char magic[4] = "WSP1"
+//   u32 parent_pid
+//   str cwd            (u32 length + bytes, no NUL; empty = inherit)
+//   u32 env_count, then env_count str "KEY=value"
+//   u32 fd_count, then per fd:
+//     i32 target, u32 kind, i32 flags, i64 offset, u32 port, str path
+// kind: 0=close, 1=null (/dev/null), 2=debug out, 3=file (reopen
+// path with flags, seek to offset unless append), 4=tcp proxy port,
+// 5=directory (reopen path as dir fd)
+
+constexpr uint32_t DESC_CLOSE = 0;
+constexpr uint32_t DESC_NULL = 1;
+constexpr uint32_t DESC_DEBUG = 2;
+constexpr uint32_t DESC_FILE = 3;
+constexpr uint32_t DESC_TCP = 4;
+constexpr uint32_t DESC_DIR = 5;
+
+struct DescFd {
+  int32_t target;
+  uint32_t kind;
+  int32_t flags;
+  int64_t offset;
+  uint32_t port;
+  char *path; // owned or nullptr
+};
+
+struct ByteBuf {
+  unsigned char *data = nullptr;
+  size_t len = 0;
+  size_t cap = 0;
+  bool oom = false;
+
+  bool append(const void *src, size_t n) {
+    if (oom)
+      return false;
+    if (len + n > cap) {
+      size_t next = cap == 0 ? 512 : cap * 2;
+      while (next < len + n)
+        next *= 2;
+      auto *grown = static_cast<unsigned char *>(heap_alloc(next));
+      if (grown == nullptr) {
+        oom = true;
+        return false;
+      }
+      if (data != nullptr) {
+        inline_memcpy(grown, data, len);
+        heap_free(data);
+      }
+      data = grown;
+      cap = next;
+    }
+    inline_memcpy(data + len, src, n);
+    len += n;
+    return true;
+  }
+  bool u32(uint32_t v) { return append(&v, sizeof(v)); }
+  bool i32(int32_t v) { return append(&v, sizeof(v)); }
+  bool i64(int64_t v) { return append(&v, sizeof(v)); }
+  bool str(const char *s) {
+    uint32_t n = s == nullptr ? 0 : static_cast<uint32_t>(str_len(s));
+    return u32(n) && (n == 0 || append(s, n));
+  }
+};
+
+struct ByteReader {
+  const unsigned char *data;
+  size_t len;
+  size_t pos = 0;
+  bool ok = true;
+
+  bool take(void *dst, size_t n) {
+    if (!ok || pos + n > len) {
+      ok = false;
+      return false;
+    }
+    inline_memcpy(dst, data + pos, n);
+    pos += n;
+    return true;
+  }
+  uint32_t u32() {
+    uint32_t v = 0;
+    take(&v, sizeof(v));
+    return v;
+  }
+  int32_t i32() {
+    int32_t v = 0;
+    take(&v, sizeof(v));
+    return v;
+  }
+  int64_t i64() {
+    int64_t v = 0;
+    take(&v, sizeof(v));
+    return v;
+  }
+  // Fresh NUL-terminated copy, or nullptr on malformed input.
+  char *str() {
+    uint32_t n = u32();
+    if (!ok || n > 1024 * 1024)
+      return nullptr;
+    auto *out = static_cast<char *>(heap_alloc(n + 1));
+    if (out == nullptr) {
+      ok = false;
+      return nullptr;
+    }
+    if (n > 0 && !take(out, n)) {
+      heap_free(out);
+      return nullptr;
+    }
+    out[n] = '\0';
+    return out;
+  }
+};
+
+namespace {
+
+// Write the descriptor to a fresh temp file; returns its resolved
+// path (caller frees) or nullptr with *error set.
+int32_t parent_pid_for_child();
+char *write_descriptor(const char *spawn_cwd, char *const *envp,
+                       const DescFd *fds, size_t fd_count,
+                       int32_t child_pid, int *error) {
+  ByteBuf buf;
+  buf.append("WSP1", 4);
+  buf.u32(static_cast<uint32_t>(parent_pid_for_child()));
+  buf.u32(static_cast<uint32_t>(child_pid));
+  buf.str(spawn_cwd);
+  uint32_t env_count = 0;
+  if (envp != nullptr)
+    while (envp[env_count] != nullptr)
+      ++env_count;
+  buf.u32(env_count);
+  for (uint32_t i = 0; i < env_count; ++i)
+    buf.str(envp[i]);
+  buf.u32(static_cast<uint32_t>(fd_count));
+  for (size_t i = 0; i < fd_count; ++i) {
+    buf.i32(fds[i].target);
+    buf.u32(fds[i].kind);
+    buf.i32(fds[i].flags);
+    buf.i64(fds[i].offset);
+    buf.u32(fds[i].port);
+    buf.str(fds[i].path);
+  }
+  if (buf.oom) {
+    heap_free(buf.data);
+    *error = ENOMEM;
+    return nullptr;
+  }
+
+  // Directory: the OS temp path when available, else the cwd.
+  char temp_dir[512];
+  temp_dir[0] = '\0';
+  {
+    WCHAR wide_temp[256];
+    DWORD got = ::GetTempPathW(256, wide_temp);
+    if (got > 0 && got < 256) {
+      __wince_utf16_to_utf8(temp_dir, sizeof(temp_dir), wide_temp);
+      for (char *p = temp_dir; *p != '\0'; ++p)
+        if (*p == '\\')
+          *p = '/';
+      size_t n = str_len(temp_dir);
+      while (n > 1 && temp_dir[n - 1] == '/')
+        temp_dir[--n] = '\0';
+    }
+  }
+  const char *dir = temp_dir[0] != '\0' ? temp_dir : cwd();
+
+  static volatile int32_t desc_seq = 0;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    int32_t seq = ::InterlockedIncrement(&desc_seq);
+    char name[64];
+    // ".wince-spawn-<tick>-<seq>.tmp" without printf.
+    const char *prefix = ".wince-spawn-";
+    size_t pos = 0;
+    for (const char *p = prefix; *p != '\0'; ++p)
+      name[pos++] = *p;
+    uint32_t numbers[2] = {::GetTickCount(), static_cast<uint32_t>(seq)};
+    for (int k = 0; k < 2; ++k) {
+      char digits[12];
+      int nd = 0;
+      uint32_t v = numbers[k];
+      do {
+        digits[nd++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      } while (v != 0);
+      while (nd > 0)
+        name[pos++] = digits[--nd];
+      name[pos++] = k == 0 ? '-' : '.';
+    }
+    const char *suffix = "tmp";
+    for (const char *p = suffix; *p != '\0'; ++p)
+      name[pos++] = *p;
+    name[pos] = '\0';
+
+    char *path = path_join(dir, name);
+    if (path == nullptr) {
+      heap_free(buf.data);
+      *error = ENOMEM;
+      return nullptr;
+    }
+    auto fd = fd_open_flags(AT_FDCWD_VALUE, path,
+                            O_WRONLY_V | O_CREAT_V | O_EXCL_V);
+    if (!fd.has_value()) {
+      heap_free(path);
+      continue; // name collision or unwritable dir: retry/fall through
+    }
+    size_t done = 0;
+    int write_error = 0;
+    while (done < buf.len) {
+      IoResult r = fd_write(fd.value(), buf.data + done, buf.len - done);
+      if (r.error != 0 || r.value == 0) {
+        write_error = r.error != 0 ? r.error : EIO;
+        break;
+      }
+      done += r.value;
+    }
+    fd_close(fd.value());
+    heap_free(buf.data);
+    if (write_error != 0) {
+      unlink_resolved(path);
+      heap_free(path);
+      *error = write_error;
+      return nullptr;
+    }
+    return path;
+  }
+  heap_free(buf.data);
+  *error = EIO;
+  return nullptr;
+}
+
+// The pid a spawned child should report as its parent: our own
+// synthetic identity.  getpid() is 1 on this device, but a child
+// spawned from a spawned child should still see a distinct parent,
+// so pass the pid this process was registered under when known.
+int32_t self_pid_for_child = 1;
+int32_t parent_pid_for_child() { return self_pid_for_child; }
+
+// Describe one parent fd as a descriptor entry for `target`.
+// Returns 0 or an errno value.  Socket fds start their proxy here
+// (the proxy thread then waits in accept() until the child runs).
+int describe_fd(int src, int32_t target, DescFd *out) {
+  out->target = target;
+  out->flags = 0;
+  out->offset = 0;
+  out->port = 0;
+  out->path = nullptr;
+  switch (fd_kind(src)) {
+  case FdKind::FREE:
+    return EBADF;
+  case FdKind::NULL_IN:
+  case FdKind::NULL_DEV:
+    out->kind = DESC_NULL;
+    return 0;
+  case FdKind::DEBUG_OUT:
+    out->kind = DESC_DEBUG;
+    return 0;
+  case FdKind::DIR: {
+    const char *path = fd_path(src);
+    if (path == nullptr)
+      return EBADF;
+    out->kind = DESC_DIR;
+    out->path = str_dup(path);
+    return out->path != nullptr ? 0 : ENOMEM;
+  }
+  case FdKind::FILE: {
+    const char *path = fd_path(src);
+    if (path == nullptr)
+      return EBADF;
+    auto flags = fd_flags(src);
+    out->kind = DESC_FILE;
+    out->flags = flags.has_value() ? flags.value() : O_RDWR_V;
+    // Reopening must not repeat creation/truncation.
+    out->flags &= ~(O_CREAT_V | O_EXCL_V | O_TRUNC_V);
+    // The child reopens the path; carry the offset unless append
+    // mode makes it irrelevant.  Sharing is by path, not by open
+    // file description: parent and child offsets then diverge,
+    // which is the documented limit of file stdio redirection.
+    if ((out->flags & O_APPEND_V) == 0) {
+      auto pos = fd_seek(src, 0, 1 /* SEEK_CUR */);
+      if (pos.has_value())
+        out->offset = pos.value();
+    }
+    out->path = str_dup(path);
+    return out->path != nullptr ? 0 : ENOMEM;
+  }
+  case FdKind::SOCKET: {
+    uint16_t port = 0;
+    int rc = start_pipe_proxy(src, &port);
+    if (rc != 0)
+      return rc;
+    out->kind = DESC_TCP;
+    out->port = port;
+    return 0;
+  }
+  }
+  return EBADF;
+}
+
+// Quote one command-line token with the inverse of the crt argv
+// splitter's rules.  Appends to `buf` (UTF-8; converted later).
+bool append_quoted(ByteBuf *buf, const char *token) {
+  bool quote = token[0] == '\0';
+  for (const char *p = token; *p != '\0'; ++p)
+    if (*p == ' ' || *p == '\t' || *p == '"')
+      quote = true;
+  if (!quote)
+    return buf->append(token, str_len(token));
+  if (!buf->append("\"", 1))
+    return false;
+  size_t backslashes = 0;
+  for (const char *p = token; *p != '\0'; ++p) {
+    if (*p == '\\') {
+      ++backslashes;
+      continue;
+    }
+    if (*p == '"') {
+      for (size_t i = 0; i < backslashes * 2 + 1; ++i)
+        buf->append("\\", 1);
+      buf->append("\"", 1);
+    } else {
+      for (size_t i = 0; i < backslashes; ++i)
+        buf->append("\\", 1);
+      buf->append(p, 1);
+    }
+    backslashes = 0;
+  }
+  for (size_t i = 0; i < backslashes * 2; ++i)
+    buf->append("\\", 1);
+  return buf->append("\"", 1);
+}
+
+// Find the program to run.  Returns a resolved absolute path
+// (caller frees) or nullptr with *error set (ENOENT when absent).
+char *resolve_program(const char *path, const char *spawn_cwd,
+                      char *const *envp, bool search_path, int *error) {
+  // Candidate with optional ".exe" completion, as CreateProcess
+  // itself would apply; checking existence ourselves is what lets
+  // spawn return ENOENT directly instead of a generic failure.
+  auto try_candidate = [error](char *resolved) -> char * {
+    if (resolved == nullptr)
+      return nullptr;
+    bool is_dir = false;
+    if (file_exists_resolved(resolved, &is_dir)) {
+      if (is_dir) {
+        heap_free(resolved);
+        *error = EACCES;
+        return nullptr;
+      }
+      return resolved;
+    }
+    // No extension in the final component: try ".exe".
+    const char *base = resolved;
+    for (const char *p = resolved; *p != '\0'; ++p)
+      if (*p == '/')
+        base = p + 1;
+    bool has_dot = false;
+    for (const char *p = base; *p != '\0'; ++p)
+      if (*p == '.')
+        has_dot = true;
+    if (!has_dot) {
+      char *with_exe = path_join(resolved, ""); // placeholder, replaced below
+      heap_free(with_exe);
+      size_t n = str_len(resolved);
+      with_exe = static_cast<char *>(heap_alloc(n + 5));
+      if (with_exe != nullptr) {
+        inline_memcpy(with_exe, resolved, n);
+        inline_memcpy(with_exe + n, ".exe", 5);
+        if (file_exists_resolved(with_exe, &is_dir) && !is_dir) {
+          heap_free(resolved);
+          return with_exe;
+        }
+        heap_free(with_exe);
+      }
+    }
+    heap_free(resolved);
+    *error = ENOENT;
+    return nullptr;
+  };
+
+  if (!search_path || has_separator(path)) {
+    int resolve_error = 0;
+    char *resolved = resolve_against(spawn_cwd, path, &resolve_error);
+    if (resolved == nullptr) {
+      *error = resolve_error;
+      return nullptr;
+    }
+    return try_candidate(resolved);
+  }
+
+  // posix_spawnp search: PATH from envp when given, then the spawn
+  // cwd, then this executable's directory.  An empty PATH element
+  // means the cwd, per POSIX.
+  const char *path_env = nullptr;
+  if (envp != nullptr) {
+    for (size_t i = 0; envp[i] != nullptr; ++i)
+      if (str_has_prefix(envp[i], "PATH="))
+        path_env = envp[i] + 5;
+  }
+  if (path_env == nullptr && envp == nullptr)
+    path_env = getenv("PATH");
+  if (path_env != nullptr) {
+    const char *p = path_env;
+    for (;;) {
+      const char *sep = p;
+      while (*sep != '\0' && *sep != ':' && *sep != ';')
+        ++sep;
+      size_t len = static_cast<size_t>(sep - p);
+      char dir_buf[512];
+      if (len < sizeof(dir_buf)) {
+        inline_memcpy(dir_buf, p, len);
+        dir_buf[len] = '\0';
+        const char *dir = len == 0 ? spawn_cwd : dir_buf;
+        int resolve_error = 0;
+        char *joined = path_join(dir, path);
+        char *resolved =
+            joined != nullptr ? resolve_against(spawn_cwd, joined,
+                                                &resolve_error)
+                              : nullptr;
+        heap_free(joined);
+        if (resolved != nullptr) {
+          char *found = try_candidate(resolved);
+          if (found != nullptr)
+            return found;
+          if (*error == EACCES)
+            return nullptr;
+        }
+      }
+      if (*sep == '\0')
+        break;
+      p = sep + 1;
+    }
+  }
+  {
+    int resolve_error = 0;
+    char *resolved = resolve_against(spawn_cwd, path, &resolve_error);
+    if (resolved != nullptr) {
+      char *found = try_candidate(resolved);
+      if (found != nullptr)
+        return found;
+      if (*error == EACCES)
+        return nullptr;
+    }
+  }
+  {
+    int exec_error = 0;
+    const char *exe = proc_executable_path(&exec_error);
+    if (exe != nullptr) {
+      const char *slash = nullptr;
+      for (const char *p = exe; *p != '\0'; ++p)
+        if (*p == '/')
+          slash = p;
+      if (slash != nullptr && slash != exe) {
+        char dir_buf[512];
+        size_t len = static_cast<size_t>(slash - exe);
+        if (len < sizeof(dir_buf)) {
+          inline_memcpy(dir_buf, exe, len);
+          dir_buf[len] = '\0';
+          char *joined = path_join(dir_buf, path);
+          if (joined != nullptr) {
+            char *found = try_candidate(joined);
+            if (found != nullptr)
+              return found;
+          }
+        }
+      }
+    }
+  }
+  *error = ENOENT;
+  return nullptr;
+}
+
+} // namespace
+
+int proc_spawn(int32_t *pid_out, const char *path,
+               const SpawnFileActions *actions, const SpawnAttr *attr,
+               char *const *argv, char *const *envp, bool search_path) {
+  if (path == nullptr || path[0] == '\0')
+    return EINVAL;
+  if (actions != nullptr && actions->magic != ACTIONS_MAGIC)
+    return EINVAL;
+
+  int flags = attr != nullptr ? attr->flags : 0;
+  if ((flags & (SPAWN_SETSID | SPAWN_SETSCHEDPARAM | SPAWN_SETSCHEDULER)) !=
+      0)
+    return ENOSYS; // no sessions, no scheduler parameters
+  if ((flags & SPAWN_SETPGROUP) != 0 && attr->pgroup != 0)
+    return ENOSYS; // only "own group" (pgroup 0) exists here
+  // RESETIDS: uid/gid are 0 for everyone.  SETSIGDEF/SETSIGMASK:
+  // the child starts with default dispositions and an empty mask
+  // by construction.  USEVFORK: a hint, accepted.
+
+
+  // Evaluate file actions in order against a virtual fd map.
+  // Entries describe what the child should have; inherited std fds
+  // with no action need no descriptor entry at all.
+  constexpr size_t MAX_DESC_FDS = 64;
+  DescFd desc_fds[MAX_DESC_FDS];
+  size_t desc_count = 0;
+  char *spawn_cwd = nullptr; // resolved, owned
+  int result = 0;
+
+  auto desc_set = [&](DescFd entry) -> int {
+    for (size_t i = 0; i < desc_count; ++i) {
+      if (desc_fds[i].target == entry.target) {
+        heap_free(desc_fds[i].path);
+        desc_fds[i] = entry;
+        return 0;
+      }
+    }
+    if (desc_count >= MAX_DESC_FDS) {
+      heap_free(entry.path);
+      return EMFILE;
+    }
+    desc_fds[desc_count++] = entry;
+    return 0;
+  };
+  auto desc_find = [&](int32_t target) -> DescFd * {
+    for (size_t i = 0; i < desc_count; ++i)
+      if (desc_fds[i].target == target)
+        return &desc_fds[i];
+    return nullptr;
+  };
+
+  if (actions != nullptr) {
+    for (SpawnFileAction *node = actions->head; node != nullptr && result == 0;
+         node = node->next) {
+      const char *base = spawn_cwd != nullptr ? spawn_cwd : cwd();
+      switch (node->type) {
+      case 4: { // chdir
+        int error = 0;
+        char *resolved = resolve_against(base, node->path, &error);
+        if (resolved == nullptr) {
+          result = error;
+          break;
+        }
+        bool is_dir = false;
+        if (!file_exists_resolved(resolved, &is_dir)) {
+          heap_free(resolved);
+          result = ENOENT;
+          break;
+        }
+        if (!is_dir) {
+          heap_free(resolved);
+          result = ENOTDIR;
+          break;
+        }
+        heap_free(spawn_cwd);
+        spawn_cwd = resolved;
+        break;
+      }
+      case 1: { // open
+        int error = 0;
+        char *resolved = resolve_against(base, node->path, &error);
+        if (resolved == nullptr) {
+          result = error;
+          break;
+        }
+        // Validate (and for O_CREAT/O_TRUNC, perform) the open in
+        // the parent so a failing addopen fails the spawn itself,
+        // as POSIX requires, instead of silently in the child.
+        // /dev/null and directories need no such check beyond
+        // existence, handled by the descriptor kinds below.
+        bool is_dev = str_eq(resolved, "/dev/null") ||
+                      str_eq(resolved, "/dev/zero");
+        if (!is_dev) {
+          auto probe = fd_open_flags(AT_FDCWD_VALUE, resolved, node->oflag);
+          if (!probe.has_value()) {
+            result = probe.error();
+            heap_free(resolved);
+            break;
+          }
+          fd_close(probe.value());
+        }
+        DescFd entry{};
+        entry.target = node->fd;
+        // Creation/truncation already happened above.
+        entry.flags = node->oflag & ~(O_CREAT_V | O_EXCL_V | O_TRUNC_V);
+        entry.offset = 0;
+        entry.port = 0;
+        entry.path = resolved;
+        entry.kind = (node->oflag & O_DIRECTORY_V) != 0 ? DESC_DIR
+                     : str_eq(resolved, "/dev/null") ||
+                               str_eq(resolved, "/dev/zero")
+                           ? DESC_NULL
+                           : DESC_FILE;
+        result = desc_set(entry);
+        break;
+      }
+      case 2: { // close
+        DescFd entry{};
+        entry.target = node->fd;
+        entry.kind = DESC_CLOSE;
+        entry.flags = 0;
+        entry.offset = 0;
+        entry.port = 0;
+        entry.path = nullptr;
+        result = desc_set(entry);
+        break;
+      }
+      case 3: { // dup2
+        if (node->fd == node->newfd) {
+          // No-op if the fd is open (in the parent or virtually).
+          if (desc_find(node->fd) == nullptr && !fd_is_open(node->fd))
+            result = EBADF;
+          break;
+        }
+        DescFd *virtual_src = desc_find(node->fd);
+        if (virtual_src != nullptr) {
+          if (virtual_src->kind == DESC_CLOSE) {
+            result = EBADF;
+            break;
+          }
+          if (virtual_src->kind == DESC_TCP) {
+            // The proxy already splices one connection; a second
+            // target on the same pipe would need a second proxy
+            // over the same socket, which the fd table cannot
+            // describe twice.  Fail honestly.
+            result = ENOSYS;
+            break;
+          }
+          DescFd entry = *virtual_src;
+          entry.target = node->newfd;
+          entry.path = virtual_src->path != nullptr
+                           ? str_dup(virtual_src->path)
+                           : nullptr;
+          if (virtual_src->path != nullptr && entry.path == nullptr) {
+            result = ENOMEM;
+            break;
+          }
+          result = desc_set(entry);
+          break;
+        }
+        DescFd entry{};
+        result = describe_fd(node->fd, node->newfd, &entry);
+        if (result == 0)
+          result = desc_set(entry);
+        break;
+      }
+      default:
+        result = EINVAL;
+        break;
+      }
+    }
+  }
+
+  const char *effective_cwd = spawn_cwd != nullptr ? spawn_cwd : cwd();
+  char *program = nullptr;
+  char *descriptor_path = nullptr;
+  if (result == 0) {
+    int error = 0;
+    program = resolve_program(path, effective_cwd, envp, search_path, &error);
+    if (program == nullptr)
+      result = error; // ENOENT direct, per the std contract
+  }
+
+  bool env_nonempty = envp != nullptr && envp[0] != nullptr;
+  bool need_descriptor = desc_count > 0 || spawn_cwd != nullptr || env_nonempty;
+  // Pre-allocate the synthetic pid so the descriptor can tell the
+  // child its own identity (for getppid of grandchildren).  A
+  // failed spawn burns the number; pids are never reused while
+  // registered, and burning preserves that.
+  int32_t child_pid = 0;
+  if (result == 0) {
+    lock_registry();
+    child_pid = next_pid;
+    while (find_child(child_pid) != nullptr)
+      ++child_pid;
+    next_pid = child_pid + 1;
+    unlock_registry();
+  }
+  if (result == 0 && need_descriptor) {
+    int error = 0;
+    descriptor_path = write_descriptor(spawn_cwd, envp, desc_fds, desc_count,
+                                       child_pid, &error);
+    if (descriptor_path == nullptr)
+      result = error;
+  }
+  for (size_t i = 0; i < desc_count; ++i)
+    heap_free(desc_fds[i].path);
+
+  if (result != 0) {
+    heap_free(program);
+    heap_free(spawn_cwd);
+    if (descriptor_path != nullptr) {
+      unlink_resolved(descriptor_path);
+      heap_free(descriptor_path);
+    }
+    return result;
+  }
+
+  // Command line: argv[1..] quoted, plus the descriptor trailer.
+  ByteBuf cmd;
+  if (argv != nullptr) {
+    for (size_t i = 1; argv[i] != nullptr; ++i) {
+      if (cmd.len > 0)
+        cmd.append(" ", 1);
+      append_quoted(&cmd, argv[i]);
+    }
+  }
+  if (descriptor_path != nullptr) {
+    if (cmd.len > 0)
+      cmd.append(" ", 1);
+    cmd.append("--wince-spawn-desc=", 19);
+    append_quoted(&cmd, descriptor_path);
+  }
+  cmd.append("", 1); // NUL
+  if (cmd.oom) {
+    heap_free(cmd.data);
+    heap_free(program);
+    heap_free(spawn_cwd);
+    if (descriptor_path != nullptr) {
+      unlink_resolved(descriptor_path);
+      heap_free(descriptor_path);
+    }
+    return ENOMEM;
+  }
+
+  int error = 0;
+  WCHAR *program_wide = resolved_to_utf16(program, &error);
+  size_t cmd_units = __wince_utf8_to_utf16_len(
+      reinterpret_cast<const char *>(cmd.data));
+  auto *cmd_wide =
+      static_cast<WCHAR *>(heap_alloc((cmd_units + 1) * sizeof(WCHAR)));
+  WCHAR *cwd_wide = nullptr;
+  if (spawn_cwd != nullptr)
+    cwd_wide = resolved_to_utf16(spawn_cwd, &error);
+  if (program_wide == nullptr || cmd_wide == nullptr) {
+    heap_free(program_wide);
+    heap_free(cmd_wide);
+    heap_free(cwd_wide);
+    heap_free(cmd.data);
+    heap_free(program);
+    heap_free(spawn_cwd);
+    if (descriptor_path != nullptr) {
+      unlink_resolved(descriptor_path);
+      heap_free(descriptor_path);
+    }
+    return ENOMEM;
+  }
+  __wince_utf8_to_utf16(cmd_wide, cmd_units + 1,
+                        reinterpret_cast<const char *>(cmd.data));
+  heap_free(cmd.data);
+
+  WINCE_STARTUPINFO startup{};
+  startup.cb = sizeof(startup);
+  WINCE_PROCESS_INFORMATION info{};
+  BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
+                                0, 0, nullptr, cwd_wide, &startup, &info);
+  DWORD create_error = created ? 0 : ::GetLastError();
+  heap_free(program_wide);
+  heap_free(cmd_wide);
+  heap_free(cwd_wide);
+  heap_free(program);
+  heap_free(spawn_cwd);
+  if (!created) {
+    if (descriptor_path != nullptr) {
+      unlink_resolved(descriptor_path);
+      heap_free(descriptor_path);
+    }
+    int translated = errno_from_win32(create_error);
+    // A program that vanished between the existence check and
+    // CreateProcess is still ENOENT to the caller.
+    return translated != 0 ? translated : EIO;
+  }
+
+  lock_registry();
+  Child *slot = nullptr;
+  for (int i = 0; i < MAX_CHILDREN; ++i)
+    if (children[i].pid == 0) {
+      slot = &children[i];
+      break;
+    }
+  if (slot == nullptr) {
+    unlock_registry();
+    ::TerminateProcess(info.process, 127);
+    ::CloseHandle(info.process);
+    ::CloseHandle(info.thread);
+    if (descriptor_path != nullptr) {
+      unlink_resolved(descriptor_path);
+      heap_free(descriptor_path);
+    }
+    return EAGAIN;
+  }
+  int32_t pid = child_pid;
+  slot->pid = pid;
+  slot->process = info.process;
+  slot->thread = info.thread;
+  slot->killed_sig = 0;
+  slot->descriptor = descriptor_path;
+  unlock_registry();
+
+  if (pid_out != nullptr)
+    *pid_out = pid;
+  return 0;
+}
+
+// --- waitpid --------------------------------------------------------------
+
+namespace {
+
+bool child_exited(Child *child, DWORD *exit_code) {
+  DWORD wait_rc = ::WaitForSingleObject(child->process, 0);
+  if (wait_rc != WAIT_OBJECT_0)
+    return false;
+  DWORD code = 0;
+  if (!::GetExitCodeProcess(child->process, &code))
+    code = 127;
+  *exit_code = code;
+  return true;
+}
+
+} // namespace
+
+int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
+  constexpr int WNOHANG_V = 1;
+  constexpr int WUNTRACED_V = 2;
+  constexpr int WCONTINUED_V = 8;
+  if ((options & ~(WNOHANG_V | WUNTRACED_V | WCONTINUED_V)) != 0) {
+    *error = EINVAL;
+    return -1;
+  }
+  // pid == 0 (caller's group) and pid < -1 (group -pid): children
+  // are each their own group, so group waits match either any
+  // child (0, the caller's group is unknowable) or the one child
+  // whose pid is the group id.
+  int32_t wanted = pid > 0 ? pid : (pid < -1 ? -pid : 0);
+
+  for (;;) {
+    lock_registry();
+    if (child_count() == 0 ||
+        (wanted != 0 && find_child(wanted) == nullptr)) {
+      unlock_registry();
+      *error = ECHILD;
+      return -1;
+    }
+    Child *exited = nullptr;
+    DWORD exit_code = 0;
+    for (int i = 0; i < MAX_CHILDREN; ++i) {
+      Child *child = &children[i];
+      if (child->pid == 0)
+        continue;
+      if (wanted != 0 && child->pid != wanted)
+        continue;
+      if (child_exited(child, &exit_code)) {
+        exited = child;
+        break;
+      }
+    }
+    if (exited != nullptr) {
+      int32_t reaped_pid = exited->pid;
+      int encoded = exited->killed_sig != 0
+                        ? exited->killed_sig
+                        : static_cast<int>((exit_code & 0xffu) << 8);
+      ::CloseHandle(exited->process);
+      ::CloseHandle(exited->thread);
+      if (exited->descriptor != nullptr) {
+        // The child deletes it after applying; remove leftovers
+        // from a child that never applied it (foreign exe).
+        unlink_resolved(exited->descriptor);
+        heap_free(exited->descriptor);
+      }
+      exited->pid = 0;
+      exited->process = nullptr;
+      exited->thread = nullptr;
+      exited->killed_sig = 0;
+      exited->descriptor = nullptr;
+      unlock_registry();
+      if (status != nullptr)
+        *status = encoded;
+      return reaped_pid;
+    }
+    unlock_registry();
+    if ((options & WNOHANG_V) != 0)
+      return 0;
+    ::Sleep(5);
+  }
+}
+
+// --- kill / killpg --------------------------------------------------------
+
+namespace {
+
+constexpr int SIGKILL_V = 9;
+constexpr int SIGTERM_V = 15;
+constexpr int NSIG_V = 32;
+
+int kill_child(Child *child, int sig) {
+  if (sig == 0)
+    return 0;
+  if (sig != SIGKILL_V && sig != SIGTERM_V)
+    return ENOSYS; // no asynchronous delivery mechanism
+  DWORD exit_code = 0;
+  if (child_exited(child, &exit_code))
+    return ESRCH;
+  if (!::TerminateProcess(child->process,
+                          static_cast<DWORD>(128 + sig)))
+    return last_errno();
+  child->killed_sig = sig;
+  return 0;
+}
+
+} // namespace
+
+int proc_kill(int32_t pid, int sig) {
+  if (sig < 0 || sig >= NSIG_V)
+    return EINVAL;
+  if (pid == 1 || pid == self_pid_for_child) {
+    // Self: synchronous raise() semantics.  SIGKILL/SIGTERM with
+    // the default disposition terminate via raise's default action.
+    if (sig == 0)
+      return 0;
+    return raise(sig) == 0 ? 0 : EINVAL;
+  }
+  if (pid == 0 || pid == -1)
+    return ENOSYS; // caller's group / broadcast: no such concept
+  if (pid < -1)
+    return proc_killpg(-pid, sig);
+  lock_registry();
+  Child *child = find_child(pid);
+  int rc = child != nullptr ? kill_child(child, sig) : ESRCH;
+  unlock_registry();
+  return rc;
+}
+
+int proc_killpg(int32_t pgrp, int sig) {
+  if (sig < 0 || sig >= NSIG_V)
+    return EINVAL;
+  if (pgrp == 0)
+    return proc_kill(1, sig); // caller's group is just this process
+  if (pgrp < 0)
+    return EINVAL;
+  // A child's group id is its pid (SETPGROUP only accepts 0).
+  lock_registry();
+  Child *child = find_child(pgrp);
+  int rc = child != nullptr ? kill_child(child, sig) : ESRCH;
+  unlock_registry();
+  return rc;
+}
+
+int32_t proc_getppid() { return parent_pid; }
+
+// --- getexecname ----------------------------------------------------------
+
+const char *proc_executable_path(int *error) {
+  static char cached[1024];
+  static volatile int32_t state = 0;
+  if (state == 2)
+    return cached[0] != '\0' ? cached : nullptr;
+  if (::InterlockedCompareExchange(&state, 1, 0) != 0) {
+    while (state != 2)
+      ::Sleep(0);
+    return cached[0] != '\0' ? cached : nullptr;
+  }
+  WCHAR wide[512];
+  DWORD got = ::GetModuleFileNameW(nullptr, wide, 512);
+  if (got == 0 || got >= 512) {
+    cached[0] = '\0';
+    ::InterlockedExchange(&state, 2);
+    *error = EIO;
+    return nullptr;
+  }
+  __wince_utf16_to_utf8(cached, sizeof(cached), wide);
+  for (char *p = cached; *p != '\0'; ++p)
+    if (*p == '\\')
+      *p = '/';
+  ::InterlockedExchange(&state, 2);
+  return cached;
+}
+
+// --- descriptor application (child side) ----------------------------------
+
+void proc_apply_spawn_descriptor(const char *path) {
+  if (path == nullptr || path[0] == '\0')
+    return;
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, path, O_RDONLY_V);
+  if (!fd.has_value())
+    return;
+  // Read the whole file (descriptors are small; cap at 1 MiB).
+  size_t cap = 64 * 1024;
+  size_t len = 0;
+  auto *data = static_cast<unsigned char *>(heap_alloc(cap));
+  if (data != nullptr) {
+    for (;;) {
+      if (len == cap) {
+        if (cap >= 1024 * 1024)
+          break;
+        auto *grown =
+            static_cast<unsigned char *>(heap_alloc(cap * 2));
+        if (grown == nullptr)
+          break;
+        inline_memcpy(grown, data, len);
+        heap_free(data);
+        data = grown;
+        cap *= 2;
+      }
+      IoResult r = fd_read(fd.value(), data + len, cap - len);
+      if (r.error != 0 || r.value == 0)
+        break;
+      len += r.value;
+    }
+  }
+  fd_close(fd.value());
+  // Delete before applying: if application crashes the process the
+  // descriptor does not linger, and the parent's reap-time cleanup
+  // tolerates its absence.
+  {
+    int error = 0;
+    char *resolved = resolve_path(path, &error);
+    if (resolved != nullptr) {
+      unlink_resolved(resolved);
+      heap_free(resolved);
+    }
+  }
+  if (data == nullptr)
+    return;
+
+  ByteReader reader{data, len, 0, true};
+  char magic[4] = {0, 0, 0, 0};
+  reader.take(magic, 4);
+  if (!reader.ok || magic[0] != 'W' || magic[1] != 'S' || magic[2] != 'P' ||
+      magic[3] != '1') {
+    heap_free(data);
+    return;
+  }
+  uint32_t ppid = reader.u32();
+  uint32_t own_pid = reader.u32();
+  if (ppid != 0)
+    parent_pid = static_cast<int32_t>(ppid);
+  if (own_pid != 0)
+    self_pid_for_child = static_cast<int32_t>(own_pid);
+
+  char *spawn_cwd = reader.str();
+  if (spawn_cwd != nullptr && spawn_cwd[0] != '\0')
+    chdir_path(spawn_cwd);
+  heap_free(spawn_cwd);
+
+  uint32_t env_count = reader.u32();
+  for (uint32_t i = 0; i < env_count && reader.ok; ++i) {
+    char *entry = reader.str();
+    if (entry == nullptr)
+      break;
+    // Split KEY=value in place and hand it to setenv.
+    char *eq = nullptr;
+    for (char *p = entry; *p != '\0'; ++p)
+      if (*p == '=') {
+        eq = p;
+        break;
+      }
+    if (eq != nullptr && eq != entry) {
+      *eq = '\0';
+      setenv(entry, eq + 1, 1);
+    }
+    heap_free(entry);
+  }
+
+  uint32_t fd_count = reader.u32();
+  for (uint32_t i = 0; i < fd_count && reader.ok; ++i) {
+    int32_t target = reader.i32();
+    uint32_t kind = reader.u32();
+    int32_t flags = reader.i32();
+    int64_t offset = reader.i64();
+    uint32_t port = reader.u32();
+    char *fd_path_str = reader.str();
+    if (!reader.ok || target < 0 || target >= MAX_FDS) {
+      heap_free(fd_path_str);
+      continue;
+    }
+    switch (kind) {
+    case DESC_CLOSE:
+      fd_close(target);
+      break;
+    case DESC_NULL: {
+      auto opened = fd_open_flags(AT_FDCWD_VALUE, "/dev/null", O_RDWR_V);
+      if (opened.has_value()) {
+        if (opened.value() != target) {
+          fd_dup(opened.value(), 0, target);
+          fd_close(opened.value());
+        }
+      }
+      break;
+    }
+    case DESC_DEBUG: {
+      auto opened = fd_open_debug();
+      if (opened.has_value()) {
+        if (opened.value() != target) {
+          fd_dup(opened.value(), 0, target);
+          fd_close(opened.value());
+        }
+      }
+      break;
+    }
+    case DESC_FILE:
+    case DESC_DIR: {
+      if (fd_path_str == nullptr)
+        break;
+      int open_flags = kind == DESC_DIR ? (O_RDONLY_V | O_DIRECTORY_V)
+                                        : flags;
+      // The parent already resolved the path; open it as-is.  Do
+      // not re-apply O_CREAT/O_EXCL/O_TRUNC from an addopen action
+      // twice: the file exists by the time the child runs, and
+      // O_EXCL would spuriously fail.  Truncation was the parent's
+      // action semantics at spawn time, applied here once.
+      open_flags &= ~(O_EXCL_V);
+      auto opened = fd_open_flags(AT_FDCWD_VALUE, fd_path_str, open_flags);
+      if (opened.has_value()) {
+        if (kind == DESC_FILE && (open_flags & O_APPEND_V) == 0 &&
+            offset > 0)
+          fd_seek(opened.value(), offset, 0 /* SEEK_SET */);
+        if (opened.value() != target) {
+          fd_dup(opened.value(), 0, target);
+          fd_close(opened.value());
+        }
+      }
+      break;
+    }
+    case DESC_TCP:
+      connect_proxy_fd(static_cast<uint16_t>(port), target);
+      break;
+    default:
+      break;
+    }
+    heap_free(fd_path_str);
+  }
+  heap_free(data);
+}
+
+} // namespace wince
+} // namespace LIBC_NAMESPACE_DECL

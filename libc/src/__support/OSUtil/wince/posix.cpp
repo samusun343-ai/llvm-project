@@ -114,6 +114,14 @@ void fill_stat(StatResult *out, DWORD attrs, WINCE_FILETIME atime,
 }
 
 int stat_resolved(const char *resolved, StatResult *out) {
+  if (str_eq(resolved, "/dev/null") || str_eq(resolved, "/dev/zero")) {
+    // Synthesised character devices (see fd.cpp open_resolved).
+    *out = StatResult{};
+    out->mode = S_IFCHR_V | 0666;
+    out->nlink = 1;
+    out->ino = str_eq(resolved, "/dev/null") ? 2 : 3;
+    return 0;
+  }
   if (str_eq(resolved, "/")) {
     WINCE_FILETIME zero{0, 0};
     fill_stat(out, FILE_ATTRIBUTE_DIRECTORY, zero, zero, zero, 0, 0, 1, 1);
