@@ -207,11 +207,39 @@ int main(int argc, char **argv) {
     stage("stage after-pgid\n");
     int my_sid = static_cast<int>(getsid(0));
     stage("stage after-sid\n");
-    std::snprintf(line, sizeof(line),
-                  "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
-                  my_pid, my_ppid, my_pgid, my_sid, cwd_buf,
-                  marker != nullptr ? marker : "(null)");
-    stage(line);
+    stage("stage before-final\n");
+    {
+      auto num = [&](const char *label, int v) {
+        char buf[64];
+        int n = 0;
+        while (label[n] != '\0') {
+          buf[n] = label[n];
+          ++n;
+        }
+        char digits[16];
+        int nd = 0;
+        if (v == 0)
+          digits[nd++] = '0';
+        while (v > 0) {
+          digits[nd++] = static_cast<char>('0' + v % 10);
+          v /= 10;
+        }
+        for (int i = nd - 1; i >= 0; --i)
+          buf[n++] = digits[i];
+        buf[n] = '\0';
+        stage(buf);
+      };
+      num("pid=", my_pid);
+      num(" ppid=", my_ppid);
+      num(" pgid=", my_pgid);
+      num(" sid=", my_sid);
+      stage(" cwd=");
+      stage(cwd_buf);
+      stage(" marker=");
+      stage(marker != nullptr ? marker : "(null)");
+      stage("\n");
+    }
+    stage("stage after-final\n");
     stage("stage before-close\n");
     close(f);
     return 0;
@@ -790,7 +818,7 @@ int main(int argc, char **argv) {
       waited = waitpid(child, &status, WNOHANG);
       if (waited != 0)
         break;
-      if (i % 50 == 49) {
+      if (i < 5 || i % 50 == 49) {
         std::fprintf(out, "info stub poll %d waited=%d errno=%d\n", i + 1,
                      static_cast<int>(waited), errno);
         std::fflush(out);
