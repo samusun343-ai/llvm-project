@@ -670,14 +670,27 @@ DWORD parent_proxy_thread(void *param) {
       if (n > 0) {
         moved = true;
         if (!proxy_send_all(ws2, proxy->pipe_sock, buf,
-                            static_cast<int>(n)))
+                            static_cast<int>(n))) {
+          // The application's end is gone; neither direction
+          // has a peer any more.
           child_open = false;
+          pipe_open = false;
+        }
       } else if (::GetTickCount() - last_eof_check >= 100 &&
                  proxy_file_exists(out_eof)) {
         child_open = false;
-        // Deliver EOF to the parent's reader now; the loop may
-        // still be copying parent->child (stdin) afterwards.
+        // Deliver EOF to the parent's reader now.  The child
+        // fd is closed, so the parent->child direction has no
+        // reader either: close it too instead of polling
+        // recv on the pipe socket forever.  The old loop kept
+        // pipe_open true until the application closed its end,
+        // leaking one proxy thread per piped spawn (two for
+        // Command::output) that toggled FIONBIO and polled ws2
+        // every 25ms for the rest of the process lifetime;
+        // repeated spawns accumulated them until spawn wedged.
         ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
+        pipe_open = false;
+        proxy_touch(in_eof);
       } else if (::GetTickCount() - last_alive_check >= 500) {
         // Heartbeat: the child copy thread rewrites .alive about
         // once a second.  No growth for 10s means the child is
