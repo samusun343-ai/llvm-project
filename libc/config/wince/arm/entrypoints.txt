@@ -1019,6 +1019,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.stdlib.arc4random_buf
     libc.src.stdlib.arc4random_uniform
     libc.src.stdlib.clearenv
+    libc.src.stdlib.memalign
     libc.src.stdlib.getloadavg
     libc.src.stdlib.grantpt
     libc.src.stdlib.posix_openpt

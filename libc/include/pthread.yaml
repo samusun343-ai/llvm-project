@@ -578,3 +578,35 @@ functions:
     arguments:
       - type: struct __pthread_cleanup_buffer *
       - type: int
+  - name: pthread_cancel
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: pthread_t
+  - name: pthread_testcancel
+    standards:
+      - posix
+    return_type: void
+    arguments: []
+  - name: pthread_setcancelstate
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: int *
+  - name: pthread_setcanceltype
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: int *
+  - name: pthread_kill
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: pthread_t
+      - type: int
