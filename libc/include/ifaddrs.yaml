@@ -1,0 +1,21 @@
+header: ifaddrs.h
+standards:
+  - linux
+macros: []
+types:
+  - type_name: struct_ifaddrs
+enums: []
+objects: []
+functions:
+  - name: getifaddrs
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: struct ifaddrs **
+  - name: freeifaddrs
+    standards:
+      - linux
+    return_type: void
+    arguments:
+      - type: struct ifaddrs *

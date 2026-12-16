@@ -489,3 +489,33 @@ else()
       _LIBC_MODULAR_FORMAT_PRINTF.h
   )
 endif()
+add_header(
+  sys_eventfd_macros
+  HDR
+    sys-eventfd-macros.h
+)
+add_header(
+  sys_inotify_macros
+  HDR
+    sys-inotify-macros.h
+)
+add_header(
+  sys_timerfd_macros
+  HDR
+    sys-timerfd-macros.h
+)
+add_header(
+  sys_signalfd_macros
+  HDR
+    sys-signalfd-macros.h
+)
+add_header(
+  semaphore_macros
+  HDR
+    semaphore-macros.h
+)
+add_header(
+  sys_prctl_macros
+  HDR
+    sys-prctl-macros.h
+)

@@ -1,0 +1,26 @@
+header: pty.h
+standards:
+  - linux
+macros: []
+types:
+  - type_name: struct_termios
+  - type_name: struct_winsize
+enums: []
+objects: []
+functions:
+  - name: openpty
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int *
+      - type: int *
+      - type: char *
+      - type: const struct termios *
+      - type: const struct winsize *
+  - name: login_tty
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int

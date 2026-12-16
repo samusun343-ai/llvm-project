@@ -2,6 +2,32 @@ header: fcntl.h
 standards:
   - posix
 macros:
+  - macro_name: SPLICE_F_GIFT
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_MORE
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_NONBLOCK
+    macro_header: fcntl-macros.h
+  - macro_name: SPLICE_F_MOVE
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_NOREUSE
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_DONTNEED
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_WILLNEED
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_SEQUENTIAL
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_RANDOM
+    macro_header: fcntl-macros.h
+  - macro_name: POSIX_FADV_NORMAL
+    macro_header: fcntl-macros.h
+  - macro_name: FALLOC_FL_PUNCH_HOLE
+    macro_header: fcntl-macros.h
+  - macro_name: FALLOC_FL_KEEP_SIZE
+    macro_header: fcntl-macros.h
+  - macro_name: AT_EMPTY_PATH
+    macro_header: fcntl-macros.h
   - macro_name: AT_FDCWD
     macro_header: fcntl-macros.h
   - macro_name: AT_REMOVEDIR
@@ -105,3 +131,60 @@ functions:
       - type: const char *
       - type: int
       - type: '...'
+  - name: splice
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: off64_t *
+      - type: int
+      - type: off64_t *
+      - type: size_t
+      - type: unsigned int
+  - name: tee
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: int
+      - type: size_t
+      - type: unsigned int
+  - name: copy_file_range
+    standards:
+      - linux
+    return_type: ssize_t
+    arguments:
+      - type: int
+      - type: off64_t *
+      - type: int
+      - type: off64_t *
+      - type: size_t
+      - type: unsigned int
+  - name: fallocate
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: int
+      - type: off_t
+      - type: off_t
+  - name: posix_fadvise
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: off_t
+      - type: off_t
+      - type: int
+  - name: posix_fallocate
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+      - type: off_t
+      - type: off_t

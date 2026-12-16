@@ -1,0 +1,58 @@
+# WinCE entrypoints (POSIX extension surface).
+
+add_entrypoint_object(
+  getrlimit
+  SRCS
+    getrlimit.cpp
+  HDRS
+    ../getrlimit.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  setrlimit
+  SRCS
+    setrlimit.cpp
+  HDRS
+    ../setrlimit.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  getrusage
+  SRCS
+    getrusage.cpp
+  HDRS
+    ../getrusage.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)

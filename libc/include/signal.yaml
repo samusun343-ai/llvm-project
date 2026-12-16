@@ -192,3 +192,45 @@ functions:
       - type: int
       - type: const sigset_t *__restrict
       - type: sigset_t *__restrict
+  - name: sigpending
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: sigset_t *
+  - name: sigwait
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const sigset_t *
+      - type: int *
+  - name: sigtimedwait
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const sigset_t *
+      - type: siginfo_t *
+      - type: const struct timespec *
+  - name: sigwaitinfo
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const sigset_t *
+      - type: siginfo_t *
+  - name: sigsuspend
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const sigset_t *
+  - name: sigqueue
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: pid_t
+      - type: int
+      - type: const union sigval

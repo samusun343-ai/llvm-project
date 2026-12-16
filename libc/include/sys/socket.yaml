@@ -2,9 +2,28 @@ header: sys/socket.h
 standards:
   - posix
 macros:
+  - macro_name: CMSG_DATA
+    macro_header: sys-socket-macros.h
+  - macro_name: CMSG_NXTHDR
+    macro_header: sys-socket-macros.h
+  - macro_name: CMSG_FIRSTHDR
+    macro_header: sys-socket-macros.h
+  - macro_name: CMSG_SPACE
+    macro_header: sys-socket-macros.h
+  - macro_name: CMSG_LEN
+    macro_header: sys-socket-macros.h
+  - macro_name: CMSG_ALIGN
+    macro_header: sys-socket-macros.h
+  - macro_name: SO_PASSCRED
+    macro_header: sys-socket-macros.h
+  - macro_name: SCM_CREDENTIALS
+    macro_header: sys-socket-macros.h
+  - macro_name: SCM_RIGHTS
+    macro_header: sys-socket-macros.h
   - macro_name: AF_UNSPEC
     macro_header: sys-socket-macros.h
 types:
+  - type_name: struct_ucred
   - type_name: struct_sockaddr
   - type_name: struct_sockaddr_storage
   - type_name: socklen_t

@@ -24,7 +24,7 @@
 // replaces in the sysroot.
 
 #define AF_UNSPEC 0
-#define AF_UNIX 1 // not supported: socket() -> EAFNOSUPPORT
+#define AF_UNIX 1 // synthesised over loopback + marker files
 #define AF_LOCAL AF_UNIX
 #define AF_INET 2
 #define AF_INET6 23 // Winsock value, see above
@@ -72,5 +72,24 @@
 #define MSG_NOSIGNAL 0x4000 // accepted, no-op: no SIGPIPE here
 #define MSG_TRUNC 0x20
 #define MSG_CTRUNC 0x08
+
+
+// Ancillary data (SCM_RIGHTS same-process, SCM_CREDENTIALS).
+#define SCM_RIGHTS 1
+#define SCM_CREDENTIALS 2
+#define SO_PASSCRED 16
+#define CMSG_ALIGN(len) (((len) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define CMSG_LEN(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))
+#define CMSG_SPACE(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(len))
+#define CMSG_FIRSTHDR(mhdr) \
+  ((mhdr)->msg_controllen >= sizeof(struct cmsghdr) \
+       ? (struct cmsghdr *)(mhdr)->msg_control \
+       : (struct cmsghdr *)0)
+#define CMSG_NXTHDR(mhdr, cmsg) \
+  ((char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len) + sizeof(struct cmsghdr) <= \
+           (char *)(mhdr)->msg_control + (mhdr)->msg_controllen \
+       ? (struct cmsghdr *)((char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len)) \
+       : (struct cmsghdr *)0)
+#define CMSG_DATA(cmsg) ((unsigned char *)((cmsg) + 1))
 
 #endif // LLVM_LIBC_MACROS_WINCE_SYS_SOCKET_MACROS_H

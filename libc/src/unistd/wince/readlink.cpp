@@ -6,30 +6,30 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L3 (design/libc-migration.md): thin entrypoint over the
-// WinCE OS layer (src/__support/OSUtil/wince/), which carries the
-// libc-min file.c/posix.c semantics.
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/unistd/readlink.h"
 
-#include "src/__support/OSUtil/wince/fd.h"
-#include "src/__support/OSUtil/wince/posix.h"
 #include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
+#include "hdr/types/ssize_t.h"
+#include "hdr/types/size_t.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(ssize_t, readlink, (const char *__restrict path, char *__restrict, size_t)) {
-  wince::StatResult st;
-  int rc = wince::stat_at(wince::AT_FDCWD_VALUE, path, &st);
+LLVM_LIBC_FUNCTION(ssize_t, readlink, (const char *path, char *buf, size_t len)) {
+size_t done = 0;
+  int rc = wince::ext::readlinkat_impl(-100, path, buf, len, &done);
   if (rc != 0) {
     libc_errno = rc;
     return -1;
   }
-  libc_errno = EINVAL; // exists, but no symlinks exist
-  return -1;
+  return static_cast<ssize_t>(done);
 }
 
 } // namespace LIBC_NAMESPACE_DECL

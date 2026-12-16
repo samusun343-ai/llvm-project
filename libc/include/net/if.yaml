@@ -2,6 +2,22 @@ header: net/if.h
 standards:
   - posix
 macros:
+  - macro_name: IFF_MULTICAST
+    macro_header: net-if-macros.h
+  - macro_name: IFF_PROMISC
+    macro_header: net-if-macros.h
+  - macro_name: IFF_NOARP
+    macro_header: net-if-macros.h
+  - macro_name: IFF_RUNNING
+    macro_header: net-if-macros.h
+  - macro_name: IFF_POINTOPOINT
+    macro_header: net-if-macros.h
+  - macro_name: IFF_LOOPBACK
+    macro_header: net-if-macros.h
+  - macro_name: IFF_BROADCAST
+    macro_header: net-if-macros.h
+  - macro_name: IFF_UP
+    macro_header: net-if-macros.h
   - macro_name: IF_NAMESIZE
     macro_header: net-if-macros.h
 types:

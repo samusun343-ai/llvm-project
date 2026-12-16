@@ -67,4 +67,21 @@ set(TARGET_PUBLIC_HEADERS
     # spawn.h generated (posix_spawn over CreateProcessW);
     # pwd.h stays a sysroot extension header (no upstream pwd).
     libc.include.spawn
+    # POSIX extension surface (design/posix.md)
+    libc.include.sys_epoll
+    libc.include.sys_eventfd
+    libc.include.sys_inotify
+    libc.include.sys_timerfd
+    libc.include.sys_signalfd
+    libc.include.sys_utsname
+    libc.include.sys_resource
+    libc.include.sys_auxv
+    libc.include.sys_prctl
+    libc.include.sys_sendfile
+    libc.include.sys_un
+    libc.include.termios
+    libc.include.semaphore
+    libc.include.ifaddrs
+    libc.include.net_if
+    libc.include.pty
 )

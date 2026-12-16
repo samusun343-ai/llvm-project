@@ -680,3 +680,13 @@ add_header(__action_fn_t
     .VISIT
 )
 add_header(__free_fn_t HDR __free_fn_t.h)
+add_header(sem_t HDR sem_t.h)
+add_header(struct_ucred HDR struct_ucred.h)
+add_header(struct_group HDR struct_group.h)
+add_header(struct_ifaddrs HDR struct_ifaddrs.h DEPENDS .struct_sockaddr)
+add_header(struct_statx_timestamp HDR struct_statx_timestamp.h)
+add_header(struct_statx HDR struct_statx.h DEPENDS .struct_statx_timestamp)
+add_header(idtype_t HDR idtype_t.h)
+add_header(id_t HDR id_t.h)
+add_header(struct_inotify_event HDR struct_inotify_event.h)
+add_header(struct_signalfd_siginfo HDR struct_signalfd_siginfo.h)

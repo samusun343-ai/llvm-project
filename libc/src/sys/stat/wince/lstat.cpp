@@ -51,7 +51,7 @@ LLVM_LIBC_FUNCTION(int, lstat, (const char *__restrict path, struct stat *__rest
     return -1;
   }
   wince::StatResult st;
-  int rc = wince::stat_at(wince::AT_FDCWD_VALUE, path, &st);
+  int rc = wince::stat_at_flags(wince::AT_FDCWD_VALUE, path, &st, false);
   if (rc != 0) {
     libc_errno = rc;
     return -1;

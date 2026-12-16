@@ -1245,3 +1245,118 @@ add_proxy_header_library(
   FULL_BUILD_DEPENDS
     libc.include.llvm-libc-types.regmatch_t
 )
+add_proxy_header_library(
+  sem_t
+  HDRS
+    sem_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.sem_t
+)
+add_proxy_header_library(
+  struct_ucred
+  HDRS
+    struct_ucred.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_ucred
+)
+add_proxy_header_library(
+  struct_group
+  HDRS
+    struct_group.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_group
+)
+add_proxy_header_library(
+  struct_ifaddrs
+  HDRS
+    struct_ifaddrs.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_ifaddrs
+)
+add_proxy_header_library(
+  struct_statx_timestamp
+  HDRS
+    struct_statx_timestamp.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_statx_timestamp
+)
+add_proxy_header_library(
+  struct_statx
+  HDRS
+    struct_statx.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_statx
+)
+add_proxy_header_library(
+  idtype_t
+  HDRS
+    idtype_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.idtype_t
+)
+add_proxy_header_library(
+  id_t
+  HDRS
+    id_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.id_t
+)
+add_proxy_header_library(
+  struct_termios
+  HDRS
+    struct_termios.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_termios
+)
+add_proxy_header_library(
+  struct_utsname
+  HDRS
+    struct_utsname.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_utsname
+)
+add_proxy_header_library(
+  struct_rusage
+  HDRS
+    struct_rusage.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_rusage
+)
+add_proxy_header_library(
+  Dl_info
+  HDRS
+    Dl_info.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.Dl_info
+)
+add_proxy_header_library(
+  struct_itimerspec
+  HDRS
+    struct_itimerspec.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_itimerspec
+)
+
+add_proxy_header_library(
+  off64_t
+  HDRS
+    off64_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.off64_t
+)
+
+add_proxy_header_library(
+  dev_t
+  HDRS
+    dev_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.dev_t
+)
+
+add_proxy_header_library(
+  pthread_t
+  HDRS
+    pthread_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.pthread_t
+)

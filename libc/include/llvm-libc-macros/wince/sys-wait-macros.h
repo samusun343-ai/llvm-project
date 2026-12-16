@@ -26,4 +26,16 @@
 #define WIFCONTINUED(s) ((s) == 0xffff)
 #define WCOREDUMP(s) ((s) & 0x80)
 
+
+#define WEXITED 4
+#define WSTOPPED 2
+#define WCONTINUED 8
+#define WNOWAIT 0x01000000
+#define CLD_EXITED 1
+#define CLD_KILLED 2
+#define CLD_DUMPED 3
+#define CLD_TRAPPED 4
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
+
 #endif // LLVM_LIBC_MACROS_WINCE_SYS_WAIT_MACROS_H

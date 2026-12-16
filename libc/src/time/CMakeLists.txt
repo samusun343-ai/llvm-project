@@ -292,3 +292,9 @@ add_entrypoint_object(
     .${LIBC_TARGET_OS}.clock_settime
 )
 
+add_entrypoint_object(
+  clock_nanosleep
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.clock_nanosleep
+)

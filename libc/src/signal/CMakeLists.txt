@@ -92,3 +92,45 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.sigismember
 )
+
+add_entrypoint_object(
+  sigpending
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigpending
+)
+
+add_entrypoint_object(
+  sigwait
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigwait
+)
+
+add_entrypoint_object(
+  sigtimedwait
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigtimedwait
+)
+
+add_entrypoint_object(
+  sigwaitinfo
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigwaitinfo
+)
+
+add_entrypoint_object(
+  sigsuspend
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigsuspend
+)
+
+add_entrypoint_object(
+  sigqueue
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sigqueue
+)

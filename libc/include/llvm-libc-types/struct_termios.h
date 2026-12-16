@@ -12,18 +12,19 @@
 #include "cc_t.h"
 #include "speed_t.h"
 #include "tcflag_t.h"
+#include "include/llvm-libc-macros/termios-macros.h"
 
 struct termios {
   tcflag_t c_iflag; // Input mode flags
   tcflag_t c_oflag; // Output mode flags
   tcflag_t c_cflag; // Control mode flags
   tcflag_t c_lflag; // Local mode flags
-#ifdef __linux__
+#if defined(__linux__) || defined(__WINCE__)
   cc_t c_line; // Line discipline
 #endif         // __linux__
   // NCCS is defined in llvm-libc-macros/termios-macros.h.
   cc_t c_cc[NCCS]; // Control characters
-#ifdef __linux__
+#if defined(__linux__) || defined(__WINCE__)
   speed_t c_ispeed; // Input speed
   speed_t c_ospeed; // output speed
 #endif              // __linux__

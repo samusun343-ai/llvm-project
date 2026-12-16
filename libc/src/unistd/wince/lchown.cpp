@@ -1,4 +1,4 @@
-//===-- WinCE implementation of lchown ------------------------------------===//
+//===-- WinCE implementation of lchown -------------------------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,32 +6,29 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L7 (L3 remainder).
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/unistd/lchown.h"
 
-#include "src/__support/OSUtil/wince/fd.h"
-#include "src/__support/OSUtil/wince/posix.h"
 #include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
+#include "hdr/types/uid_t.h"
+#include "hdr/types/gid_t.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(int, lchown, (const char *path, uid_t owner, gid_t group)) {
-  // No symlinks on WinCE: lchown is chown (libc-min semantics).
-  wince::StatResult st;
-  int rc = wince::stat_at(wince::AT_FDCWD_VALUE, path, &st);
+LLVM_LIBC_FUNCTION(int, lchown, (const char *path, uid_t uid, gid_t gid)) {
+  int rc = wince::ext::lchown_impl(path, uid, gid);
   if (rc != 0) {
     libc_errno = rc;
     return -1;
   }
-  if ((owner == static_cast<uid_t>(-1) || owner == 0) &&
-      (group == static_cast<gid_t>(-1) || group == 0))
-    return 0;
-  libc_errno = EPERM;
-  return -1;
+  return 0;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

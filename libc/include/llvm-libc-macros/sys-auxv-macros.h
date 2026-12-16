@@ -9,6 +9,10 @@
 #ifndef LLVM_LIBC_MACROS_SYS_AUXV_MACROS_H
 #define LLVM_LIBC_MACROS_SYS_AUXV_MACROS_H
 
+#ifdef __WINCE__
+#include "wince/sys-auxv-macros.h"
+#endif
+
 // Macros defining the aux vector indexes.
 #define AT_NULL 0
 #define AT_IGNORE 1

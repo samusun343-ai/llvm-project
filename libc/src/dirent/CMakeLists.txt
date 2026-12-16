@@ -76,3 +76,31 @@ else()
   )
 
 endif()
+
+add_entrypoint_object(
+  seekdir
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.seekdir
+)
+
+add_entrypoint_object(
+  telldir
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.telldir
+)
+
+add_entrypoint_object(
+  scandir
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.scandir
+)
+
+add_entrypoint_object(
+  alphasort
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.alphasort
+)

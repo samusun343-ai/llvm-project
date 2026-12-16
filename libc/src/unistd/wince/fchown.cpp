@@ -6,33 +6,29 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L3 (design/libc-migration.md): thin entrypoint over the
-// WinCE OS layer (src/__support/OSUtil/wince/), which carries the
-// libc-min file.c/posix.c semantics.
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/unistd/fchown.h"
 
-#include "src/__support/OSUtil/wince/fd.h"
-#include "src/__support/OSUtil/wince/posix.h"
 #include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
+#include "hdr/types/uid_t.h"
+#include "hdr/types/gid_t.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(int, fchown, (int fildes, uid_t owner, gid_t group)) {
-  wince::StatResult st;
-  int rc = wince::stat_fd(fildes, &st);
+LLVM_LIBC_FUNCTION(int, fchown, (int fd, uid_t uid, gid_t gid)) {
+  int rc = wince::ext::fchown_impl(fd, uid, gid);
   if (rc != 0) {
     libc_errno = rc;
     return -1;
   }
-  if ((owner == static_cast<uid_t>(-1) || owner == 0) &&
-      (group == static_cast<gid_t>(-1) || group == 0))
-    return 0;
-  libc_errno = EPERM;
-  return -1;
+  return 0;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

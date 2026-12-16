@@ -2,6 +2,26 @@ header: sys/wait.h
 standards:
   - posix
 macros:
+  - macro_name: CLD_CONTINUED
+    macro_header: sys-wait-macros.h
+  - macro_name: CLD_STOPPED
+    macro_header: sys-wait-macros.h
+  - macro_name: CLD_TRAPPED
+    macro_header: sys-wait-macros.h
+  - macro_name: CLD_DUMPED
+    macro_header: sys-wait-macros.h
+  - macro_name: CLD_KILLED
+    macro_header: sys-wait-macros.h
+  - macro_name: CLD_EXITED
+    macro_header: sys-wait-macros.h
+  - macro_name: WNOWAIT
+    macro_header: sys-wait-macros.h
+  - macro_name: WCONTINUED
+    macro_header: sys-wait-macros.h
+  - macro_name: WSTOPPED
+    macro_header: sys-wait-macros.h
+  - macro_name: WEXITED
+    macro_header: sys-wait-macros.h
   - macro_name: WCOREDUMP
     macro_header: sys-wait-macros.h
   - macro_name: WNOHANG
@@ -21,6 +41,8 @@ macros:
   - macro_name: WSTOPSIG
     macro_header: sys-wait-macros.h
 types:
+  - type_name: id_t
+  - type_name: idtype_t
   - type_name: siginfo_t
   - type_name: struct_rusage
   - type_name: pid_t
@@ -51,3 +73,20 @@ functions:
       - type: pid_t
       - type: int *
       - type: int
+  - name: waitid
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: idtype_t
+      - type: id_t
+      - type: siginfo_t *
+      - type: int
+  - name: wait3
+    standards:
+      - linux
+    return_type: pid_t
+    arguments:
+      - type: int *
+      - type: int
+      - type: struct rusage *

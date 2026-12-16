@@ -494,3 +494,262 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.getpwuid_r
 )
+
+add_entrypoint_object(
+  getpgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpgid
+)
+
+add_entrypoint_object(
+  getpgrp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpgrp
+)
+
+add_entrypoint_object(
+  setpgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setpgid
+)
+
+add_entrypoint_object(
+  setuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setuid
+)
+
+add_entrypoint_object(
+  seteuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.seteuid
+)
+
+add_entrypoint_object(
+  setgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setgid
+)
+
+add_entrypoint_object(
+  setegid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setegid
+)
+
+add_entrypoint_object(
+  setreuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setreuid
+)
+
+add_entrypoint_object(
+  setregid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setregid
+)
+
+add_entrypoint_object(
+  getgroups
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getgroups
+)
+
+add_entrypoint_object(
+  setgroups
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setgroups
+)
+
+add_entrypoint_object(
+  getlogin
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getlogin
+)
+
+add_entrypoint_object(
+  getlogin_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getlogin_r
+)
+
+add_entrypoint_object(
+  sleep
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sleep
+)
+
+add_entrypoint_object(
+  usleep
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.usleep
+)
+
+add_entrypoint_object(
+  chroot
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.chroot
+)
+
+add_entrypoint_object(
+  mkfifo
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.mkfifo
+)
+
+add_entrypoint_object(
+  ttyname
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.ttyname
+)
+
+add_entrypoint_object(
+  ttyname_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.ttyname_r
+)
+
+add_entrypoint_object(
+  tcgetpgrp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.tcgetpgrp
+)
+
+add_entrypoint_object(
+  tcsetpgrp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.tcsetpgrp
+)
+
+add_entrypoint_object(
+  syncfs
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.syncfs
+)
+
+add_entrypoint_object(
+  daemon
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.daemon
+)
+
+add_entrypoint_object(
+  execvp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execvp
+)
+
+add_entrypoint_object(
+  vfork
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.vfork
+)
+
+add_entrypoint_object(
+  fchownat
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.fchownat
+)
+
+add_entrypoint_object(
+  faccessat2
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.faccessat2
+)
+
+add_entrypoint_object(
+  getpwnam_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpwnam_r
+)
+
+add_entrypoint_object(
+  getgrgid_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getgrgid_r
+)
+
+add_entrypoint_object(
+  getgrnam_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getgrnam_r
+)
+
+add_entrypoint_object(
+  initgroups
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.initgroups
+)
+
+add_entrypoint_object(
+  openpty
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.openpty
+)
+
+add_entrypoint_object(
+  login_tty
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.login_tty
+)
+
+add_entrypoint_object(
+  getresuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getresuid
+)
+
+add_entrypoint_object(
+  getresgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getresgid
+)
+
+add_entrypoint_object(
+  setresuid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setresuid
+)
+
+add_entrypoint_object(
+  setresgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setresgid
+)

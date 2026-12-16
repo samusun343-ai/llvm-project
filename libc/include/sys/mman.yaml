@@ -2,6 +2,16 @@ header: sys/mman.h
 standards:
   - posix
 macros:
+  - macro_name: MFD_ALLOW_SEALING
+    macro_header: sys-mman-macros.h
+  - macro_name: MFD_CLOEXEC
+    macro_header: sys-mman-macros.h
+  - macro_name: MCL_ONFAULT
+    macro_header: sys-mman-macros.h
+  - macro_name: MCL_FUTURE
+    macro_header: sys-mman-macros.h
+  - macro_name: MCL_CURRENT
+    macro_header: sys-mman-macros.h
   - macro_name: MAP_FAILED
     macro_header: sys-mman-macros.h
   - macro_name: PROT_NONE

@@ -6,20 +6,23 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L3 (design/libc-migration.md): thin entrypoint over the
-// WinCE OS layer (src/__support/OSUtil/wince/), which carries the
-// libc-min file.c/posix.c semantics.
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/unistd/getuid.h"
 
+#include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
+#include "hdr/types/uid_t.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(uid_t, getuid, ()) {
-  return 0; // no owners on WinCE
+  return wince::ext::getuid_impl();
 }
 
 } // namespace LIBC_NAMESPACE_DECL

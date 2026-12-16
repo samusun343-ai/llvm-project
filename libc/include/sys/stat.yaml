@@ -2,6 +2,34 @@ header: sys/stat.h
 standards:
   - posix
 macros:
+  - macro_name: STATX_ALL
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_BTIME
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_BASIC_STATS
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_BLOCKS
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_SIZE
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_INO
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_CTIME
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_MTIME
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_ATIME
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_GID
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_UID
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_NLINK
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_MODE
+    macro_header: sys-stat-macros.h
+  - macro_name: STATX_TYPE
+    macro_header: sys-stat-macros.h
   - macro_name: S_IFMT
     macro_header: sys-stat-macros.h
   - macro_name: S_IFSOCK
@@ -67,6 +95,7 @@ macros:
   - macro_name: UTIME_OMIT
     macro_header: sys-stat-macros.h
 types:
+  - type_name: struct_statx
   - type_name: blkcnt_t
   - type_name: blksize_t
   - type_name: off_t
@@ -148,3 +177,38 @@ functions:
       - type: const char *
       - type: struct stat *
       - type: int
+  - name: mkfifoat
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: const char *
+      - type: mode_t
+  - name: mknod
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const char *
+      - type: mode_t
+      - type: dev_t
+  - name: mknodat
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: const char *
+      - type: mode_t
+      - type: dev_t
+  - name: statx
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: const char *
+      - type: int
+      - type: unsigned int
+      - type: struct statx *

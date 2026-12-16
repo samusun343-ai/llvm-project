@@ -9,6 +9,10 @@
 #ifndef LLVM_LIBC_MACROS_TERMIOS_MACROS_H
 #define LLVM_LIBC_MACROS_TERMIOS_MACROS_H
 
+#ifdef __WINCE__
+#include "wince/termios-macros.h"
+#endif
+
 #ifdef __linux__
 #include "linux/termios-macros.h"
 #endif

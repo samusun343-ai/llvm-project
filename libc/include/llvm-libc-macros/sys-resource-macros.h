@@ -9,6 +9,10 @@
 #ifndef LLVM_LIBC_MACROS_SYS_RESOURCE_MACROS_H
 #define LLVM_LIBC_MACROS_SYS_RESOURCE_MACROS_H
 
+#ifdef __WINCE__
+#include "wince/sys-resource-macros.h"
+#endif
+
 #ifdef __linux__
 #include "linux/sys-resource-macros.h"
 #endif

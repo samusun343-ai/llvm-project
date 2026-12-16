@@ -6,23 +6,22 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L3 (design/libc-migration.md): thin entrypoint over the
-// WinCE OS layer (src/__support/OSUtil/wince/), which carries the
-// libc-min file.c/posix.c semantics.
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/unistd/isatty.h"
 
+#include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
-#include "hdr/errno_macros.h"
-#include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, isatty, (int fd)) {
-  libc_errno = wince::fd_is_open(fd) ? ENOTTY : EBADF;
-  return 0; // no terminal
+  return wince::ext::isatty_impl(fd);
 }
 
 } // namespace LIBC_NAMESPACE_DECL

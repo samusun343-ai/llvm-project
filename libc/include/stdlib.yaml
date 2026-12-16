@@ -404,3 +404,84 @@ functions:
       - type: char *__restrict
       - type: const wchar_t *__restrict
       - type: size_t
+  - name: clearenv
+    standards:
+      - linux
+    return_type: int
+    arguments: []
+  - name: memalign
+    standards:
+      - linux
+    return_type: void *
+    arguments:
+      - type: size_t
+      - type: size_t
+  - name: valloc
+    standards:
+      - posix
+    return_type: void *
+    arguments:
+      - type: size_t
+  - name: pvalloc
+    standards:
+      - linux
+    return_type: void *
+    arguments:
+      - type: size_t
+  - name: arc4random
+    standards:
+      - linux
+    return_type: uint32_t
+    arguments: []
+  - name: arc4random_buf
+    standards:
+      - linux
+    return_type: void
+    arguments:
+      - type: void *
+      - type: size_t
+  - name: arc4random_uniform
+    standards:
+      - linux
+    return_type: uint32_t
+    arguments:
+      - type: uint32_t
+  - name: posix_openpt
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+  - name: grantpt
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+  - name: unlockpt
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: int
+  - name: ptsname
+    standards:
+      - posix
+    return_type: char *
+    arguments:
+      - type: int
+  - name: ptsname_r
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: int
+      - type: char *
+      - type: size_t
+  - name: getloadavg
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: double *
+      - type: int

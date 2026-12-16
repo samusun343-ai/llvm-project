@@ -1051,3 +1051,38 @@ add_entrypoint_object(
 )
 
 endif()
+
+add_entrypoint_object(
+  pthread_cancel
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.pthread_cancel
+)
+
+add_entrypoint_object(
+  pthread_testcancel
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.pthread_testcancel
+)
+
+add_entrypoint_object(
+  pthread_setcancelstate
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.pthread_setcancelstate
+)
+
+add_entrypoint_object(
+  pthread_setcanceltype
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.pthread_setcanceltype
+)
+
+add_entrypoint_object(
+  pthread_kill
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.pthread_kill
+)

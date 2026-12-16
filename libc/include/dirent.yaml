@@ -66,3 +66,25 @@ functions:
     return_type: void
     arguments:
       - type: DIR *
+  - name: seekdir
+    standards:
+      - posix
+    return_type: void
+    arguments:
+      - type: DIR *
+      - type: long
+  - name: telldir
+    standards:
+      - posix
+    return_type: long
+    arguments:
+      - type: DIR *
+  - name: scandir
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: const char *
+      - type: struct dirent ***
+      - type: int (*)(const struct dirent *)
+      - type: int (*)(const struct dirent **, const struct dirent **)

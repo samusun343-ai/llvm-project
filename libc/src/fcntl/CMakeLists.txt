@@ -29,3 +29,45 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.openat
 )
+
+add_entrypoint_object(
+  splice
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.splice
+)
+
+add_entrypoint_object(
+  tee
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.tee
+)
+
+add_entrypoint_object(
+  copy_file_range
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.copy_file_range
+)
+
+add_entrypoint_object(
+  fallocate
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.fallocate
+)
+
+add_entrypoint_object(
+  posix_fadvise
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.posix_fadvise
+)
+
+add_entrypoint_object(
+  posix_fallocate
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.posix_fallocate
+)

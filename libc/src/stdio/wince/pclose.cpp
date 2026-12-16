@@ -1,4 +1,4 @@
-//===-- WinCE implementation of pclose ------------------------------------===//
+//===-- WinCE implementation of pclose -------------------------*- C++ -*-===//
 //
 // Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,8 +6,9 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L7 (design/libc-migration.md): MSVC/POSIX name over the WinCE OS
-// layer, libc-min semantics.
+// POSIX extension surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
+// emulation semantics and their stated limits.
 
 #include "src/stdio/pclose.h"
 
@@ -15,13 +16,29 @@
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
+#include "src/__support/OSUtil/wince/fd.h"
+#include "src/__support/File/file.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, pclose, (::FILE *stream)) {
-  (void)stream; // never a popen stream
-  libc_errno = EINVAL;
-  return -1;
+int32_t pid = wince::ext::popen_stream_take(stream);
+  if (pid < 0) {
+    libc_errno = EINVAL;
+    return -1;
+  }
+  int fd = LIBC_NAMESPACE::get_fileno(
+      reinterpret_cast<LIBC_NAMESPACE::File *>(stream));
+  if (fd >= 0)
+    wince::fd_close(fd);
+  int status = 0;
+  int rc = wince::ext::pclose_impl(pid, &status);
+  if (rc != 0) {
+    libc_errno = rc;
+    return -1;
+  }
+  return status;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

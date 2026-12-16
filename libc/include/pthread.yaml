@@ -2,6 +2,16 @@ header: pthread.h
 standards:
   - posix
 macros:
+  - macro_name: PTHREAD_CANCELED
+    macro_header: pthread-macros.h
+  - macro_name: PTHREAD_CANCEL_ASYNCHRONOUS
+    macro_header: pthread-macros.h
+  - macro_name: PTHREAD_CANCEL_DEFERRED
+    macro_header: pthread-macros.h
+  - macro_name: PTHREAD_CANCEL_DISABLE
+    macro_header: pthread-macros.h
+  - macro_name: PTHREAD_CANCEL_ENABLE
+    macro_header: pthread-macros.h
   - macro_name: "PTHREAD_NULL"
     macro_header: pthread-macros.h
   - macro_name: "PTHREAD_CREATE_JOINABLE"
