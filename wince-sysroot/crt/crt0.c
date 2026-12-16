@@ -317,6 +317,63 @@ static void hub_free_dependent_exception(void *dependent_exception) {
     __cxa_free_dependent_exception(dependent_exception);
 }
 
+/* Process-wide Rust panic canary token: the address is the
+ * identity, the byte is never read.  Weak definition of the
+ * std-facing accessor: crt0_dll.c's strong definition (hub
+ * token or NULL) wins in a DLL link that also pulls this object
+ * in, exactly like __wince_unwind_lookup. */
+static const char hub_rust_canary_token;
+
+__attribute__((weak)) const void *__wince_rust_canary(void) {
+  return &hub_rust_canary_token;
+}
+
+/* Heap delegation targets.  Weak: an exe that does not link the
+ * malloc family reports no HAS_HEAP flag and DLLs keep their own
+ * arenas (D1 semantics).  __wince_heap_owns is the ownership
+ * check in the heap backing; free/realloc/usable_size delegate
+ * only for pointers this exe's heap owns, so a DLL block
+ * allocated before hub discovery is never freed into this heap. */
+extern void *malloc(size_t size) __attribute__((weak));
+extern void *memalign(size_t alignment, size_t size)
+    __attribute__((weak));
+extern void *realloc(void *ptr, size_t size) __attribute__((weak));
+extern void free(void *ptr) __attribute__((weak));
+extern size_t malloc_usable_size(const void *ptr)
+    __attribute__((weak));
+extern int __wince_heap_owns(const void *ptr) __attribute__((weak));
+
+static int hub_heap_alloc(size_t size, size_t alignment, void **out) {
+  if (malloc == NULL || memalign == NULL)
+    return 0;
+  *out = alignment <= 8 ? malloc(size) : memalign(alignment, size);
+  return 1; /* NULL out = allocation failure */
+}
+
+static int hub_heap_realloc(void *ptr, size_t size, void **out) {
+  if (realloc == NULL || __wince_heap_owns == NULL ||
+      !__wince_heap_owns(ptr))
+    return 0;
+  *out = realloc(ptr, size);
+  return 1;
+}
+
+static int hub_heap_free(void *ptr) {
+  if (free == NULL || __wince_heap_owns == NULL ||
+      !__wince_heap_owns(ptr))
+    return 0;
+  free(ptr);
+  return 1;
+}
+
+static int hub_heap_usable_size(const void *ptr, size_t *out) {
+  if (malloc_usable_size == NULL || __wince_heap_owns == NULL ||
+      !__wince_heap_owns(ptr))
+    return 0;
+  *out = malloc_usable_size(ptr);
+  return 1;
+}
+
 static __wince_unwind_hub unwind_hub = {
     1, /* version */
     sizeof(__wince_unwind_hub),
@@ -329,6 +386,11 @@ static __wince_unwind_hub unwind_hub = {
     hub_free_exception,
     hub_allocate_dependent_exception,
     hub_free_dependent_exception,
+    &hub_rust_canary_token,
+    hub_heap_alloc,
+    hub_heap_realloc,
+    hub_heap_free,
+    hub_heap_usable_size,
 };
 
 const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
@@ -338,6 +400,10 @@ const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
       __cxa_allocate_dependent_exception != NULL &&
       __cxa_free_dependent_exception != NULL)
     unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_CXXABI;
+  if (malloc != NULL && memalign != NULL && realloc != NULL &&
+      free != NULL && malloc_usable_size != NULL &&
+      __wince_heap_owns != NULL)
+    unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_HEAP;
   return &unwind_hub;
 }
 

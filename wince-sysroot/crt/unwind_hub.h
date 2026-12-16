@@ -46,8 +46,13 @@
 //     so a C-only exe hosting a C++ DLL keeps D1 semantics instead
 //     of failing every throw.
 //
-// What D2 deliberately does not share (design/dll.md): malloc/free
-// in general, fd/FILE/errno/emutls state, atexit registries,
+// Heap allocation and the Rust panic canary are also delegated
+// to the exe through the hub (see the appended hub fields): a
+// panic payload allocated in the throwing image is freed in the
+// catching image, and std's per-image canary would make every
+// cross-image panic look foreign.  What D2 deliberately does
+// not share (design/dll.md): fd/FILE/errno/emutls state,
+// atexit registries,
 // terminate/unexpected handlers (the thrower's handlers are stored
 // in the exception header), and typeinfo/vtable pointer identity.
 // Catch matching across images works because COFF RTTI comparison
@@ -91,6 +96,10 @@ typedef struct __wince_unwind_entry {
           eh_globals + exception                                               \
           allocation delegation                                                \
           are available */
+#define WINCE_UNWIND_HUB_HAS_HEAP                                              \
+  0x2u /* exe links the malloc family:                                         \
+          heap delegation below is                                             \
+          available */
 
 /* The hub interface, version 1.  Function pointers, not a vtable:
  * the struct is filled in by crt0.c and never mutated after the
@@ -122,6 +131,34 @@ typedef struct __wince_unwind_hub {
   void (*free_exception)(void *thrown_object);
   void *(*allocate_dependent_exception)(void);
   void (*free_dependent_exception)(void *dependent_exception);
+
+  /* Process-wide Rust panic canary token (appended fields; check
+   * size before reading).  Every image statically links its own
+   * std copy, and std identifies its own panics by the address of
+   * a static canary, so a panic raised in one image looks foreign
+   * to another image's catch_unwind and aborts ("Rust cannot
+   * catch foreign exceptions").  The exe owns one token address;
+   * every image's std asks for it through __wince_rust_canary()
+   * and uses it in place of its own canary when a hub is present,
+   * making the statically duplicated std copies one runtime for
+   * panic identity.  NULL when unavailable. */
+  const void *rust_canary;
+
+  /* Heap delegation (valid only with WINCE_UNWIND_HUB_HAS_HEAP).
+   * The panic payload and the exception object are allocated in
+   * the throwing image and freed in the catching image, and in
+   * general a block allocated in one image may be freed in
+   * another; with per-image arenas that cross-free links a
+   * foreign block into the wrong free list and corrupts both
+   * heaps.  A DLL therefore allocates from the exe's heap when a
+   * hub is present.  free/realloc/usable_size return 1 only when
+   * the pointer belongs to the exe heap (ownership-checked in the
+   * exe), so blocks allocated before hub discovery, or after
+   * detach, still go to the allocating image's own heap. */
+  int (*heap_alloc)(size_t size, size_t alignment, void **out);
+  int (*heap_realloc)(void *ptr, size_t size, void **out);
+  int (*heap_free)(void *ptr);
+  int (*heap_usable_size)(const void *ptr, size_t *out);
 } __wince_unwind_hub;
 
 /* Exported by the exe (crt0.c, __declspec(dllexport)); discovered
@@ -153,6 +190,24 @@ int __wince_unwind_lookup(uintptr_t pc, uintptr_t *exidx_start,
 int __wince_eh_globals_delegate(void **out);
 int __wince_eh_allocate_delegate(int kind, size_t thrown_size, void **out);
 int __wince_eh_free_delegate(int kind, void *object);
+
+/* Weak-symbol bridges used by the WinCE heap backing
+ * (libc/src/__support/OSUtil/wince/heap.cpp): defined only by
+ * crt0_dll.c.  Each returns 1 when the operation was delegated to
+ * the exe heap, 0 when there is no hub heap or the pointer is not
+ * exe-heap-owned and the caller must use its own image's heap. */
+int __wince_heap_alloc_delegate(size_t size, size_t alignment, void **out);
+int __wince_heap_realloc_delegate(void *ptr, size_t size, void **out);
+int __wince_heap_free_delegate(void *ptr);
+int __wince_heap_usable_delegate(const void *ptr, size_t *out);
+
+/* Process-wide Rust panic canary token: defined weak by crt0.c
+ * (the exe's own token) and strong by crt0_dll.c (the exe hub's
+ * token, or NULL when no hub is present).  Rust std on WinCE
+ * calls this instead of using its per-image canary address;
+ * NULL means keep the per-image canary (D1 semantics: panics
+ * from another image are foreign and abort, as upstream). */
+const void *__wince_rust_canary(void);
 
 /* Registration state of this image, for diagnostics/tests:
  * defined by crt0_dll.c (0 = no hub, 1 = registered with hub,

@@ -843,6 +843,60 @@ int __wince_eh_free_delegate(int kind, void *object) {
   return 0;
 }
 
+/* Heap + Rust canary bridges.  The appended hub fields exist
+ * only when the exe was built with them; an older exe hub (size
+ * check) or no hub keeps D1 semantics (own arena, own canary).
+ * discover_hub() allocates nothing (static buffers, coredll file
+ * I/O), so calling it from the heap entrypoints cannot recurse
+ * into the heap. */
+static int heap_delegation_active(void) {
+  discover_hub();
+  return unwind_hub != NULL &&
+         unwind_hub->size >= sizeof(__wince_unwind_hub) &&
+         (unwind_hub->flags & WINCE_UNWIND_HUB_HAS_HEAP) != 0 &&
+         unwind_hub->heap_alloc != NULL &&
+         unwind_hub->heap_realloc != NULL &&
+         unwind_hub->heap_free != NULL &&
+         unwind_hub->heap_usable_size != NULL;
+}
+
+int __wince_heap_alloc_delegate(size_t size, size_t alignment,
+                                void **out) {
+  if (!heap_delegation_active())
+    return 0;
+  return unwind_hub->heap_alloc(size, alignment, out);
+}
+
+int __wince_heap_realloc_delegate(void *ptr, size_t size, void **out) {
+  if (!heap_delegation_active())
+    return 0;
+  return unwind_hub->heap_realloc(ptr, size, out);
+}
+
+int __wince_heap_free_delegate(void *ptr) {
+  if (!heap_delegation_active())
+    return 0;
+  return unwind_hub->heap_free(ptr);
+}
+
+int __wince_heap_usable_delegate(const void *ptr, size_t *out) {
+  if (!heap_delegation_active())
+    return 0;
+  return unwind_hub->heap_usable_size(ptr, out);
+}
+
+/* Strong definition: wins over crt0.c's weak exe-token accessor
+ * when a DLL link pulls both objects in.  NULL (no hub, or an
+ * exe hub without the appended fields) tells std to keep its
+ * per-image canary. */
+const void *__wince_rust_canary(void) {
+  discover_hub();
+  if (unwind_hub == NULL ||
+      unwind_hub->size < sizeof(__wince_unwind_hub))
+    return NULL;
+  return unwind_hub->rust_canary;
+}
+
 /* User DllMain, weak: a DLL that does not define one gets TRUE for
  * every reason.  Signature follows the Win32 contract with plain C
  * types (no windows.h in this sysroot). */

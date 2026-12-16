@@ -53,6 +53,12 @@ struct Arena {
 
 Arena *arenas = nullptr;
 void *free_list = nullptr; // block starts, next ptr in first payload word
+// Dedicated VirtualAlloc (large) blocks, singly linked through the
+// spare header word at block+8.  Tracked so __wince_heap_owns can
+// tell this image's large blocks from another image's: both are
+// VirtualAlloc bases with identical headers, so the block bytes
+// alone cannot distinguish them.
+void *large_list = nullptr;
 
 CRITICAL_SECTION heap_lock;
 volatile int32_t heap_lock_state = 0; // 0=uninit 1=initing 2=ready
@@ -131,6 +137,8 @@ void *alloc_locked(size_t size, size_t alignment) {
     if (block == nullptr)
       return nullptr;
     set_block(block, total, FLAG_USED | FLAG_LARGE);
+    *reinterpret_cast<void **>(block + 8) = large_list;
+    large_list = block;
     uintptr_t user = reinterpret_cast<uintptr_t>(block) + 16;
     if (alignment > 8)
       user = (user + alignment - 1) & ~static_cast<uintptr_t>(alignment - 1);
@@ -182,6 +190,11 @@ void free_locked(void *ptr) {
   size_t flags = *reinterpret_cast<size_t *>(block);
   size_t bsize = flags & SIZE_MASK;
   if (flags & FLAG_LARGE) {
+    void **link = &large_list;
+    while (*link != nullptr && *link != block)
+      link = reinterpret_cast<void **>(static_cast<char *>(*link) + 8);
+    if (*link == block)
+      *link = *reinterpret_cast<void **>(block + 8);
     ::VirtualFree(block, 0, MEM_RELEASE);
     return;
   }
@@ -224,9 +237,68 @@ void free_locked(void *ptr) {
   free_list = start;
 }
 
+bool owns_locked(const void *ptr) {
+  const char *p = static_cast<const char *>(ptr);
+  for (Arena *a = arenas; a != nullptr; a = a->next) {
+    if (p >= reinterpret_cast<char *>(a) + sizeof(Arena) &&
+        p < reinterpret_cast<char *>(a) + a->size)
+      return true;
+  }
+  // Large block: the offset word is part of the allocation's own
+  // header area in every image (same layout), so reading it is
+  // safe for any heap pointer; identity comes from the registry.
+  size_t offset =
+      *reinterpret_cast<const size_t *>(p - sizeof(size_t));
+  if (offset < 16 || offset > 16 + 4096)
+    return false;
+  const char *block = p - offset;
+  for (void *entry = large_list; entry != nullptr;
+       entry = *reinterpret_cast<void **>(static_cast<char *>(entry) + 8)) {
+    if (entry == block)
+      return true;
+  }
+  return false;
+}
+
 } // namespace
 
+// Cross-image heap delegation (unwind_hub.h): in a DLL, crt0_dll.c
+// defines these bridges and allocation goes to the exe heap, so a
+// block allocated in one image can be freed in another (the Rust
+// panic payload / exception object path).  Weak: the exe has no
+// bridge definition and always uses its own heap.  free/realloc/
+// usable_size delegate only for exe-heap-owned pointers (checked
+// in the exe), so blocks allocated before hub discovery stay with
+// this image's heap.  The bridges are consulted without holding
+// this image's heap lock, so lock ordering never nests.
+extern "C" {
+__attribute__((weak)) int __wince_heap_alloc_delegate(size_t size,
+                                                      size_t alignment,
+                                                      void **out);
+__attribute__((weak)) int __wince_heap_realloc_delegate(void *ptr,
+                                                        size_t size,
+                                                        void **out);
+__attribute__((weak)) int __wince_heap_free_delegate(void *ptr);
+__attribute__((weak)) int __wince_heap_usable_delegate(const void *ptr,
+                                                       size_t *out);
+
+// Ownership query for the exe hub wrappers (crt0.c).  The pointer
+// must be a heap pointer from some image of this toolchain.
+int __wince_heap_owns(const void *ptr) {
+  if (ptr == nullptr)
+    return 0;
+  lock();
+  bool owned = owns_locked(ptr);
+  unlock();
+  return owned ? 1 : 0;
+}
+} // extern "C"
+
 void *heap_alloc(size_t size) {
+  void *delegated = nullptr;
+  if (__wince_heap_alloc_delegate != nullptr &&
+      __wince_heap_alloc_delegate(size, 8, &delegated))
+    return delegated;
   lock();
   void *p = alloc_locked(size, 8);
   unlock();
@@ -234,6 +306,10 @@ void *heap_alloc(size_t size) {
 }
 
 void *heap_alloc_aligned(size_t alignment, size_t size) {
+  void *delegated = nullptr;
+  if (__wince_heap_alloc_delegate != nullptr &&
+      __wince_heap_alloc_delegate(size, alignment, &delegated))
+    return delegated;
   lock();
   void *p = alloc_locked(size, alignment);
   unlock();
@@ -243,12 +319,19 @@ void *heap_alloc_aligned(size_t alignment, size_t size) {
 void heap_free(void *ptr) {
   if (ptr == nullptr)
     return;
+  if (__wince_heap_free_delegate != nullptr &&
+      __wince_heap_free_delegate(ptr))
+    return;
   lock();
   free_locked(ptr);
   unlock();
 }
 
 size_t heap_usable_size(const void *ptr) {
+  size_t delegated = 0;
+  if (__wince_heap_usable_delegate != nullptr &&
+      __wince_heap_usable_delegate(ptr, &delegated))
+    return delegated;
   size_t offset = *reinterpret_cast<const size_t *>(
       static_cast<const char *>(ptr) - sizeof(size_t));
   const char *block = static_cast<const char *>(ptr) - offset;
@@ -262,6 +345,14 @@ void *heap_realloc(void *ptr, size_t size) {
     heap_free(ptr);
     return nullptr;
   }
+  void *delegated = nullptr;
+  if (__wince_heap_realloc_delegate != nullptr &&
+      __wince_heap_realloc_delegate(ptr, size, &delegated))
+    return delegated;
+  // Not exe-owned (or no hub): own realloc below.  heap_alloc /
+  // heap_free still delegate as appropriate, so the block may
+  // migrate to the exe heap; that is safe because every later
+  // free/realloc ownership-checks first.
   size_t capacity = heap_usable_size(ptr);
   if (size <= capacity)
     return ptr;
