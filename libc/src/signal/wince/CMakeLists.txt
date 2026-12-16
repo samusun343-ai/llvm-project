@@ -94,3 +94,31 @@ foreach(sigset_entrypoint sigemptyset sigfillset sigaddset sigdelset
       libc.src.__support.macros.config
   )
 endforeach()
+
+add_entrypoint_object(
+  kill
+  SRCS
+    kill.cpp
+  HDRS
+    ../kill.h
+  DEPENDS
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  killpg
+  SRCS
+    killpg.cpp
+  HDRS
+    ../killpg.h
+  DEPENDS
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)

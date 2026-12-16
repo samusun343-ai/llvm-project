@@ -1,0 +1,197 @@
+# WinCE spawn entrypoints: thin wrappers over the OS-layer child
+# process implementation (src/__support/OSUtil/wince/process.cpp).
+
+add_entrypoint_object(
+  posix_spawn
+  SRCS
+    posix_spawn.cpp
+  HDRS
+    ../posix_spawn.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnp
+  SRCS
+    posix_spawnp.cpp
+  HDRS
+    ../posix_spawnp.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_init
+  SRCS
+    posix_spawnattr_init.cpp
+  HDRS
+    ../posix_spawnattr_init.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_destroy
+  SRCS
+    posix_spawnattr_destroy.cpp
+  HDRS
+    ../posix_spawnattr_destroy.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_setflags
+  SRCS
+    posix_spawnattr_setflags.cpp
+  HDRS
+    ../posix_spawnattr_setflags.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_getflags
+  SRCS
+    posix_spawnattr_getflags.cpp
+  HDRS
+    ../posix_spawnattr_getflags.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_setpgroup
+  SRCS
+    posix_spawnattr_setpgroup.cpp
+  HDRS
+    ../posix_spawnattr_setpgroup.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_setsigdefault
+  SRCS
+    posix_spawnattr_setsigdefault.cpp
+  HDRS
+    ../posix_spawnattr_setsigdefault.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawnattr_setsigmask
+  SRCS
+    posix_spawnattr_setsigmask.cpp
+  HDRS
+    ../posix_spawnattr_setsigmask.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_init
+  SRCS
+    posix_spawn_file_actions_init.cpp
+  HDRS
+    ../posix_spawn_file_actions_init.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_destroy
+  SRCS
+    posix_spawn_file_actions_destroy.cpp
+  HDRS
+    ../posix_spawn_file_actions_destroy.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_addopen
+  SRCS
+    posix_spawn_file_actions_addopen.cpp
+  HDRS
+    ../posix_spawn_file_actions_addopen.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_addclose
+  SRCS
+    posix_spawn_file_actions_addclose.cpp
+  HDRS
+    ../posix_spawn_file_actions_addclose.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_adddup2
+  SRCS
+    posix_spawn_file_actions_adddup2.cpp
+  HDRS
+    ../posix_spawn_file_actions_adddup2.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  posix_spawn_file_actions_addchdir_np
+  SRCS
+    posix_spawn_file_actions_addchdir_np.cpp
+  HDRS
+    ../posix_spawn_file_actions_addchdir_np.h
+  DEPENDS
+    libc.include.spawn
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.macros.config
+)

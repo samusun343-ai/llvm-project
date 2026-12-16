@@ -30,6 +30,23 @@ LLVM_LIBC_FUNCTION(long, sysconf, (int name)) {
     return 1000;
   case 3: // _SC_IOV_MAX
     return 1024;
+  // Contract additions for Rust std (rust/std-full-report.md 5.2):
+  // numbering continues the libc-min sequence and matches the
+  // libc crate's BASE-ADD constants.
+  case 4: // _SC_NPROCESSORS_ONLN (single-core ARM926EJ-S)
+  case 5: // _SC_NPROCESSORS_CONF
+    return 1;
+  case 6: // _SC_HOST_NAME_MAX
+    return 255;
+  case 7: // _SC_GETPW_R_SIZE_MAX
+    return 1024;
+  case 8: // _SC_THREAD_STACK_MIN
+    return 16384;
+  case 9:  // _SC_PHYS_PAGES
+  case 10: // _SC_AVPHYS_PAGES
+    // Indeterminate: no memory-status entry point is imported,
+    // so report -1 without setting errno, as POSIX allows.
+    return -1;
   default:
     libc_errno = EINVAL;
     return -1;

@@ -11,6 +11,19 @@ add_header_library(
     libc.include.spawn
 )
 
+# WinCE provides its own file-actions implementation (copied
+# paths, magic-checked storage, addchdir) in wince/; other targets
+# use the generic list implementation below.
+if(LIBC_TARGET_OS STREQUAL "wince")
+  foreach(action init destroy adddup2 addopen addclose)
+    add_entrypoint_object(
+      posix_spawn_file_actions_${action}
+      ALIAS
+      DEPENDS
+        .wince.posix_spawn_file_actions_${action}
+    )
+  endforeach()
+else()
 add_entrypoint_object(
   posix_spawn_file_actions_init
   SRCS
@@ -73,9 +86,35 @@ add_entrypoint_object(
     libc.src.errno.errno
 )
 
+endif()
+
 add_entrypoint_object(
   posix_spawn
   ALIAS
   DEPENDS
     .${LIBC_TARGET_OS}.posix_spawn
+)
+
+add_entrypoint_object(
+  posix_spawnp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.posix_spawnp
+)
+
+foreach(attr_fn init destroy setflags getflags setpgroup setsigdefault
+                setsigmask)
+  add_entrypoint_object(
+    posix_spawnattr_${attr_fn}
+    ALIAS
+    DEPENDS
+      .${LIBC_TARGET_OS}.posix_spawnattr_${attr_fn}
+  )
+endforeach()
+
+add_entrypoint_object(
+  posix_spawn_file_actions_addchdir_np
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.posix_spawn_file_actions_addchdir_np
 )

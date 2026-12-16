@@ -480,3 +480,17 @@ if(${LIBC_TARGET_OS} STREQUAL "wince")
       .wince._pipe
   )
 endif()
+
+add_entrypoint_object(
+  getexecname
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getexecname
+)
+
+add_entrypoint_object(
+  getpwuid_r
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpwuid_r
+)

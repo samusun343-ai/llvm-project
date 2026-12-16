@@ -6,13 +6,12 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L3 (design/libc-migration.md): thin entrypoint over the
-// WinCE OS layer (src/__support/OSUtil/wince/), which carries the
-// libc-min file.c/posix.c semantics.
+// Real wait over the spawn child registry (process.h): POSIX-encoded
+// status, WNOHANG, ECHILD when there is no such child.
 
 #include "src/sys/wait/waitpid.h"
 
-#include "hdr/errno_macros.h"
+#include "src/__support/OSUtil/wince/process.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
@@ -20,11 +19,11 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(pid_t, waitpid, (pid_t pid, int *waitstatus, int options)) {
-  (void)pid;
-  (void)waitstatus;
-  (void)options;
-  libc_errno = ECHILD;
-  return -1;
+  int error = 0;
+  pid_t result = wince::proc_waitpid(pid, waitstatus, options, &error);
+  if (result < 0)
+    libc_errno = error;
+  return result;
 }
 
 } // namespace LIBC_NAMESPACE_DECL
