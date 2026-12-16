@@ -417,15 +417,24 @@ add_entrypoint_external(
   opterr
 )
 
-add_entrypoint_object(
-  gettid
-  SRCS
-    gettid.cpp
-  HDRS
-    gettid.h
-  DEPENDS
-    libc.src.__support.threads.identifier
-)
+if(${LIBC_TARGET_OS} STREQUAL "wince")
+  add_entrypoint_object(
+    gettid
+    ALIAS
+    DEPENDS
+      .wince.gettid
+  )
+else()
+  add_entrypoint_object(
+    gettid
+    SRCS
+      gettid.cpp
+    HDRS
+      gettid.h
+    DEPENDS
+      libc.src.__support.threads.identifier
+  )
+endif()
 
 add_entrypoint_object(
   getentropy
