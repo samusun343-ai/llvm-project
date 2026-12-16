@@ -186,13 +186,18 @@ int main(int argc, char **argv) {
     char line[1024];
     std::snprintf(line, sizeof(line), "stage pid %d\n", my_pid);
     stage(line);
+    int my_ppid = static_cast<int>(getppid());
+    stage("stage after-ppid\n");
+    int my_pgid = static_cast<int>(getpgid(0));
+    stage("stage after-pgid\n");
+    int my_sid = static_cast<int>(getsid(0));
+    stage("stage after-sid\n");
     std::snprintf(line, sizeof(line),
                   "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
-                  my_pid, static_cast<int>(getppid()),
-                  static_cast<int>(getpgid(0)),
-                  static_cast<int>(getsid(0)), cwd_buf,
+                  my_pid, my_ppid, my_pgid, my_sid, cwd_buf,
                   marker != nullptr ? marker : "(null)");
     stage(line);
+    stage("stage before-close\n");
     close(f);
     return 0;
   }
@@ -768,6 +773,12 @@ int main(int argc, char **argv) {
       waited = waitpid(child, &status, WNOHANG);
       if (waited != 0)
         break;
+      if (i % 50 == 49) {
+        std::fprintf(out, "info stub poll %d waited=%d errno=%d\n", i + 1,
+                     static_cast<int>(waited), errno);
+        std::fflush(out);
+        fsync(fileno(out));
+      }
       usleep(100000);
     }
     if (rc == 0 && waited == 0) {
