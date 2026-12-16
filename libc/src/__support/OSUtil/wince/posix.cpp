@@ -662,12 +662,35 @@ int dl_addr(const void *addr, DlAddrResult *out) {
   if (base == nullptr || !buffer_accessible(base, 64, false) ||
       base[0] != 'M' || base[1] != 'Z') {
     void *module = ::GetModuleHandleW(nullptr);
-    if (module == nullptr)
-      return ENOENT;
     base = static_cast<const unsigned char *>(module);
-    if (!buffer_accessible(base, 64, false) || base[0] != 'M' ||
-        base[1] != 'Z')
-      return ENOENT;
+    if (base == nullptr || !buffer_accessible(base, 64, false) ||
+        base[0] != 'M' || base[1] != 'Z') {
+      // Last resort: scan down from the address at 64KiB steps
+      // for an MZ/PE image whose SizeOfImage covers the address
+      // (WinCE slot bases are not image bases).
+      base = nullptr;
+      uintptr_t start = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(0xffff);
+      for (int i = 0; i < 512 && start > 0x10000; ++i, start -= 0x10000) {
+        const auto *cand = reinterpret_cast<const unsigned char *>(start);
+        if (!buffer_accessible(cand, 64, false) || cand[0] != 'M' ||
+            cand[1] != 'Z')
+          continue;
+        uint32_t off = read_u32(cand + 0x3c);
+        if (off > 0x100000 || !buffer_accessible(cand + off, 24 + 96, false))
+          continue;
+        const unsigned char *pe_c = cand + off;
+        if (pe_c[0] != 'P' || pe_c[1] != 'E' || read_u16(pe_c + 24) != 0x10b)
+          continue;
+        uint32_t size = read_u32(pe_c + 24 + 56);
+        if (size != 0 &&
+            reinterpret_cast<uintptr_t>(addr) - start < size) {
+          base = cand;
+          break;
+        }
+      }
+      if (base == nullptr)
+        return ENOENT;
+    }
   }
   if (static_cast<const unsigned char *>(addr) < base)
     return ENOENT;
