@@ -1360,3 +1360,11 @@ add_proxy_header_library(
   FULL_BUILD_DEPENDS
     libc.include.llvm-libc-types.pthread_t
 )
+
+add_proxy_header_library(
+  speed_t
+  HDRS
+    speed_t.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.speed_t
+)
