@@ -43,6 +43,17 @@ int pthread_getname_np(::pthread_t thread, char * name, size_t len);
 int pthread_setname_np(::pthread_t thread, const char * name);
 ::pthread_id_np_t pthread_getthreadid_np(void);
 int pthread_getunique_np(const ::pthread_t *__restrict thread, ::pthread_id_np_t *__restrict id);
+// Deferred cancellation: cancel_pending is acted on at
+// pthread_testcancel and at the sleep/sem_wait points in ext.cpp.
+// Asynchronous cancellation is recorded but delivered the same
+// way (there is no safe way to interrupt another thread here).
+int pthread_cancel(::pthread_t thread);
+void pthread_testcancel(void);
+int pthread_setcancelstate(int state, int *oldstate);
+int pthread_setcanceltype(int type, int *oldtype);
+int pthread_kill(::pthread_t thread, int sig);
+// Deliver signals queued by pthread_kill to this thread.
+void pthread_deliver_pending(void);
 int pthread_attr_init(::pthread_attr_t * attr);
 int pthread_attr_destroy(::pthread_attr_t * attr);
 int pthread_attr_setdetachstate(::pthread_attr_t * attr, int detachstate);

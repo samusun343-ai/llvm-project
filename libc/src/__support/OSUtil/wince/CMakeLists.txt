@@ -120,6 +120,7 @@ add_object_library(
     .api
     .fd
     .heap
+    .process
     .socket
     libc.hdr.errno_macros
     libc.hdr.inet_address_macros
@@ -215,4 +216,46 @@ add_object_library(
     libc.src.time.wince.timezone
     libc.src.time.wince.tzname
     libc.src.string.memory_utils.inline_memcpy
+)
+
+# POSIX extension layer: epoll/eventfd/inotify/timerfd/signalfd,
+# semaphores, pty/termios, chroot, system/popen/exec, uid/gid,
+# uname/rlimit, sigwait, statx birthtime and friends.  Separate
+# object like socket_impl: fd.cpp/socket.cpp reach it only
+# through weak hooks, so programs that use none of it pull
+# neither this object nor ws2.
+add_header_library(
+  ext
+  HDRS
+    ext.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
+add_object_library(
+  ext_impl
+  SRCS
+    ext.cpp
+  HDRS
+    ext.h
+  DEPENDS
+    .api
+    .ext
+    .fd
+    .heap
+    .posix
+    .process
+    .socket
+    .socket_impl
+    libc.hdr.errno_macros
+    libc.src.__support.CPP.string_view
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.threads.wince.pthread_impl
+    libc.src.__support.time.wince.clock_impl
+    libc.src.signal.wince.signal_state
+    libc.src.stdlib.environ_internal
+    libc.src.string.memory_utils.inline_memcpy
+    libc.src.unistd._exit
 )

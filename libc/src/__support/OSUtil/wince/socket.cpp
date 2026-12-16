@@ -49,11 +49,17 @@
 //    (QEMU); other names go to the device resolver.  getnameinfo
 //    falls back to numeric formatting when the device lookup
 //    fails.
-//  - No AF_UNIX (EAFNOSUPPORT); socketpair()/pipe() are
-//    synthesised over loopback TCP.  No ancillary data (sendmsg
-//    msg_control must be empty), no SIGPIPE, no signal
-//    interruption (EINTR never happens), select() does not update
-//    its timeout.
+//  - AF_UNIX is synthesised over loopback TCP/UDP: bind writes
+//    a marker file recording the loopback port (abstract names
+//    use a temp-dir marker), connect reads it, so pathname and
+//    abstract sockets work across processes.  stat reports
+//    S_IFSOCK for the marker.  Ancillary data: SCM_RIGHTS works
+//    between same-process peers (socketpair, or AF_UNIX where
+//    both ends are in this process) via an fd queue; across
+//    processes it fails with ENOTSUP instead of pretending.
+//    SCM_CREDENTIALS/SO_PASSCRED report the synthetic pid and
+//    uid/gid 0.  No SIGPIPE, no signal interruption (EINTR never
+//    happens), select() does not update its timeout.
 //
 // QEMU-measured 2026-12-12 (socket-run artifact 11, libc-min):
 // WSAStartup, socket() and gethostname work; SO_RCVTIMEO returns
@@ -63,6 +69,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "hdr/types/struct_cmsghdr.h"
 #include "src/__support/OSUtil/wince/socket.h"
 
 #include "hdr/errno_macros.h"
@@ -82,6 +89,7 @@
 #include "src/__support/OSUtil/wince/api.h"
 #include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/OSUtil/wince/process.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/net/address.h"
@@ -94,6 +102,11 @@
 // in its own entrypoint object so referencing h_errno alone does
 // not pull this layer (or ws2) into a program.
 extern "C" int h_errno;
+
+// Weak hook into ext.cpp for FdKind::EXT readiness in
+// select/poll: want/ready masks are 1=read, 2=write, 4=except.
+extern "C" __attribute__((weak)) int __wince_ext_ready_fd(int fd,
+                                                          int want_mask);
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -328,11 +341,30 @@ static int alloc_socket_fd(WINCE_SOCKET s, int nonblock) {
 }
 
 constexpr int SOCK_STATE_MAX = 1024;
+struct ScmBatch {
+  int fds[16];
+  int count = 0;
+  bool has_cred = false;
+  int cred_pid = 0;
+  ScmBatch *next = nullptr;
+};
 struct sock_state {
   WINCE_SOCKET sock; /* WINCE_INVALID_SOCKET = free slot */
   uint32_t rcv_ms;   /* 0 = wait forever */
   uint32_t snd_ms;
   int nonblock;
+  // AF_UNIX synthesis + ancillary data.
+  int family = 0; // AF_INET/AF_INET6/AF_UNIX once known
+  int type = 0;
+  char *bound_path = nullptr;  // sun_path as given (abstract: name)
+  char *peer_path = nullptr;
+  char *marker_path = nullptr; // resolved marker file, when bound
+  bool abstract_name = false;
+  bool connected = false;
+  bool passcred = false;
+  WINCE_SOCKET peer_sock = WINCE_INVALID_SOCKET; // same-process peer
+  ScmBatch *scm_head = nullptr;
+  ScmBatch *scm_tail = nullptr;
 };
 static struct sock_state sock_states[SOCK_STATE_MAX];
 static volatile int32_t sock_states_lock;
@@ -365,19 +397,47 @@ static struct sock_state *sock_state_of(WINCE_SOCKET s, int create) {
   }
   if (!create || free_slot == nullptr)
     return nullptr;
+  *free_slot = sock_state{};
   free_slot->sock = s;
-  free_slot->rcv_ms = 0;
-  free_slot->snd_ms = 0;
-  free_slot->nonblock = 0;
   return free_slot;
 }
 
 static void sock_state_forget(WINCE_SOCKET s) {
+  char *abstract_marker = nullptr;
+  ScmBatch *queue = nullptr;
   sock_states_acquire();
   struct sock_state *st = sock_state_of(s, 0);
-  if (st != nullptr)
+  if (st != nullptr) {
+    if (st->abstract_name && st->marker_path != nullptr)
+      abstract_marker = st->marker_path;
+    else
+      heap_free(st->marker_path);
+    heap_free(st->bound_path);
+    heap_free(st->peer_path);
+    queue = st->scm_head;
+    // Unpair the same-process peer.
+    if (st->peer_sock != WINCE_INVALID_SOCKET) {
+      struct sock_state *peer = sock_state_of(st->peer_sock, 0);
+      if (peer != nullptr && peer->peer_sock == s)
+        peer->peer_sock = WINCE_INVALID_SOCKET;
+    }
+    *st = sock_state{};
     st->sock = WINCE_INVALID_SOCKET;
+  }
   sock_states_release();
+  // Abstract sockets vanish on close; pathname markers stay
+  // until unlink, as on Linux.
+  if (abstract_marker != nullptr) {
+    unlink_resolved(abstract_marker);
+    heap_free(abstract_marker);
+  }
+  while (queue != nullptr) {
+    ScmBatch *next = queue->next;
+    for (int i = 0; i < queue->count; ++i)
+      fd_close(queue->fds[i]);
+    heap_free(queue);
+    queue = next;
+  }
 }
 
 static void sock_state_set_nonblock(WINCE_SOCKET s, int nonblock) {
@@ -426,6 +486,8 @@ static int check_addr(const struct sockaddr *addr, socklen_t len) {
     return -1;
   }
   switch (addr->sa_family) {
+  case AF_UNIX:
+    return 0;
   case AF_INET:
     if (len < sizeof(struct sockaddr_in)) {
       libc_errno = EINVAL;
@@ -473,8 +535,222 @@ int socket_hook_fionread(WINCE_SOCKET sock, int *bytes_out) {
 
 /* --- byte order (host is little-endian) ---------------------------- */
 
+/* --- AF_UNIX synthesis over loopback ------------------------------- */
+
+struct sockaddr_un_mini {
+  sa_family_t sun_family;
+  char sun_path[108];
+};
+
+// Extract sun_path: returns length of the name (abstract names
+// exclude the leading NUL), sets *abstract.  -1 on bad input.
+static int unix_name(const struct sockaddr *addr, socklen_t len,
+                     char *out, size_t cap, bool *abstract) {
+  if (len < sizeof(sa_family_t)) {
+    libc_errno = EINVAL;
+    return -1;
+  }
+  const auto *un = reinterpret_cast<const sockaddr_un_mini *>(addr);
+  size_t avail = len - sizeof(sa_family_t);
+  if (avail > sizeof(un->sun_path))
+    avail = sizeof(un->sun_path);
+  *abstract = avail > 0 && un->sun_path[0] == '\0';
+  const char *src = un->sun_path + (*abstract ? 1 : 0);
+  size_t max = avail - (*abstract ? 1 : 0);
+  size_t n = 0;
+  while (n < max && src[n] != '\0')
+    ++n;
+  if (n == 0 || n + 1 > cap) {
+    libc_errno = EINVAL;
+    return -1;
+  }
+  inline_memcpy(out, src, n);
+  out[n] = '\0';
+  return static_cast<int>(n);
+}
+
+static uint32_t unix_hash(const char *s) {
+  uint32_t h = 2166136261u;
+  for (const char *p = s; *p != '\0'; ++p)
+    h = (h ^ static_cast<unsigned char>(*p)) * 16777619u;
+  return h;
+}
+
+// Marker file for a unix name, as a resolved path (caller frees).
+static char *unix_marker_path(const char *name, bool abstract) {
+  if (!abstract) {
+    int error = 0;
+    return resolve_path(name, &error);
+  }
+  char dir[512];
+  if (temp_dir_path(dir, sizeof(dir)) == nullptr)
+    return nullptr;
+  char leaf[48];
+  const char *prefix = ".wince-unix-abstract-";
+  size_t pos = 0;
+  for (const char *p = prefix; *p != '\0'; ++p)
+    leaf[pos++] = *p;
+  uint32_t h = unix_hash(name);
+  for (int i = 7; i >= 0; --i) {
+    int digit = static_cast<int>((h >> (4 * i)) & 0xf);
+    leaf[pos++] = static_cast<char>(digit < 10 ? '0' + digit
+                                               : 'a' + digit - 10);
+  }
+  leaf[pos] = '\0';
+  size_t dir_len = str_len(dir);
+  size_t leaf_len = str_len(leaf);
+  auto *out = static_cast<char *>(heap_alloc(dir_len + 1 + leaf_len + 1));
+  if (out == nullptr)
+    return nullptr;
+  inline_memcpy(out, dir, dir_len);
+  out[dir_len] = '/';
+  inline_memcpy(out + dir_len + 1, leaf, leaf_len + 1);
+  return out;
+}
+
+static bool unix_write_marker(const char *marker, int port, int type) {
+  char text[64];
+  size_t pos = 0;
+  auto append = [&](const char *s) {
+    while (*s != '\0' && pos + 1 < sizeof(text))
+      text[pos++] = *s++;
+  };
+  auto append_uint = [&](uint32_t v) {
+    char digits[12];
+    int nd = 0;
+    do {
+      digits[nd++] = static_cast<char>('0' + v % 10);
+      v /= 10;
+    } while (v != 0);
+    while (nd > 0 && pos + 1 < sizeof(text))
+      text[pos++] = digits[--nd];
+  };
+  append(".wince-unix 1\n");
+  append_uint(static_cast<uint32_t>(port));
+  append(" ");
+  append_uint(static_cast<uint32_t>(type));
+  append("\n");
+  text[pos] = '\0';
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, marker,
+                          O_WRONLY_V | O_CREAT_V | O_EXCL_V);
+  if (!fd.has_value())
+    return false;
+  IoResult r = fd_write(fd.value(), text, pos);
+  fd_close(fd.value());
+  return r.error == 0 && r.value == pos;
+}
+
+// Read a marker's loopback port/type.  0 or an errno value.
+static int unix_read_marker(const char *marker, int *port, int *type) {
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, marker, O_RDONLY_V);
+  if (!fd.has_value())
+    return fd.error();
+  char buf[128];
+  IoResult r = fd_read(fd.value(), buf, sizeof(buf) - 1);
+  fd_close(fd.value());
+  if (r.error != 0)
+    return r.error;
+  buf[r.value] = '\0';
+  const char *p = buf;
+  const char *prefix = ".wince-unix 1\n";
+  for (int i = 0; prefix[i] != '\0'; ++i)
+    if (p[i] != prefix[i])
+      return ECONNREFUSED; // a file, but not a socket marker
+  p += 14;
+  int values[2] = {0, 0};
+  for (int v = 0; v < 2; ++v) {
+    while (*p == ' ')
+      ++p;
+    if (*p < '0' || *p > '9')
+      return ECONNREFUSED;
+    while (*p >= '0' && *p <= '9')
+      values[v] = values[v] * 10 + (*p++ - '0');
+  }
+  *port = values[0];
+  *type = values[1];
+  return 0;
+}
+
+static void unix_fill_addr(const char *name, bool abstract,
+                           struct sockaddr *addr, socklen_t *len) {
+  auto *un = reinterpret_cast<sockaddr_un_mini *>(addr);
+  size_t name_len = name != nullptr ? str_len(name) : 0;
+  socklen_t want = static_cast<socklen_t>(sizeof(sa_family_t) +
+                                          (abstract ? 1 : 0) + name_len +
+                                          (abstract ? 0 : 1));
+  socklen_t cap = *len;
+  if (cap >= sizeof(sa_family_t))
+    un->sun_family = AF_UNIX;
+  size_t room = cap > sizeof(sa_family_t) ? cap - sizeof(sa_family_t) : 0;
+  size_t pos = 0;
+  if (abstract && room > 0)
+    un->sun_path[pos++] = '\0';
+  size_t copy = name_len < room - pos ? name_len : room - pos;
+  if (copy > 0)
+    inline_memcpy(un->sun_path + pos, name, copy);
+  pos += copy;
+  if (!abstract && pos < room)
+    un->sun_path[pos] = '\0';
+  *len = want;
+}
+
+// Pending same-process pairings: connect() records the listener
+// port it connected to; accept() claims it, which is how
+// SCM_RIGHTS knows the peer is in this process.
+struct UnixPending {
+  int port = 0;
+  WINCE_SOCKET sock = WINCE_INVALID_SOCKET;
+};
+static UnixPending unix_pending[64];
+
+static void unix_pending_add(int port, WINCE_SOCKET sock) {
+  sock_states_acquire();
+  for (auto &entry : unix_pending)
+    if (entry.sock == WINCE_INVALID_SOCKET) {
+      entry.port = port;
+      entry.sock = sock;
+      break;
+    }
+  sock_states_release();
+}
+
+static WINCE_SOCKET unix_pending_claim(int port) {
+  WINCE_SOCKET found = WINCE_INVALID_SOCKET;
+  sock_states_acquire();
+  for (auto &entry : unix_pending)
+    if (entry.sock != WINCE_INVALID_SOCKET && entry.port == port) {
+      found = entry.sock;
+      entry.sock = WINCE_INVALID_SOCKET;
+      entry.port = 0;
+      break;
+    }
+  sock_states_release();
+  return found;
+}
+
+static void unix_pair(WINCE_SOCKET a, WINCE_SOCKET b) {
+  if (a == WINCE_INVALID_SOCKET || b == WINCE_INVALID_SOCKET)
+    return;
+  sock_states_acquire();
+  struct sock_state *sa = sock_state_of(a, 1);
+  struct sock_state *sb = sock_state_of(b, 1);
+  if (sa != nullptr)
+    sa->peer_sock = b;
+  if (sb != nullptr)
+    sb->peer_sock = a;
+  sock_states_release();
+}
+
+static int unix_local_port(WINCE_SOCKET s) {
+  struct sockaddr_in addr;
+  int len = sizeof(addr);
+  if (__wince_ws2_getsockname(s, &addr, &len) == WINCE_SOCKET_ERROR)
+    return -1;
+  return bswap16(addr.sin_port);
+}
+
 int sock_socket(int domain, int type, int protocol) {
-  if (domain != AF_INET && domain != AF_INET6) {
+  if (domain != AF_INET && domain != AF_INET6 && domain != AF_UNIX) {
     libc_errno = EAFNOSUPPORT;
     return -1;
   }
@@ -484,9 +760,15 @@ int sock_socket(int domain, int type, int protocol) {
     libc_errno = EPROTOTYPE;
     return -1;
   }
+  if (domain == AF_UNIX && base_type != SOCK_STREAM &&
+      base_type != SOCK_DGRAM) {
+    libc_errno = EPROTOTYPE;
+    return -1;
+  }
   if (ensure_ws() != 0)
     return -1;
-  WINCE_SOCKET s = __wince_ws2_socket(domain, base_type, protocol);
+  int device_domain = domain == AF_UNIX ? AF_INET : domain;
+  WINCE_SOCKET s = __wince_ws2_socket(device_domain, base_type, protocol);
   if (s == WINCE_INVALID_SOCKET)
     return fail_wsa();
   if (nonblock && set_nonblock_sock(s, 1) != 0) {
@@ -502,6 +784,14 @@ int sock_socket(int domain, int type, int protocol) {
     libc_errno = saved;
     return -1;
   }
+  sock_states_acquire();
+  struct sock_state *st = sock_state_of(s, 1);
+  if (st != nullptr) {
+    st->family = domain;
+    st->type = base_type;
+    st->nonblock = nonblock;
+  }
+  sock_states_release();
   return fd;
 }
 
@@ -509,6 +799,54 @@ int sock_bind(int fd, const struct sockaddr *addr, socklen_t len) {
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0 || check_addr(addr, len) != 0)
     return -1;
+  if (addr->sa_family == AF_UNIX) {
+    char name[108];
+    bool abstract = false;
+    if (unix_name(addr, len, name, sizeof(name), &abstract) < 0)
+      return -1;
+    char *marker = unix_marker_path(name, abstract);
+    if (marker == nullptr) {
+      libc_errno = ENOMEM;
+      return -1;
+    }
+    // Bind the loopback side first so the marker carries a live
+    // port; the marker create is exclusive, which is the
+    // EADDRINUSE check.
+    struct sockaddr_in loop{};
+    loop.sin_family = AF_INET;
+    loop.sin_port = 0;
+    loop.sin_addr.s_addr = bswap32(0x7f000001u);
+    if (__wince_ws2_bind(s, &loop, sizeof(loop)) == WINCE_SOCKET_ERROR) {
+      heap_free(marker);
+      return fail_wsa();
+    }
+    int port = unix_local_port(s);
+    int type = SOCK_STREAM;
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 1);
+    if (st != nullptr && st->type != 0)
+      type = st->type;
+    sock_states_release();
+    if (port < 0 || !unix_write_marker(marker, port, type)) {
+      heap_free(marker);
+      libc_errno = EADDRINUSE;
+      return -1;
+    }
+    sock_states_acquire();
+    st = sock_state_of(s, 1);
+    if (st != nullptr) {
+      heap_free(st->bound_path);
+      heap_free(st->marker_path);
+      st->bound_path = str_dup(name);
+      st->marker_path = marker;
+      st->abstract_name = abstract;
+      st->family = AF_UNIX;
+      marker = nullptr;
+    }
+    sock_states_release();
+    heap_free(marker);
+    return 0;
+  }
   if (__wince_ws2_bind(s, addr, (int)len) == WINCE_SOCKET_ERROR)
     return fail_wsa();
   return 0;
@@ -558,6 +896,41 @@ int sock_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
     libc_errno = saved;
     return -1;
   }
+  // Carry AF_UNIX identity across accept and pair with a
+  // same-process connector for SCM_RIGHTS.
+  char *bound_copy = nullptr;
+  int family = 0, type = 0;
+  sock_states_acquire();
+  struct sock_state *listener_state = sock_state_of(s, 0);
+  if (listener_state != nullptr) {
+    family = listener_state->family;
+    type = listener_state->type;
+    if (listener_state->bound_path != nullptr)
+      bound_copy = str_dup(listener_state->bound_path);
+  }
+  struct sock_state *accepted_state = sock_state_of(accepted, 1);
+  if (accepted_state != nullptr) {
+    accepted_state->family = family;
+    accepted_state->type = type;
+    accepted_state->bound_path = bound_copy;
+    bound_copy = nullptr;
+    accepted_state->connected = true;
+    accepted_state->nonblock = nonblock;
+  }
+  sock_states_release();
+  heap_free(bound_copy);
+  if (family == AF_UNIX) {
+    int port = unix_local_port(s);
+    if (port > 0) {
+      WINCE_SOCKET peer = unix_pending_claim(port);
+      if (peer != WINCE_INVALID_SOCKET)
+        unix_pair(accepted, peer);
+    }
+    if (addr != nullptr && len != nullptr) {
+      // Peer name is unknown for accepted unix sockets.
+      unix_fill_addr("", false, addr, len);
+    }
+  }
   return newfd;
 }
 
@@ -569,8 +942,49 @@ int sock_connect(int fd, const struct sockaddr *addr, socklen_t len) {
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0 || check_addr(addr, len) != 0)
     return -1;
+  if (addr->sa_family == AF_UNIX) {
+    char name[108];
+    bool abstract = false;
+    if (unix_name(addr, len, name, sizeof(name), &abstract) < 0)
+      return -1;
+    char *marker = unix_marker_path(name, abstract);
+    if (marker == nullptr) {
+      libc_errno = ENOMEM;
+      return -1;
+    }
+    int port = 0, marker_type = 0;
+    int rc = unix_read_marker(marker, &port, &marker_type);
+    heap_free(marker);
+    if (rc != 0) {
+      libc_errno = rc;
+      return -1;
+    }
+    struct sockaddr_in loop{};
+    loop.sin_family = AF_INET;
+    loop.sin_port = bswap16(static_cast<uint16_t>(port));
+    loop.sin_addr.s_addr = bswap32(0x7f000001u);
+    if (__wince_ws2_connect(s, &loop, sizeof(loop)) == WINCE_SOCKET_ERROR)
+      return fail_wsa();
+    unix_pending_add(port, s);
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 1);
+    if (st != nullptr) {
+      heap_free(st->peer_path);
+      st->peer_path = str_dup(name);
+      st->abstract_name = abstract;
+      st->family = AF_UNIX;
+      st->connected = true;
+    }
+    sock_states_release();
+    return 0;
+  }
   if (__wince_ws2_connect(s, addr, (int)len) == WINCE_SOCKET_ERROR)
     return fail_wsa(); /* EINPROGRESS for nonblocking, as POSIX */
+  sock_states_acquire();
+  struct sock_state *st = sock_state_of(s, 1);
+  if (st != nullptr)
+    st->connected = true;
+  sock_states_release();
   return 0;
 }
 
@@ -596,6 +1010,26 @@ int sock_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
     libc_errno = EFAULT;
     return -1;
   }
+  {
+    char *bound_copy = nullptr;
+    bool abstract = false;
+    bool is_unix = false;
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 0);
+    if (st != nullptr && st->family == AF_UNIX) {
+      is_unix = true;
+      abstract = st->abstract_name;
+      if (st->bound_path != nullptr)
+        bound_copy = str_dup(st->bound_path);
+    }
+    sock_states_release();
+    if (is_unix) {
+      unix_fill_addr(bound_copy != nullptr ? bound_copy : "", abstract,
+                     addr, len);
+      heap_free(bound_copy);
+      return 0;
+    }
+  }
   int addrlen = (int)*len;
   if (__wince_ws2_getsockname(s, addr, &addrlen) == WINCE_SOCKET_ERROR)
     return fail_wsa();
@@ -610,6 +1044,33 @@ int sock_getpeername(int fd, struct sockaddr *addr, socklen_t *len) {
   if (addr == nullptr || len == nullptr) {
     libc_errno = EFAULT;
     return -1;
+  }
+  {
+    char *peer_copy = nullptr;
+    bool abstract = false;
+    bool is_unix = false;
+    bool connected = false;
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 0);
+    if (st != nullptr && st->family == AF_UNIX) {
+      is_unix = true;
+      abstract = st->abstract_name;
+      connected = st->connected;
+      if (st->peer_path != nullptr)
+        peer_copy = str_dup(st->peer_path);
+    }
+    sock_states_release();
+    if (is_unix) {
+      if (!connected) {
+        heap_free(peer_copy);
+        libc_errno = ENOTCONN;
+        return -1;
+      }
+      unix_fill_addr(peer_copy != nullptr ? peer_copy : "", abstract, addr,
+                     len);
+      heap_free(peer_copy);
+      return 0;
+    }
   }
   int addrlen = (int)*len;
   if (__wince_ws2_getpeername(s, addr, &addrlen) == WINCE_SOCKET_ERROR)
@@ -657,6 +1118,18 @@ int sock_setsockopt(int fd, int level, int optname, const void *optval,
       else
         st->snd_ms = (uint32_t)ms;
     }
+    sock_states_release();
+    return 0;
+  }
+  if (level == SOL_SOCKET && optname == 16 /* SO_PASSCRED */) {
+    if (optlen < sizeof(int)) {
+      libc_errno = EINVAL;
+      return -1;
+    }
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 1);
+    if (st != nullptr)
+      st->passcred = *static_cast<const int *>(optval) != 0;
     sock_states_release();
     return 0;
   }
@@ -709,6 +1182,19 @@ int sock_getsockopt(int fd, int level, int optname, void *optval,
     tv->tv_sec = (time_t)(ms / 1000);
     tv->tv_usec = (long)(ms % 1000) * 1000;
     *optlen = sizeof(struct timeval);
+    return 0;
+  }
+  if (level == SOL_SOCKET && optname == 16 /* SO_PASSCRED */) {
+    if (*optlen < sizeof(int)) {
+      libc_errno = EINVAL;
+      return -1;
+    }
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 0);
+    *static_cast<int *>(optval) =
+        st != nullptr && st->passcred ? 1 : 0;
+    sock_states_release();
+    *optlen = sizeof(int);
     return 0;
   }
   if (level == SOL_SOCKET && optname == SO_LINGER) {
@@ -790,8 +1276,33 @@ static ssize_t send_common(int fd, const void *buf, size_t len, int flags,
     libc_errno = EFAULT;
     return -1;
   }
-  if (use_addr && addr != nullptr && check_addr(addr, addrlen) != 0)
+  struct sockaddr_in unix_loop{};
+  if (use_addr && addr != nullptr && addr->sa_family == AF_UNIX) {
+    char name[108];
+    bool abstract = false;
+    if (unix_name(addr, addrlen, name, sizeof(name), &abstract) < 0)
+      return -1;
+    char *marker = unix_marker_path(name, abstract);
+    if (marker == nullptr) {
+      libc_errno = ENOMEM;
+      return -1;
+    }
+    int port = 0, marker_type = 0;
+    int rc = unix_read_marker(marker, &port, &marker_type);
+    heap_free(marker);
+    if (rc != 0) {
+      libc_errno = rc;
+      return -1;
+    }
+    unix_loop.sin_family = AF_INET;
+    unix_loop.sin_port = bswap16(static_cast<uint16_t>(port));
+    unix_loop.sin_addr.s_addr = bswap32(0x7f000001u);
+    addr = reinterpret_cast<const struct sockaddr *>(&unix_loop);
+    addrlen = sizeof(unix_loop);
+  } else if (use_addr && addr != nullptr &&
+             check_addr(addr, addrlen) != 0) {
     return -1;
+  }
   /* SO_SNDTIMEO, enforced locally (CE ws2 has no such option). */
   if ((flags & MSG_DONTWAIT) == 0 && wait_sock_ready(s, 1) != 0)
     return -1;
@@ -862,8 +1373,29 @@ static ssize_t recv_common(int fd, void *buf, size_t len, int flags,
       }
       break;
     }
-    if (use_addr && addr != nullptr && addrlen != nullptr)
-      *addrlen = (socklen_t)addrlen_int;
+    if (use_addr && addr != nullptr && addrlen != nullptr) {
+      // AF_UNIX sockets report the peer path (when known), not
+      // the loopback address the device saw.
+      char *peer_copy = nullptr;
+      bool is_unix = false;
+      sock_states_acquire();
+      struct sock_state *st = sock_state_of(s, 0);
+      if (st != nullptr && st->family == AF_UNIX) {
+        is_unix = true;
+        if (st->peer_path != nullptr)
+          peer_copy = str_dup(st->peer_path);
+      }
+      sock_states_release();
+      if (is_unix) {
+        socklen_t cap = *addrlen;
+        unix_fill_addr(peer_copy != nullptr ? peer_copy : "", false, addr,
+                       &cap);
+        *addrlen = cap;
+        heap_free(peer_copy);
+      } else {
+        *addrlen = (socklen_t)addrlen_int;
+      }
+    }
     done += (size_t)rc;
     if (!waitall || rc == 0 || done >= len) {
       result = (ssize_t)done;
@@ -935,7 +1467,12 @@ int socket_hook_close(WINCE_SOCKET sock) {
   return 0;
 }
 
-/* sendmsg/recvmsg via a gather/scatter copy (no ancillary data). */
+/* sendmsg/recvmsg via a gather/scatter copy, with ancillary
+ * data: SCM_RIGHTS between same-process peers (fd queue on the
+ * peer's sock_state) and SCM_CREDENTIALS/SO_PASSCRED.  Across
+ * processes SCM_RIGHTS fails with ENOTSUP.  Ordering note: the
+ * fd batch is queued at send time; a plain recv() that consumes
+ * the data first leaves the batch for the next recvmsg(). */
 static ssize_t iov_total(const struct iovec *iov, size_t iovcnt) {
   if (iovcnt < 0 || iovcnt > 1024 || (iovcnt > 0 && iov == nullptr)) {
     libc_errno = EINVAL;
@@ -956,14 +1493,116 @@ static ssize_t iov_total(const struct iovec *iov, size_t iovcnt) {
   return (ssize_t)total;
 }
 
+namespace {
+constexpr size_t CMSG_ALIGN_V(size_t len) {
+  return (len + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1);
+}
+constexpr int SCM_RIGHTS_V = 1;
+constexpr int SCM_CREDENTIALS_V = 2;
+} // namespace
+
 ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
   if (msg == nullptr) {
     libc_errno = EFAULT;
     return -1;
   }
-  if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
-    libc_errno = EINVAL; /* no ancillary data on this layer */
+  WINCE_SOCKET s;
+  if (sock_of(fd, &s) != 0)
     return -1;
+  // Parse ancillary data first; nothing is sent on a bad cmsg.
+  int send_fds[16];
+  int send_count = 0;
+  bool send_cred = false;
+  if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
+    size_t offset = 0;
+    while (offset + sizeof(struct cmsghdr) <= msg->msg_controllen) {
+      const auto *cmsg = reinterpret_cast<const struct cmsghdr *>(
+          static_cast<const char *>(msg->msg_control) + offset);
+      if (cmsg->cmsg_len < sizeof(struct cmsghdr) ||
+          offset + cmsg->cmsg_len > msg->msg_controllen) {
+        libc_errno = EINVAL;
+        return -1;
+      }
+      if (cmsg->cmsg_level != SOL_SOCKET && cmsg->cmsg_level != 1) {
+        libc_errno = EINVAL;
+        return -1;
+      }
+      const char *data =
+          reinterpret_cast<const char *>(cmsg) + CMSG_ALIGN_V(sizeof(*cmsg));
+      size_t data_len = cmsg->cmsg_len - CMSG_ALIGN_V(sizeof(*cmsg));
+      if (cmsg->cmsg_type == SCM_RIGHTS_V) {
+        size_t count = data_len / sizeof(int);
+        if (count == 0 || send_count + static_cast<int>(count) > 16) {
+          libc_errno = EINVAL;
+          return -1;
+        }
+        for (size_t i = 0; i < count; ++i) {
+          int one;
+          inline_memcpy(&one, data + i * sizeof(int), sizeof(int));
+          if (!fd_is_open(one)) {
+            libc_errno = EBADF;
+            return -1;
+          }
+          send_fds[send_count++] = one;
+        }
+      } else if (cmsg->cmsg_type == SCM_CREDENTIALS_V) {
+        send_cred = true;
+      } else {
+        libc_errno = EINVAL;
+        return -1;
+      }
+      offset += CMSG_ALIGN_V(cmsg->cmsg_len);
+    }
+  }
+  ScmBatch *batch = nullptr;
+  WINCE_SOCKET peer = WINCE_INVALID_SOCKET;
+  if (send_count > 0 || send_cred) {
+    sock_states_acquire();
+    struct sock_state *st = sock_state_of(s, 0);
+    if (st != nullptr)
+      peer = st->peer_sock;
+    sock_states_release();
+    if (peer == WINCE_INVALID_SOCKET) {
+      // No same-process peer: fds cannot cross the process
+      // boundary here.  Say so instead of dropping them.
+      libc_errno = ENOTSUP;
+      return -1;
+    }
+    batch = static_cast<ScmBatch *>(heap_alloc(sizeof(ScmBatch)));
+    if (batch == nullptr) {
+      libc_errno = ENOMEM;
+      return -1;
+    }
+    *batch = ScmBatch{};
+    batch->has_cred = send_cred;
+    batch->cred_pid = proc_self_pid();
+    for (int i = 0; i < send_count; ++i) {
+      auto duped = fd_dup(send_fds[i], 0, -1);
+      if (!duped.has_value()) {
+        for (int j = 0; j < batch->count; ++j)
+          fd_close(batch->fds[j]);
+        heap_free(batch);
+        libc_errno = duped.error();
+        return -1;
+      }
+      batch->fds[batch->count++] = duped.value();
+    }
+    sock_states_acquire();
+    struct sock_state *peer_state = sock_state_of(peer, 1);
+    if (peer_state == nullptr) {
+      sock_states_release();
+      for (int j = 0; j < batch->count; ++j)
+        fd_close(batch->fds[j]);
+      heap_free(batch);
+      libc_errno = ENOTSUP;
+      return -1;
+    }
+    if (peer_state->scm_tail != nullptr)
+      peer_state->scm_tail->next = batch;
+    else
+      peer_state->scm_head = batch;
+    peer_state->scm_tail = batch;
+    sock_states_release();
   }
   ssize_t total = iov_total(msg->msg_iov, msg->msg_iovlen);
   if (total < 0)
@@ -990,10 +1629,9 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
     libc_errno = EFAULT;
     return -1;
   }
-  if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
-    libc_errno = EINVAL;
+  WINCE_SOCKET s;
+  if (sock_of(fd, &s) != 0)
     return -1;
-  }
   ssize_t total = iov_total(msg->msg_iov, msg->msg_iovlen);
   if (total < 0)
     return -1;
@@ -1019,13 +1657,67 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
       off += chunk;
       remaining -= chunk;
     }
+    // Ancillary data: pop one queued batch when the caller gave
+    // a control buffer; SO_PASSCRED synthesises credentials even
+    // without an explicit SCM_CREDENTIALS batch.
+    if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
+      ScmBatch *batch = nullptr;
+      bool passcred = false;
+      sock_states_acquire();
+      struct sock_state *st = sock_state_of(s, 0);
+      if (st != nullptr) {
+        passcred = st->passcred;
+        batch = st->scm_head;
+        if (batch != nullptr) {
+          st->scm_head = batch->next;
+          if (st->scm_head == nullptr)
+            st->scm_tail = nullptr;
+          batch->next = nullptr;
+        }
+      }
+      sock_states_release();
+      size_t used = 0;
+      auto emit = [&](int type, const void *data, size_t data_len) {
+        size_t need = CMSG_ALIGN_V(sizeof(struct cmsghdr)) + data_len;
+        if (used + need > msg->msg_controllen) {
+          msg->msg_flags |= MSG_CTRUNC;
+          return false;
+        }
+        auto *cmsg = reinterpret_cast<struct cmsghdr *>(
+            static_cast<char *>(msg->msg_control) + used);
+        cmsg->cmsg_len = CMSG_ALIGN_V(sizeof(*cmsg)) + data_len;
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = type;
+        inline_memcpy(static_cast<char *>(msg->msg_control) + used +
+                          CMSG_ALIGN_V(sizeof(*cmsg)),
+                      data, data_len);
+        used += CMSG_ALIGN_V(cmsg->cmsg_len);
+        return true;
+      };
+      if (batch != nullptr && batch->count > 0) {
+        if (!emit(SCM_RIGHTS_V, batch->fds,
+                  static_cast<size_t>(batch->count) * sizeof(int))) {
+          for (int i = 0; i < batch->count; ++i)
+            fd_close(batch->fds[i]);
+        }
+      }
+      if ((batch != nullptr && batch->has_cred) || passcred) {
+        struct {
+          int pid;
+          unsigned int uid;
+          unsigned int gid;
+        } cred{batch != nullptr ? batch->cred_pid : proc_self_pid(), 0, 0};
+        emit(SCM_CREDENTIALS_V, &cred, sizeof(cred));
+      }
+      msg->msg_controllen = used;
+      heap_free(batch);
+    } else {
+      msg->msg_controllen = 0;
+    }
   }
   heap_free(buf);
   return rc;
 }
-
-/* readv/writev are in src/file.c (over read/write, which dispatch
- * socket fds here), so file-only programs need not link socket.o. */
 
 /* --- select / poll --------------------------------------------------- */
 
@@ -1066,6 +1758,42 @@ static int mark_ready_sockets(int nfds, const fd_set *in, fd_set *out,
   return count;
 }
 
+// Readiness of one socket fd for epoll/kqueue in ext.cpp:
+// events/revents use POLL* values.  Zero-timeout ws2 select.
+int socket_poll_fd(int fd, int events) {
+  WINCE_SOCKET s;
+  if (sock_of(fd, &s) != 0)
+    return 0x8; // POLLERR
+  if (ensure_ws() != 0)
+    return 0x8;
+  WINCE_FD_SET read_set, write_set, except_set;
+  read_set.fd_count = write_set.fd_count = except_set.fd_count = 0;
+  if (events & 0x1) { // POLLIN
+    read_set.fd_array[0] = s;
+    read_set.fd_count = 1;
+  }
+  if (events & 0x4) { // POLLOUT
+    write_set.fd_array[0] = s;
+    write_set.fd_count = 1;
+  }
+  except_set.fd_array[0] = s;
+  except_set.fd_count = 1;
+  WINCE_TIMEVAL zero{0, 0};
+  int rc = __wince_ws2_select(
+      0, read_set.fd_count ? &read_set : nullptr,
+      write_set.fd_count ? &write_set : nullptr, &except_set, &zero);
+  if (rc == WINCE_SOCKET_ERROR || rc == 0)
+    return rc == 0 ? 0 : 0x8;
+  int revents = 0;
+  if (read_set.fd_count != 0)
+    revents |= 0x1;
+  if (write_set.fd_count != 0)
+    revents |= 0x4;
+  if (except_set.fd_count != 0)
+    revents |= 0x8;
+  return revents;
+}
+
 int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
            struct timeval *timeout) {
   if (nfds < 0 || nfds > FD_SETSIZE) {
@@ -1086,6 +1814,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   fd_set *out[3] = {readfds, writefds, exceptfds};
 
   int nonsocket_ready = 0;
+  int ext_want = 0;
   int socket_want[3] = {0, 0, 0};
   for (int fd = 0; fd < nfds; ++fd) {
     int want[3] = {FD_ISSET(fd, &in_read), FD_ISSET(fd, &in_write),
@@ -1096,6 +1825,10 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     if (kind == FdKind::FREE) {
       libc_errno = EBADF;
       return -1;
+    }
+    if (kind == FdKind::EXT) {
+      ext_want = 1;
+      continue;
     }
     if (kind != FdKind::SOCKET) {
       nonsocket_ready = 1;
@@ -1108,7 +1841,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   if (have_sockets && ensure_ws() != 0)
     return -1;
 
-  if (!have_sockets && !nonsocket_ready) {
+  if (!have_sockets && !nonsocket_ready && !ext_want) {
     /* Pure sleep (nfds == 0 or empty sets). */
     if (timeout == nullptr) {
       for (;;)
@@ -1127,7 +1860,8 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
    * exception set. */
   for (int fd = 0; fd < nfds; ++fd) {
     FdKind kind = fd_kind(fd);
-    if (kind == FdKind::SOCKET || kind == FdKind::FREE)
+    if (kind == FdKind::SOCKET || kind == FdKind::FREE ||
+        kind == FdKind::EXT)
       continue;
     if (FD_ISSET(fd, &in_read) && readfds != nullptr) {
       FD_SET(fd, readfds);
@@ -1138,13 +1872,15 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       ++count;
     }
   }
-  if (!have_sockets)
+  if (!have_sockets && !ext_want)
     return count;
+  if (count > 0 && nonsocket_ready)
+    return count; // a regular file is ready now; do not block
 
   int fits_device = socket_want[0] <= WINCE_FD_SETSIZE &&
                     socket_want[1] <= WINCE_FD_SETSIZE &&
                     socket_want[2] <= WINCE_FD_SETSIZE;
-  if (fits_device && !nonsocket_ready) {
+  if (fits_device && !nonsocket_ready && !ext_want) {
     /* Fast path: one blocking ws2 select, as before. */
     WINCE_FD_SET ws[3];
     for (int side = 0; side < 3; ++side) {
@@ -1190,6 +1926,32 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     budget_ms = (int64_t)timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
   DWORD start_tick = GetTickCount();
   for (;;) {
+    if (ext_want && __wince_ext_ready_fd != nullptr) {
+      for (int fd = 0; fd < nfds; ++fd) {
+        if (fd_kind(fd) != FdKind::EXT)
+          continue;
+        int want = (FD_ISSET(fd, &in_read) ? 1 : 0) |
+                   (FD_ISSET(fd, &in_write) ? 2 : 0) |
+                   (FD_ISSET(fd, &in_except) ? 4 : 0);
+        if (want == 0)
+          continue;
+        int ready = __wince_ext_ready_fd(fd, want);
+        if ((ready & 1) && readfds != nullptr && !FD_ISSET(fd, readfds)) {
+          FD_SET(fd, readfds);
+          ++count;
+        }
+        if ((ready & 2) && writefds != nullptr &&
+            !FD_ISSET(fd, writefds)) {
+          FD_SET(fd, writefds);
+          ++count;
+        }
+        if ((ready & 4) && exceptfds != nullptr &&
+            !FD_ISSET(fd, exceptfds)) {
+          FD_SET(fd, exceptfds);
+          ++count;
+        }
+      }
+    }
     for (int side = 0; side < 3; ++side) {
       int fd = 0;
       while (fd < nfds) {
@@ -1862,12 +2624,63 @@ int sock_socketpair(int domain, int type, int protocol, int sv[2]) {
   }
   int nonblock = (type & SOCK_NONBLOCK) != 0;
   int base_type = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+  if (base_type == SOCK_DGRAM) {
+    // Connected UDP loopback pair.
+    int a = sock_socket(AF_INET, SOCK_DGRAM, 0);
+    if (a < 0)
+      return -1;
+    int b = sock_socket(AF_INET, SOCK_DGRAM, 0);
+    if (b < 0) {
+      fd_close(a);
+      return -1;
+    }
+    struct sockaddr_in addr_a{}, addr_b{};
+    addr_a.sin_family = AF_INET;
+    addr_a.sin_addr.s_addr = bswap32(INADDR_LOOPBACK);
+    addr_b = addr_a;
+    socklen_t len_a = sizeof(addr_a), len_b = sizeof(addr_b);
+    bool ok = sock_bind(a, (struct sockaddr *)&addr_a, sizeof(addr_a)) == 0 &&
+              sock_bind(b, (struct sockaddr *)&addr_b, sizeof(addr_b)) == 0 &&
+              sock_getsockname(a, (struct sockaddr *)&addr_a, &len_a) == 0 &&
+              sock_getsockname(b, (struct sockaddr *)&addr_b, &len_b) == 0 &&
+              sock_connect(a, (struct sockaddr *)&addr_b, sizeof(addr_b)) ==
+                  0 &&
+              sock_connect(b, (struct sockaddr *)&addr_a, sizeof(addr_a)) ==
+                  0;
+    if (!ok) {
+      int saved = libc_errno;
+      fd_close(a);
+      fd_close(b);
+      libc_errno = saved;
+      return -1;
+    }
+    WINCE_SOCKET sa = 0, sb = 0;
+    sock_of(a, &sa);
+    sock_of(b, &sb);
+    unix_pair(sa, sb);
+    sock_states_acquire();
+    WINCE_SOCKET pair_socks[2] = {sa, sb};
+    for (WINCE_SOCKET one : pair_socks) {
+      struct sock_state *st = sock_state_of(one, 1);
+      if (st != nullptr) {
+        st->family = domain == AF_UNIX ? AF_UNIX : AF_INET;
+        st->type = SOCK_DGRAM;
+        st->connected = true;
+      }
+    }
+    sock_states_release();
+    if (nonblock) {
+      fd_setfl(a, O_NONBLOCK_V);
+      fd_setfl(b, O_NONBLOCK_V);
+    }
+    sv[0] = a;
+    sv[1] = b;
+    return 0;
+  }
   if (base_type != SOCK_STREAM) {
-    libc_errno = EOPNOTSUPP; /* only stream pairs are synthesised */
+    libc_errno = EOPNOTSUPP;
     return -1;
   }
-  /* AF_UNIX is accepted as an alias: the pair is loopback TCP, so
-   * sock_getsockname() shows an inet address, not a path. */
   int listener = sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   if (listener < 0)
     return -1;
@@ -1895,6 +2708,23 @@ int sock_socketpair(int domain, int type, int protocol, int sv[2]) {
   if (nonblock) {
     fd_setfl(client, O_NONBLOCK_V);
     fd_setfl(accepted, O_NONBLOCK_V);
+  }
+  {
+    WINCE_SOCKET sc = 0, sa2 = 0;
+    sock_of(client, &sc);
+    sock_of(accepted, &sa2);
+    unix_pair(sc, sa2);
+    sock_states_acquire();
+    WINCE_SOCKET pair_socks[2] = {sc, sa2};
+    for (WINCE_SOCKET one : pair_socks) {
+      struct sock_state *st = sock_state_of(one, 1);
+      if (st != nullptr) {
+        st->family = domain == AF_UNIX ? AF_UNIX : AF_INET;
+        st->type = SOCK_STREAM;
+        st->connected = true;
+      }
+    }
+    sock_states_release();
   }
   sv[0] = client;
   sv[1] = accepted;
@@ -1961,6 +2791,15 @@ int __wince_socket_close(uintptr_t sock) {
 int __wince_socket_set_nonblock(uintptr_t sock, int nonblock) {
   return LIBC_NAMESPACE::wince::socket_hook_set_nonblock(
       static_cast<LIBC_NAMESPACE::wince::WINCE_SOCKET>(sock), nonblock);
+}
+int __wince_ws2_get_last_error() {
+  return __wince_ws2_WSAGetLastError();
+}
+int __wince_ext_gethostname(char *name, int len) {
+  return LIBC_NAMESPACE::wince::sock_gethostname(name, len) == 0 ? 0 : -1;
+}
+int __wince_socket_poll_fd(int fd, int events) {
+  return LIBC_NAMESPACE::wince::socket_poll_fd(fd, events);
 }
 int __wince_socket_fionread(uintptr_t sock, int *bytes_out) {
   return LIBC_NAMESPACE::wince::socket_hook_fionread(

@@ -44,6 +44,8 @@
 
 #include "hdr/errno_macros.h"
 #include "hdr/pthread_macros.h"
+#include "hdr/signal_macros.h"
+#include "src/signal/raise.h"
 #include "hdr/sched_macros.h"
 #include "hdr/time_macros.h"
 #include "src/__support/OSUtil/wince/api.h"
@@ -82,6 +84,10 @@ struct DescriptorBase {
   unsigned int key_gens[PTHREAD_KEYS_MAX];
   ::__pthread_cleanup_buffer *cleanup_top;
   char name[16];
+  volatile int32_t cancel_pending;
+  int cancel_state; // 0 = enabled, 1 = disabled
+  int cancel_type;  // 0 = deferred, 1 = asynchronous (deferred here)
+  volatile uint32_t kill_pending; // bit (sig-1), sig < 32
   ::__wince_pthread *next;
 };
 
@@ -1902,6 +1908,73 @@ int pthread_getunique_np(const ::pthread_t *__restrict thread,
     return EINVAL;
   *id = reinterpret_cast<::pthread_id_np_t>(*thread);
   return 0;
+}
+
+int pthread_cancel(::pthread_t thread) {
+  if (thread == nullptr || !descriptor_is_live(thread))
+    return ESRCH;
+  Descriptor *t = thread;
+  InterlockedExchange(&t->cancel_pending, 1);
+  return 0;
+}
+
+void pthread_testcancel(void) {
+  Descriptor *self = self_descriptor();
+  pthread_deliver_pending();
+  if (self->cancel_pending && self->cancel_state == 0) {
+    InterlockedExchange(&self->cancel_pending, 0);
+    pthread_exit(reinterpret_cast<void *>(static_cast<intptr_t>(-1)));
+  }
+}
+
+int pthread_setcancelstate(int state, int *oldstate) {
+  if (state != 0 && state != 1)
+    return EINVAL;
+  Descriptor *self = self_descriptor();
+  if (oldstate != nullptr)
+    *oldstate = self->cancel_state;
+  self->cancel_state = state;
+  return 0;
+}
+
+int pthread_setcanceltype(int type, int *oldtype) {
+  if (type != 0 && type != 1)
+    return EINVAL;
+  Descriptor *self = self_descriptor();
+  if (oldtype != nullptr)
+    *oldtype = self->cancel_type;
+  self->cancel_type = type;
+  return 0;
+}
+
+int pthread_kill(::pthread_t thread, int sig) {
+  if (sig < 0 || sig >= 32)
+    return EINVAL;
+  if (thread == nullptr || !descriptor_is_live(thread))
+    return ESRCH;
+  if (sig == 0)
+    return 0;
+  Descriptor *t = thread;
+  if (t == self_descriptor())
+    return raise(sig) == 0 ? 0 : EINVAL;
+  // Queued; delivered when the target reaches a cancellation
+  // point or pthread_deliver_pending (sleep/sem_wait in ext.cpp).
+  InterlockedExchange(
+      reinterpret_cast<volatile int32_t *>(&t->kill_pending),
+      static_cast<int32_t>(t->kill_pending | (1u << (sig - 1))));
+  return 0;
+}
+
+void pthread_deliver_pending(void) {
+  Descriptor *self = self_descriptor();
+  uint32_t pending = self->kill_pending;
+  if (pending == 0)
+    return;
+  InterlockedExchange(
+      reinterpret_cast<volatile int32_t *>(&self->kill_pending), 0);
+  for (int sig = 1; sig < 32; ++sig)
+    if (pending & (1u << (sig - 1)))
+      raise(sig);
 }
 
 

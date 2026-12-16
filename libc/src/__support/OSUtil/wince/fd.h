@@ -65,7 +65,7 @@ inline constexpr int O_NONBLOCK_V = 0x0800;
 inline constexpr int O_BINARY_V = 0x8000; // accepted, no-op
 inline constexpr int O_TEXT_V = 0x4000;   // accepted, no-op
 inline constexpr int O_DIRECTORY_V = 0x10000;
-inline constexpr int O_NOFOLLOW_V = 0x20000; // no-op: no symlinks
+inline constexpr int O_NOFOLLOW_V = 0x20000; // do not follow link markers
 inline constexpr int O_CLOEXEC_V = 0x80000;  // recorded, no exec
 
 enum class FdKind : uint8_t {
@@ -76,9 +76,15 @@ enum class FdKind : uint8_t {
   DIR,
   SOCKET,
   // /dev/null and /dev/zero: readable (EOF / zero bytes) and
-  // writable (discard).  `flags` bit O_BINARY_V distinguishes
-  // /dev/zero (set) from /dev/null (clear) internally.
+  // writable (discard).  The stored path distinguishes the
+  // synthesised devices (/dev/null, /dev/zero, /dev/full,
+  // /dev/urandom, /dev/random, /dev/tty).
   NULL_DEV,
+  // Extension objects (epoll/eventfd/inotify/timerfd/signalfd/
+  // kqueue/mqueue/pty) owned by ext.cpp; `sock` holds the ext
+  // object id.  Reached through weak hooks so programs that use
+  // none of them do not pull ext.cpp in.
+  EXT,
 };
 
 enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
@@ -209,7 +215,48 @@ int rename_at(int olddirfd, const char *old_path, int newdirfd,
 // left intact.  Returns 0 or an errno value.
 int stdio_set_file(int fd, const char *path_utf8, int mode);
 
+// Extension fds (see FdKind::EXT).  fd_alloc_ext takes ownership
+// of nothing; `path` is copied when non-null.
+ErrorOr<int> fd_alloc_ext(uintptr_t ext_id, int flags, bool readable,
+                          bool writable, const char *path);
+ErrorOr<uintptr_t> fd_ext_id(int fd);
+
+// chroot: absolute paths resolve under the root prefix; ".." is
+// clamped at the root during normalisation.  The cwd itself is
+// not changed by chroot (POSIX), so relative paths through an
+// outside cwd can still escape, exactly as on POSIX.  The root
+// is "/" until chroot_path succeeds.  Spawn descriptors and
+// descriptor files always carry real (unprefixed) paths.
+int chroot_path(const char *path); // 0 or errno
+const char *root_prefix();         // "/" or "/some/dir"
+// Strip the root prefix for display (getcwd/realpath): returns a
+// heap copy the caller frees, "/" when the path is the root or
+// outside it.
+char *visible_path_dup(const char *resolved);
+// True when `resolved` names the synthesised path `special`
+// ("/dev/null" etc.) either literally or under the chroot root.
+bool is_special_path(const char *resolved, const char *special);
+// Marker-file classification for mkfifo/AF_UNIX rendezvous files:
+// 0 = ordinary, 1 = fifo marker, 2 = unix-socket marker.  Reads
+// the file header; used by stat so S_IFIFO/S_IFSOCK show up in
+// any process, not just the creator.
+int marker_kind(const char *resolved);
+// Link markers (kind 3 symlink, 4 hard link): creation, target
+// read, and target resolution against the link's directory.
+int symlink_create_resolved(const char *target, const char *resolved);
+int hardlink_create_resolved(const char *target, const char *resolved);
+int link_read_resolved(const char *resolved, char *target, size_t cap);
+char *link_target_resolved(const char *resolved, const char *target,
+                           int *error);
+// mkfifo backing: create the rendezvous marker file at an
+// already-resolved path.  0 or errno (EEXIST when present).
+int fifo_create_resolved(const char *resolved);
+// Temporary directory as a resolved '/'-path (GetTempPathW, else
+// the cwd).  Writes into buf; returns buf or nullptr.
+char *temp_dir_path(char *buf, size_t cap);
+
 // Current emulated cwd (normalised '/'-path; "/" before fd_init).
+// This is the real path; getcwd strips the chroot prefix.
 const char *cwd();
 // Validate and set the emulated cwd.  Returns 0 or an errno value.
 int chdir_path(const char *path);

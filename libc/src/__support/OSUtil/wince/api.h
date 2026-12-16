@@ -424,6 +424,49 @@ LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 QueryPerformanceCounter(int64_t *count); // @538
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
 QueryPerformanceFrequency(int64_t *freq); // @539
+// Named/unnamed semaphores and mutexes (ordinals already in
+// coredll.def): the backing for POSIX sem_* and for cross-process
+// rendezvous locks (mkfifo/AF_UNIX marker files).
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE CreateSemaphoreW(
+    void *security, int32_t initial_count, int32_t maximum_count,
+    const LIBC_NAMESPACE::wince::WCHAR *name); // @1238
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL ReleaseSemaphore(
+    LIBC_NAMESPACE::wince::HANDLE semaphore, int32_t release_count,
+    int32_t *previous_count); // @1239
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE
+CreateMutexW(void *security, LIBC_NAMESPACE::wince::BOOL initial_owner,
+             const LIBC_NAMESPACE::wince::WCHAR *name); // @555
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+ReleaseMutex(LIBC_NAMESPACE::wince::HANDLE mutex); // @556
+LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD WaitForMultipleObjects(
+    LIBC_NAMESPACE::wince::DWORD count,
+    const LIBC_NAMESPACE::wince::HANDLE *handles,
+    LIBC_NAMESPACE::wince::BOOL wait_all,
+    LIBC_NAMESPACE::wince::DWORD timeout_ms); // @498
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL DuplicateHandle(
+    LIBC_NAMESPACE::wince::HANDLE source_process,
+    LIBC_NAMESPACE::wince::HANDLE source,
+    LIBC_NAMESPACE::wince::HANDLE target_process,
+    LIBC_NAMESPACE::wince::HANDLE *target,
+    LIBC_NAMESPACE::wince::DWORD access,
+    LIBC_NAMESPACE::wince::BOOL inherit,
+    LIBC_NAMESPACE::wince::DWORD options); // @1535
+LIBC_WINCE_API LIBC_NAMESPACE::wince::HANDLE CreateFileMappingW(
+    LIBC_NAMESPACE::wince::HANDLE file, void *security,
+    LIBC_NAMESPACE::wince::DWORD protect,
+    LIBC_NAMESPACE::wince::DWORD maximum_size_high,
+    LIBC_NAMESPACE::wince::DWORD maximum_size_low,
+    const LIBC_NAMESPACE::wince::WCHAR *name); // @548
+LIBC_WINCE_API void *MapViewOfFile(
+    LIBC_NAMESPACE::wince::HANDLE mapping,
+    LIBC_NAMESPACE::wince::DWORD access,
+    LIBC_NAMESPACE::wince::DWORD offset_high,
+    LIBC_NAMESPACE::wince::DWORD offset_low, size_t bytes); // @549
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+UnmapViewOfFile(const void *base); // @550
+LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL
+FlushViewOfFile(const void *base, size_t bytes); // @551
+
 LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetTimeZoneInformation(
     LIBC_NAMESPACE::wince::WINCE_TIME_ZONE_INFORMATION *info); // @27
 

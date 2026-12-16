@@ -45,9 +45,18 @@ struct StatResult {
   int32_t mtime_nsec = 0;
   int64_t ctime_sec = 0;
   int32_t ctime_nsec = 0;
+  // Birth (creation) time: the filesystem records it
+  // (creation_time) and it is also what ctime reports, since CE
+  // has no separate change time.  struct stat has no birthtime
+  // field in this ABI; statx exposes it as stx_btime.
+  int64_t btime_sec = 0;
+  int32_t btime_nsec = 0;
+  bool has_btime = false;
 };
 
 int stat_at(int dirfd, const char *path, StatResult *out);
+// follow=false is lstat: a symlink marker reports S_IFLNK.
+int stat_at_flags(int dirfd, const char *path, StatResult *out, bool follow);
 int stat_fd(int fd, StatResult *out);
 int mkdir_at(int dirfd, const char *path);
 int rmdir_path(const char *path);
@@ -76,6 +85,9 @@ ErrorOr<DirStream *> dir_open_fd(int fd);
 const DirEntry *dir_read(DirStream *dir); // nullptr at EOF
 int dir_close(DirStream *dir);
 void dir_rewind(DirStream *dir);
+// seekdir/telldir over the snapshot position.
+void dir_seek(DirStream *dir, long pos);
+long dir_tell(const DirStream *dir);
 
 // Times: each entry is {sec, nsec}; nsec may be UTIME_NOW/OMIT
 // values ((1<<30)-1 / (1<<30)-2).  A null times pointer means now.
@@ -112,6 +124,19 @@ ErrorOr<void *> dl_open(const char *filename);
 ErrorOr<void *> dl_sym(void *handle, const char *symbol);
 int dl_close(void *handle);
 char *dl_error();
+
+// dladdr backing: module base from VirtualQuery, nearest export
+// from the in-memory PE export directory, module path from
+// GetModuleFileNameW.  Strings live in thread-local storage.
+// Returns 0 on success, an errno value when the address is not
+// in a module image.
+struct DlAddrResult {
+  const char *fname = nullptr; // '/'-separated module path
+  void *fbase = nullptr;
+  const char *sname = nullptr; // nearest named export, or nullptr
+  void *saddr = nullptr;       // its address, or nullptr
+};
+int dl_addr(const void *addr, DlAddrResult *out);
 
 // Device CSPRNG bytes (rand_s); 0 or an errno value.
 int get_entropy(void *buf, size_t len);

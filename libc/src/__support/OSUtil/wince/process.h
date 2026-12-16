@@ -37,11 +37,13 @@
 //                   when redirection was actually requested).
 //   spawnattr       RESETIDS/USEVFORK/SETSIGDEF/SETSIGMASK are
 //                   accepted (single user, fresh signal state, no
-//                   async delivery).  SETPGROUP is accepted only
-//                   for pgroup 0 (the child is its own group, which
-//                   is what killpg(child_pid) then addresses).
-//                   SETSID/SETSCHEDPARAM/SETSCHEDULER and unknown
-//                   flags fail honestly (ENOSYS/EINVAL).
+//                   async delivery).  SETPGROUP/SETSID are
+//                   honoured through the descriptor: the child
+//                   registry records pgid/sid, the descriptor
+//                   tells the child, and killpg/waitpid(-pgid)
+//                   address the group.  SETSCHEDPARAM/
+//                   SETSCHEDULER and unknown flags fail honestly
+//                   (ENOSYS/EINVAL).
 //   waitpid         Real wait over the child registry: exit status
 //                   is POSIX-encoded ((code & 0xff) << 8, or the
 //                   terminating signal number after kill()).
@@ -164,6 +166,24 @@ int proc_killpg(int32_t pgrp, int sig);
 
 // Parent pid as described above; never fails.
 int32_t proc_getppid();
+
+// Own synthetic pid (1 for a launcher-started process, the
+// registry pid for a spawned child).  getpid() reports this, so
+// spawned children are distinguishable.
+int32_t proc_self_pid();
+
+// Process groups / sessions.  Own pgid/sid start as the own pid;
+// children inherit unless spawnattr says otherwise.  All return
+// 0 (or the id) or an errno value as noted.
+int32_t proc_getpgid(int32_t pid, int *error); // pid 0 = self
+int32_t proc_getsid(int32_t pid, int *error);
+int proc_setpgid(int32_t pid, int32_t pgid);   // 0 or errno
+int32_t proc_setsid(int *error);               // new sid or -1
+int32_t proc_self_pgid();
+int32_t proc_self_sid();
+// Number of registered children that have exited but not been
+// reaped (SIGCHLD/signalfd/sigwait backing).
+int proc_exited_child_count();
 
 // Apply a spawn descriptor file (child side, called from
 // __wince_libc_init before static initialisers run).  Best effort:

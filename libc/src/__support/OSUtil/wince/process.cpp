@@ -155,25 +155,31 @@ struct Child {
   HANDLE thread = nullptr;
   int killed_sig = 0;   // signal that terminated it via proc_kill
   char *descriptor = nullptr; // descriptor file to clean up on reap
+  int32_t pgid = 0;
+  int32_t sid = 0;
 };
 
 Child children[MAX_CHILDREN];
+// Native (untruncated) exit codes, retained after reap so
+// os::wince::process::ExitStatusExt::native_code can read the
+// full u32 the POSIX wait status truncates to 8 bits (B5).
+struct NativeExit {
+  int32_t pid = 0;
+  uint32_t code = 0;
+};
+NativeExit native_exits[64];
+int native_exit_next = 0;
 int32_t next_pid = 1000;
 int32_t parent_pid = 1; // set from the spawn descriptor, if any
+int32_t self_pgid_state = 0; // 0 = own pid (resolved lazily)
+int32_t self_sid_state = 0;
+bool self_session_leader = false;
 
 Child *find_child(int32_t pid) {
   for (int i = 0; i < MAX_CHILDREN; ++i)
     if (children[i].pid == pid)
       return &children[i];
   return nullptr;
-}
-
-int child_count() {
-  int n = 0;
-  for (int i = 0; i < MAX_CHILDREN; ++i)
-    if (children[i].pid != 0)
-      ++n;
-  return n;
 }
 
 // --- CreateProcessW -------------------------------------------------------
@@ -726,7 +732,8 @@ namespace {
 int32_t parent_pid_for_child();
 char *write_descriptor(const char *spawn_cwd, char *const *envp,
                        const DescFd *fds, size_t fd_count,
-                       int32_t child_pid, int *error) {
+                       int32_t child_pid, int32_t child_pgid,
+                       int32_t child_sid, int *error) {
   ByteBuf buf;
   buf.append("WSP1", 4);
   buf.u32(static_cast<uint32_t>(parent_pid_for_child()));
@@ -748,6 +755,10 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
     buf.u32(fds[i].port);
     buf.str(fds[i].path);
   }
+  // Trailing fields (older readers stop after the fd entries):
+  // the child's process group and session.
+  buf.i32(child_pgid);
+  buf.i32(child_sid);
   if (buf.oom) {
     heap_free(buf.data);
     *error = ENOMEM;
@@ -856,9 +867,21 @@ int describe_fd(int src, int32_t target, DescFd *out) {
   case FdKind::FREE:
     return EBADF;
   case FdKind::NULL_IN:
-  case FdKind::NULL_DEV:
     out->kind = DESC_NULL;
     return 0;
+  case FdKind::NULL_DEV: {
+    // Carry the device path so /dev/urandom etc. survive spawn.
+    out->kind = DESC_NULL;
+    const char *path = fd_path(src);
+    if (path != nullptr) {
+      char *visible = visible_path_dup(path);
+      out->path = visible;
+    }
+    return 0;
+  }
+  case FdKind::EXT:
+    // epoll/eventfd/... descriptions cannot be inherited.
+    return ENOSYS;
   case FdKind::DEBUG_OUT:
     out->kind = DESC_DEBUG;
     return 0;
@@ -1088,14 +1111,14 @@ int proc_spawn(int32_t *pid_out, const char *path,
     return EINVAL;
 
   int flags = attr != nullptr ? attr->flags : 0;
-  if ((flags & (SPAWN_SETSID | SPAWN_SETSCHEDPARAM | SPAWN_SETSCHEDULER)) !=
-      0)
-    return ENOSYS; // no sessions, no scheduler parameters
-  if ((flags & SPAWN_SETPGROUP) != 0 && attr->pgroup != 0)
-    return ENOSYS; // only "own group" (pgroup 0) exists here
+  if ((flags & (SPAWN_SETSCHEDPARAM | SPAWN_SETSCHEDULER)) != 0)
+    return ENOSYS; // no scheduler parameters
+  if ((flags & SPAWN_SETPGROUP) != 0 && attr->pgroup < 0)
+    return EINVAL;
   // RESETIDS: uid/gid are 0 for everyone.  SETSIGDEF/SETSIGMASK:
   // the child starts with default dispositions and an empty mask
-  // by construction.  USEVFORK: a hint, accepted.
+  // by construction.  USEVFORK: a hint, accepted.  SETSID and
+  // SETPGROUP are resolved once the child pid is allocated.
 
 
   // Evaluate file actions in order against a virtual fd map.
@@ -1262,7 +1285,9 @@ int proc_spawn(int32_t *pid_out, const char *path,
   }
 
   bool env_nonempty = envp != nullptr && envp[0] != nullptr;
-  bool need_descriptor = desc_count > 0 || spawn_cwd != nullptr || env_nonempty;
+  bool need_descriptor = desc_count > 0 || spawn_cwd != nullptr ||
+                         env_nonempty ||
+                         (flags & (SPAWN_SETSID | SPAWN_SETPGROUP)) != 0;
   // Pre-allocate the synthetic pid so the descriptor can tell the
   // child its own identity (for getppid of grandchildren).  A
   // failed spawn burns the number; pids are never reused while
@@ -1276,10 +1301,19 @@ int proc_spawn(int32_t *pid_out, const char *path,
     next_pid = child_pid + 1;
     unlock_registry();
   }
+  int32_t child_pgid = proc_self_pgid();
+  int32_t child_sid = proc_self_sid();
+  if ((flags & SPAWN_SETSID) != 0) {
+    child_pgid = child_pid;
+    child_sid = child_pid;
+  } else if ((flags & SPAWN_SETPGROUP) != 0) {
+    child_pgid = attr->pgroup != 0 ? attr->pgroup : child_pid;
+  }
   if (result == 0 && need_descriptor) {
     int error = 0;
-    descriptor_path = write_descriptor(spawn_cwd, envp, desc_fds, desc_count,
-                                       child_pid, &error);
+    descriptor_path =
+        write_descriptor(spawn_cwd, envp, desc_fds, desc_count, child_pid,
+                         child_pgid, child_sid, &error);
     if (descriptor_path == nullptr)
       result = error;
   }
@@ -1395,6 +1429,8 @@ int proc_spawn(int32_t *pid_out, const char *path,
   slot->thread = info.thread;
   slot->killed_sig = 0;
   slot->descriptor = descriptor_path;
+  slot->pgid = child_pgid;
+  slot->sid = child_sid;
   unlock_registry();
 
   if (pid_out != nullptr)
@@ -1427,16 +1463,27 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
     *error = EINVAL;
     return -1;
   }
-  // pid == 0 (caller's group) and pid < -1 (group -pid): children
-  // are each their own group, so group waits match either any
-  // child (0, the caller's group is unknowable) or the one child
-  // whose pid is the group id.
-  int32_t wanted = pid > 0 ? pid : (pid < -1 ? -pid : 0);
+  // pid > 0: that child.  pid == -1: any child.  pid == 0:
+  // children in the caller's process group.  pid < -1: children
+  // in group -pid.
+  int32_t wanted_pid = pid > 0 ? pid : 0;
+  int32_t wanted_pgid =
+      pid == 0 ? proc_self_pgid() : (pid < -1 ? -pid : 0);
 
   for (;;) {
     lock_registry();
-    if (child_count() == 0 ||
-        (wanted != 0 && find_child(wanted) == nullptr)) {
+    bool any_match = false;
+    for (int i = 0; i < MAX_CHILDREN; ++i) {
+      Child *child = &children[i];
+      if (child->pid == 0)
+        continue;
+      if (wanted_pid != 0 && child->pid != wanted_pid)
+        continue;
+      if (wanted_pgid != 0 && child->pgid != wanted_pgid)
+        continue;
+      any_match = true;
+    }
+    if (!any_match) {
       unlock_registry();
       *error = ECHILD;
       return -1;
@@ -1447,7 +1494,9 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       Child *child = &children[i];
       if (child->pid == 0)
         continue;
-      if (wanted != 0 && child->pid != wanted)
+      if (wanted_pid != 0 && child->pid != wanted_pid)
+        continue;
+      if (wanted_pgid != 0 && child->pgid != wanted_pgid)
         continue;
       if (child_exited(child, &exit_code)) {
         exited = child;
@@ -1467,11 +1516,16 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
         unlink_resolved(exited->descriptor);
         heap_free(exited->descriptor);
       }
+      native_exits[native_exit_next].pid = reaped_pid;
+      native_exits[native_exit_next].code = exit_code;
+      native_exit_next = (native_exit_next + 1) % 64;
       exited->pid = 0;
       exited->process = nullptr;
       exited->thread = nullptr;
       exited->killed_sig = 0;
       exited->descriptor = nullptr;
+      exited->pgid = 0;
+      exited->sid = 0;
       unlock_registry();
       if (status != nullptr)
         *status = encoded;
@@ -1512,15 +1566,30 @@ int kill_child(Child *child, int sig) {
 int proc_kill(int32_t pid, int sig) {
   if (sig < 0 || sig >= NSIG_V)
     return EINVAL;
-  if (pid == 1 || pid == self_pid_for_child) {
+  if (pid == self_pid_for_child) {
     // Self: synchronous raise() semantics.  SIGKILL/SIGTERM with
     // the default disposition terminate via raise's default action.
     if (sig == 0)
       return 0;
     return raise(sig) == 0 ? 0 : EINVAL;
   }
-  if (pid == 0 || pid == -1)
-    return ENOSYS; // caller's group / broadcast: no such concept
+  if (pid == 0)
+    return proc_killpg(0, sig); // caller's process group
+  if (pid == -1) {
+    // Broadcast: every registered child, then self.
+    if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V)
+      return ENOSYS;
+    lock_registry();
+    int rc = ESRCH;
+    for (int i = 0; i < MAX_CHILDREN; ++i)
+      if (children[i].pid != 0 && kill_child(&children[i], sig) == 0)
+        rc = 0;
+    unlock_registry();
+    if (sig == 0)
+      return 0;
+    int self_rc = raise(sig) == 0 ? 0 : EINVAL;
+    return rc == 0 ? 0 : self_rc;
+  }
   if (pid < -1)
     return proc_killpg(-pid, sig);
   lock_registry();
@@ -1533,16 +1602,120 @@ int proc_kill(int32_t pid, int sig) {
 int proc_killpg(int32_t pgrp, int sig) {
   if (sig < 0 || sig >= NSIG_V)
     return EINVAL;
-  if (pgrp == 0)
-    return proc_kill(1, sig); // caller's group is just this process
   if (pgrp < 0)
     return EINVAL;
-  // A child's group id is its pid (SETPGROUP only accepts 0).
+  if (pgrp == 0)
+    pgrp = proc_self_pgid();
+  if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V) {
+    // No asynchronous delivery to children; self delivery via
+    // raise() is possible when we are in the group.
+    if (proc_self_pgid() == pgrp)
+      return raise(sig) == 0 ? 0 : EINVAL;
+    return ENOSYS;
+  }
   lock_registry();
-  Child *child = find_child(pgrp);
-  int rc = child != nullptr ? kill_child(child, sig) : ESRCH;
+  int rc = ESRCH;
+  for (int i = 0; i < MAX_CHILDREN; ++i)
+    if (children[i].pid != 0 && children[i].pgid == pgrp &&
+        kill_child(&children[i], sig) == 0)
+      rc = 0;
+  unlock_registry();
+  if (proc_self_pgid() == pgrp) {
+    if (sig == 0)
+      return 0;
+    // Children first, then self (raise may terminate us).
+    int self_rc = raise(sig) == 0 ? 0 : EINVAL;
+    return rc == 0 ? 0 : self_rc;
+  }
+  return rc;
+}
+
+int32_t proc_self_pid() { return self_pid_for_child; }
+int32_t proc_self_pgid() {
+  return self_pgid_state != 0 ? self_pgid_state : self_pid_for_child;
+}
+int32_t proc_self_sid() {
+  return self_sid_state != 0 ? self_sid_state : self_pid_for_child;
+}
+
+int32_t proc_getpgid(int32_t pid, int *error) {
+  if (pid == 0 || pid == self_pid_for_child)
+    return proc_self_pgid();
+  lock_registry();
+  Child *child = find_child(pid);
+  int32_t pgid = child != nullptr ? child->pgid : 0;
+  unlock_registry();
+  if (pgid == 0) {
+    *error = ESRCH;
+    return -1;
+  }
+  return pgid;
+}
+
+int32_t proc_getsid(int32_t pid, int *error) {
+  if (pid == 0 || pid == self_pid_for_child)
+    return proc_self_sid();
+  lock_registry();
+  Child *child = find_child(pid);
+  int32_t sid = child != nullptr ? child->sid : 0;
+  unlock_registry();
+  if (sid == 0) {
+    *error = ESRCH;
+    return -1;
+  }
+  return sid;
+}
+
+int proc_setpgid(int32_t pid, int32_t pgid) {
+  if (pgid < 0)
+    return EINVAL;
+  if (pid == 0 || pid == self_pid_for_child) {
+    if (self_session_leader)
+      return EPERM;
+    self_pgid_state = pgid != 0 ? pgid : self_pid_for_child;
+    return 0;
+  }
+  lock_registry();
+  Child *child = find_child(pid);
+  int rc = ESRCH;
+  if (child != nullptr) {
+    DWORD exit_code = 0;
+    if (child_exited(child, &exit_code)) {
+      rc = EACCES; // already exec'd/exited: too late to regroup
+    } else {
+      // The parent registry is authoritative for killpg/wait;
+      // the child's own view was fixed by its descriptor.
+      child->pgid = pgid != 0 ? pgid : pid;
+      rc = 0;
+    }
+  }
   unlock_registry();
   return rc;
+}
+
+int32_t proc_setsid(int *error) {
+  if (proc_self_pgid() == self_pid_for_child) {
+    *error = EPERM; // already a process group leader
+    return -1;
+  }
+  self_pgid_state = self_pid_for_child;
+  self_sid_state = self_pid_for_child;
+  self_session_leader = true;
+  return self_pid_for_child;
+}
+
+int proc_exited_child_count() {
+  lock_registry();
+  int n = 0;
+  for (int i = 0; i < MAX_CHILDREN; ++i) {
+    if (children[i].pid == 0)
+      continue;
+    DWORD exit_code = 0;
+    if (child_exited(&children[i], &exit_code))
+      ++n;
+  }
+  unlock_registry();
+  return n;
 }
 
 int32_t proc_getppid() { return parent_pid; }
@@ -1678,7 +1851,11 @@ void proc_apply_spawn_descriptor(const char *path) {
       fd_close(target);
       break;
     case DESC_NULL: {
-      auto opened = fd_open_flags(AT_FDCWD_VALUE, "/dev/null", O_RDWR_V);
+      auto opened = fd_open_flags(
+          AT_FDCWD_VALUE,
+          fd_path_str != nullptr && fd_path_str[0] != '\0' ? fd_path_str
+                                                           : "/dev/null",
+          O_RDWR_V);
       if (opened.has_value()) {
         if (opened.value() != target) {
           fd_dup(opened.value(), 0, target);
@@ -1729,8 +1906,47 @@ void proc_apply_spawn_descriptor(const char *path) {
     }
     heap_free(fd_path_str);
   }
+  // Trailing pgid/sid (absent in descriptors from older parents).
+  if (reader.ok && reader.pos + 8 <= reader.len) {
+    int32_t pgid = reader.i32();
+    int32_t sid = reader.i32();
+    if (pgid != 0)
+      self_pgid_state = pgid;
+    if (sid != 0) {
+      self_sid_state = sid;
+      self_session_leader = sid == self_pid_for_child;
+    }
+  }
   heap_free(data);
 }
 
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
+
+// B5: full native exit code for a child, before or after reap.
+// Returns 0 and stores the code, or -1 when unknown.
+extern "C" int __wince_child_native_exit_code(int32_t pid, uint32_t *code) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (code == nullptr)
+    return -1;
+  lock_registry();
+  Child *child = find_child(pid);
+  if (child != nullptr) {
+    DWORD exit_code = 0;
+    bool exited = child_exited(child, &exit_code);
+    unlock_registry();
+    if (!exited)
+      return -1;
+    *code = exit_code;
+    return 0;
+  }
+  for (auto &entry : native_exits) {
+    if (entry.pid == pid) {
+      *code = entry.code;
+      unlock_registry();
+      return 0;
+    }
+  }
+  unlock_registry();
+  return -1;
+}

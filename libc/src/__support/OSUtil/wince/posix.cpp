@@ -61,6 +61,8 @@ char *str_dup(const char *s) {
 constexpr uint32_t S_IFDIR_V = 0040000;
 constexpr uint32_t S_IFREG_V = 0100000;
 constexpr uint32_t S_IFCHR_V = 0020000;
+constexpr uint32_t S_IFIFO_V = 0010000;
+constexpr uint32_t S_IFSOCK_V = 0140000;
 
 // FILETIME (100ns since 1601) <-> unix timespec parts.
 constexpr int64_t FILETIME_EPOCH_OFFSET_100NS = 116444736000000000LL;
@@ -111,15 +113,37 @@ void fill_stat(StatResult *out, DWORD attrs, WINCE_FILETIME atime,
   filetime_to_parts(atime, &out->atime_sec, &out->atime_nsec);
   filetime_to_parts(mtime, &out->mtime_sec, &out->mtime_nsec);
   filetime_to_parts(ctime, &out->ctime_sec, &out->ctime_nsec);
+  // ctime here is the creation time (see StatResult): it is the
+  // birthtime too.
+  out->btime_sec = out->ctime_sec;
+  out->btime_nsec = out->ctime_nsec;
+  out->has_btime = ctime.low != 0 || ctime.high != 0;
 }
 
-int stat_resolved(const char *resolved, StatResult *out) {
-  if (str_eq(resolved, "/dev/null") || str_eq(resolved, "/dev/zero")) {
+int stat_resolved_inner(const char *resolved, StatResult *out) {
+  static const char *const dev_names[] = {
+      "/dev/null", "/dev/zero", "/dev/full", "/dev/urandom",
+      "/dev/random", "/dev/tty", "/dev/stdin", "/dev/stdout",
+      "/dev/stderr", "/proc/self/exe"};
+  for (size_t i = 0; i < sizeof(dev_names) / sizeof(dev_names[0]); ++i) {
+    if (!is_special_path(resolved, dev_names[i]))
+      continue;
     // Synthesised character devices (see fd.cpp open_resolved).
     *out = StatResult{};
     out->mode = S_IFCHR_V | 0666;
     out->nlink = 1;
-    out->ino = str_eq(resolved, "/dev/null") ? 2 : 3;
+    out->ino = static_cast<uint64_t>(2 + i);
+    return 0;
+  }
+  if (is_special_path(resolved, "/dev") ||
+      is_special_path(resolved, "/proc") ||
+      is_special_path(resolved, "/proc/self") ||
+      is_special_path(resolved, "/dev/fd") ||
+      is_special_path(resolved, "/proc/self/fd")) {
+    *out = StatResult{};
+    out->mode = S_IFDIR_V | 0555;
+    out->nlink = 1;
+    out->ino = 1;
     return 0;
   }
   if (str_eq(resolved, "/")) {
@@ -182,6 +206,39 @@ int stat_resolved(const char *resolved, StatResult *out) {
             (data.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ? 0 : size,
             0, 0, 1);
   return 0;
+}
+
+int stat_resolved_follow(const char *resolved, StatResult *out, bool follow,
+                         int depth) {
+  int rc = stat_resolved_inner(resolved, out);
+  if (rc != 0)
+    return rc;
+  int marker = marker_kind(resolved);
+  if (marker == 1) {
+    out->mode = S_IFIFO_V | 0666;
+    out->size = 0;
+  } else if (marker == 2) {
+    out->mode = S_IFSOCK_V | 0777;
+    out->size = 0;
+  } else if (marker == 3 && !follow) {
+    out->mode = 0120000 | 0777; // S_IFLNK
+  } else if ((marker == 3 || marker == 4) && depth < 8) {
+    char target[1024];
+    if (link_read_resolved(resolved, target, sizeof(target)) != 0) {
+      int error = 0;
+      char *next = link_target_resolved(resolved, target, &error);
+      if (next == nullptr)
+        return error;
+      rc = stat_resolved_follow(next, out, follow, depth + 1);
+      heap_free(next);
+      return rc;
+    }
+  }
+  return 0;
+}
+
+int stat_resolved(const char *resolved, StatResult *out) {
+  return stat_resolved_follow(resolved, out, true, 0);
 }
 
 int mkdir_resolved(const char *resolved) {
@@ -262,11 +319,15 @@ int chmod_resolved(const char *resolved, uint32_t mode) {
 } // namespace
 
 int stat_at(int dirfd, const char *path, StatResult *out) {
+  return stat_at_flags(dirfd, path, out, true);
+}
+
+int stat_at_flags(int dirfd, const char *path, StatResult *out, bool follow) {
   int error = 0;
   char *resolved = resolve_at(dirfd, path, &error);
   if (resolved == nullptr)
     return error;
-  int rc = stat_resolved(resolved, out);
+  int rc = stat_resolved_follow(resolved, out, follow, 0);
   heap_free(resolved);
   return rc;
 }
@@ -288,12 +349,17 @@ int stat_fd(int fd, StatResult *out) {
     }
   }
   const char *path = fd_path(fd);
-  if (path != nullptr)
+  if (path != nullptr && fd_kind(fd) == FdKind::FILE)
     return stat_resolved(path, out);
-  // stdio debug/null endpoints: a character device of size 0.
+  if (path != nullptr && fd_kind(fd) == FdKind::DIR)
+    return stat_resolved(path, out);
+  // Sockets, extension fds and stdio endpoints: synthesised
+  // types (S_IFSOCK for sockets, S_IFCHR otherwise), size 0.
   WINCE_FILETIME zero{0, 0};
   fill_stat(out, 0, zero, zero, zero, 0, 0, 0, 1);
-  out->mode = S_IFCHR_V | 0620;
+  out->mode = (fd_kind(fd) == FdKind::SOCKET ? S_IFSOCK_V : S_IFCHR_V) |
+              0620;
+  out->ino = static_cast<uint64_t>(fd + 16);
   return 0;
 }
 
@@ -518,6 +584,149 @@ int dir_close(DirStream *dir) {
 void dir_rewind(DirStream *dir) {
   if (dir != nullptr)
     dir_snapshot(dir);
+}
+
+void dir_seek(DirStream *dir, long pos) {
+  if (dir == nullptr)
+    return;
+  if (pos < 0)
+    pos = 0;
+  dir->pos = static_cast<size_t>(pos) <= dir->count
+                 ? static_cast<size_t>(pos)
+                 : dir->count;
+}
+
+long dir_tell(const DirStream *dir) {
+  return dir == nullptr ? -1 : static_cast<long>(dir->pos);
+}
+
+// --- dladdr ----------------------------------------------------------
+// Module base via VirtualQuery's allocation base, then the PE
+// export directory in memory.  This is what makes backtrace
+// symbolisation possible: the nearest named export at or below
+// the address.  All reads are bounds-checked against SizeOfImage
+// and the committed-region check, because a wild address must
+// fail cleanly, not fault.
+
+namespace {
+
+thread_local char dl_addr_fname[1024];
+thread_local char dl_addr_sname[512];
+
+uint16_t read_u16(const unsigned char *p) {
+  return static_cast<uint16_t>(p[0] | (p[1] << 8));
+}
+uint32_t read_u32(const unsigned char *p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
+         (static_cast<uint32_t>(p[2]) << 16) |
+         (static_cast<uint32_t>(p[3]) << 24);
+}
+
+} // namespace
+
+int dl_addr(const void *addr, DlAddrResult *out) {
+  if (addr == nullptr || out == nullptr)
+    return EINVAL;
+  *out = DlAddrResult{};
+  MEMORY_BASIC_INFORMATION info;
+  if (::VirtualQuery(addr, &info, sizeof(info)) == 0 ||
+      info.allocation_base == nullptr || info.state != MEM_COMMIT)
+    return ENOENT;
+  const auto *base = static_cast<const unsigned char *>(info.allocation_base);
+  uintptr_t target_rva = static_cast<uintptr_t>(
+      static_cast<const unsigned char *>(addr) - base);
+  // DOS header: 'MZ', e_lfanew at 0x3c.
+  if (!buffer_accessible(base, 64, false) || base[0] != 'M' || base[1] != 'Z')
+    return ENOENT;
+  uint32_t pe_off = read_u32(base + 0x3c);
+  if (pe_off > 0x100000 || !buffer_accessible(base + pe_off, 24 + 96, false))
+    return ENOENT;
+  const unsigned char *pe = base + pe_off;
+  if (pe[0] != 'P' || pe[1] != 'E' || pe[2] != 0 || pe[3] != 0)
+    return ENOENT;
+  const unsigned char *opt = pe + 24; // COFF header is 20 bytes
+  if (read_u16(opt) != 0x10b)         // PE32
+    return ENOENT;
+  uint32_t image_size = read_u32(opt + 56);
+  if (image_size == 0 || target_rva >= image_size)
+    return ENOENT;
+  out->fbase = const_cast<unsigned char *>(base);
+  // Module path.
+  {
+    WCHAR wide[512];
+    DWORD got = ::GetModuleFileNameW(
+        const_cast<unsigned char *>(base), wide, 512);
+    if (got > 0 && got < 512) {
+      __wince_utf16_to_utf8(dl_addr_fname, sizeof(dl_addr_fname), wide);
+      for (char *p = dl_addr_fname; *p != '\0'; ++p)
+        if (*p == '\\')
+          *p = '/';
+      out->fname = dl_addr_fname;
+    }
+  }
+  // Export directory: first data directory entry.
+  uint32_t num_dirs = read_u32(opt + 92);
+  if (num_dirs == 0)
+    return 0;
+  uint32_t export_rva = read_u32(opt + 96);
+  uint32_t export_size = read_u32(opt + 100);
+  if (export_rva == 0 || export_rva + 40 > image_size ||
+      !buffer_accessible(base + export_rva, 40, false))
+    return 0;
+  const unsigned char *exp = base + export_rva;
+  uint32_t num_funcs = read_u32(exp + 20);
+  uint32_t num_names = read_u32(exp + 24);
+  uint32_t funcs_rva = read_u32(exp + 28);
+  uint32_t names_rva = read_u32(exp + 32);
+  uint32_t ordinals_rva = read_u32(exp + 36);
+  if (num_funcs > 65536 || num_names > num_funcs ||
+      funcs_rva + num_funcs * 4 > image_size ||
+      !buffer_accessible(base + funcs_rva, num_funcs * 4, false))
+    return 0;
+  // Nearest function RVA at or below the target.  Forwarders
+  // (RVA inside the export directory) are not code addresses.
+  uint32_t best_rva = 0;
+  int32_t best_index = -1;
+  for (uint32_t i = 0; i < num_funcs; ++i) {
+    uint32_t rva = read_u32(base + funcs_rva + i * 4);
+    if (rva == 0 || rva > target_rva)
+      continue;
+    if (rva >= export_rva && rva < export_rva + export_size)
+      continue;
+    if (rva >= best_rva) {
+      best_rva = rva;
+      best_index = static_cast<int32_t>(i);
+    }
+  }
+  if (best_index < 0)
+    return 0;
+  out->saddr = const_cast<unsigned char *>(base + best_rva);
+  // Name for that ordinal, when it has one.
+  if (num_names > 0 && names_rva + num_names * 4 <= image_size &&
+      ordinals_rva + num_names * 2 <= image_size &&
+      buffer_accessible(base + names_rva, num_names * 4, false) &&
+      buffer_accessible(base + ordinals_rva, num_names * 2, false)) {
+    for (uint32_t i = 0; i < num_names; ++i) {
+      if (read_u16(base + ordinals_rva + i * 2) !=
+          static_cast<uint16_t>(best_index))
+        continue;
+      uint32_t name_rva = read_u32(base + names_rva + i * 4);
+      if (name_rva >= image_size ||
+          !buffer_accessible(base + name_rva, 1, false))
+        break;
+      size_t n = 0;
+      while (name_rva + n < image_size && base[name_rva + n] != 0 &&
+             n + 1 < sizeof(dl_addr_sname)) {
+        dl_addr_sname[n] = static_cast<char>(base[name_rva + n]);
+        ++n;
+      }
+      dl_addr_sname[n] = '\0';
+      if (n > 0)
+        out->sname = dl_addr_sname;
+      break;
+    }
+  }
+  return 0;
 }
 
 namespace {
@@ -1118,3 +1327,96 @@ int get_entropy(void *buf, size_t len) {
 
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
+
+// B1/B6 base contracts for os::wince (rust/os-wince-report.md 4.4).
+extern "C" {
+
+// Duplicate a handle in this process (DuplicateHandle @1535 with
+// the current-process pseudo-handle).  Returns the new handle or
+// nullptr.  Argument contract to be confirmed on QEMU.
+void *__wince_duplicate_handle(void *handle) {
+  using namespace LIBC_NAMESPACE::wince;
+  HANDLE dup = nullptr;
+  HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
+  if (!::DuplicateHandle(self, static_cast<HANDLE>(handle), self, &dup, 0,
+                         0, 2 /* DUPLICATE_SAME_ACCESS */))
+    return nullptr;
+  return dup;
+}
+
+struct WinceStatExt {
+  uint32_t attributes;
+  uint32_t volume_serial;
+  uint64_t creation_filetime;
+  uint64_t access_filetime;
+  uint64_t write_filetime;
+  uint64_t file_index;
+  uint64_t size;
+  uint32_t number_of_links;
+  uint32_t reserved;
+};
+
+// Native file information by path (fd < 0) or fd.  Returns 0 or
+// an errno value.  volume/index/link values are the device's
+// where it provides them; uniqueness is not guaranteed beyond
+// what the filesystem reports.
+int __wince_stat_ext(int fd, const char *path, WinceStatExt *out) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (out == nullptr)
+    return EINVAL;
+  *out = WinceStatExt{};
+  auto fill = [out](const BY_HANDLE_FILE_INFORMATION &info) {
+    out->attributes = info.file_attributes;
+    out->volume_serial = info.volume_serial_number;
+    out->creation_filetime =
+        (static_cast<uint64_t>(info.creation_time.high) << 32) |
+        info.creation_time.low;
+    out->access_filetime =
+        (static_cast<uint64_t>(info.last_access_time.high) << 32) |
+        info.last_access_time.low;
+    out->write_filetime =
+        (static_cast<uint64_t>(info.last_write_time.high) << 32) |
+        info.last_write_time.low;
+    out->file_index = (static_cast<uint64_t>(info.file_index_high) << 32) |
+                      info.file_index_low;
+    out->size = (static_cast<uint64_t>(info.file_size_high) << 32) |
+                info.file_size_low;
+    out->number_of_links = info.number_of_links;
+  };
+  if (fd >= 0) {
+    HANDLE h = fd_handle(fd);
+    if (h == nullptr)
+      return fd_is_open(fd) ? EINVAL : EBADF;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!::GetFileInformationByHandle(h, &info))
+      return last_errno();
+    fill(info);
+    return 0;
+  }
+  if (path == nullptr)
+    return EINVAL;
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return error;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  heap_free(resolved);
+  if (wide == nullptr)
+    return error;
+  HANDLE h = ::CreateFileW(wide, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return last_errno();
+  BY_HANDLE_FILE_INFORMATION info;
+  BOOL ok = ::GetFileInformationByHandle(h, &info);
+  int saved = ok ? 0 : last_errno();
+  ::CloseHandle(h);
+  if (!ok)
+    return saved;
+  fill(info);
+  return 0;
+}
+
+} // extern "C"

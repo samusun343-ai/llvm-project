@@ -41,10 +41,25 @@ __attribute__((weak)) int64_t __wince_socket_write(uintptr_t sock,
 __attribute__((weak)) int __wince_socket_close(uintptr_t sock);
 __attribute__((weak)) int __wince_socket_set_nonblock(uintptr_t sock,
                                                       int nonblock);
+// Weak hooks into the extension layer (ext.cpp): epoll/eventfd/
+// inotify/timerfd/signalfd/kqueue/mqueue/pty fds (FdKind::EXT),
+// plus notifications the fd table owes it.  Weak so programs that
+// use none of those do not pull ext.cpp in; an EXT fd can only
+// exist when that layer is linked.
+__attribute__((weak)) int64_t __wince_ext_read(uintptr_t id, void *buf,
+                                               size_t count, int *error);
+__attribute__((weak)) int64_t __wince_ext_write(uintptr_t id,
+                                                const void *buf,
+                                                size_t count, int *error);
+__attribute__((weak)) int __wince_ext_close(uintptr_t id);
+__attribute__((weak)) void __wince_ext_fd_closed(int fd);
+__attribute__((weak)) int __wince_ext_open_special(const char *resolved,
+                                                   int flags, int *error);
 }
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
+void fifo_partner_closed(uintptr_t sock);
 namespace {
 
 struct FdEntry {
@@ -65,6 +80,7 @@ struct FdEntry {
 FdEntry fd_table[MAX_FDS];
 char *cwd_utf8 = nullptr; // normalised '/'-path, no trailing '/'
                           // except root "/"
+char *root_utf8 = nullptr; // chroot root, nullptr = "/" 
 
 size_t str_len(const char *s) {
   size_t n = 0;
@@ -180,8 +196,13 @@ int release_slot(int fd) {
       rc = last_errno();
     pending_delete_handle_closed(handle);
   } else if (e.kind == FdKind::SOCKET && __wince_socket_close != nullptr) {
+    fifo_partner_closed(e.sock);
     rc = __wince_socket_close(e.sock);
+  } else if (e.kind == FdKind::EXT && __wince_ext_close != nullptr) {
+    rc = __wince_ext_close(e.sock);
   }
+  if (__wince_ext_fd_closed != nullptr)
+    __wince_ext_fd_closed(fd);
   drop_flocks(e.refcount);
   heap_free(e.path);
   heap_free(e.refcount);
@@ -579,13 +600,88 @@ void retarget_fd_paths(const char *old_resolved, const char *new_resolved) {
 
 const char *cwd() { return cwd_utf8 != nullptr ? cwd_utf8 : "/"; }
 
+const char *root_prefix() { return root_utf8 != nullptr ? root_utf8 : "/"; }
+
+bool is_special_path(const char *resolved, const char *special) {
+  if (str_eq(resolved, special))
+    return true;
+  const char *root = root_prefix();
+  if (str_eq(root, "/"))
+    return false;
+  size_t root_len = str_len(root);
+  size_t i = 0;
+  while (i < root_len && resolved[i] == root[i])
+    ++i;
+  return i == root_len && str_eq(resolved + root_len, special);
+}
+
+char *visible_path_dup(const char *resolved) {
+  const char *root = root_prefix();
+  if (str_eq(root, "/"))
+    return str_dup(resolved);
+  size_t root_len = str_len(root);
+  size_t i = 0;
+  while (i < root_len && resolved[i] == root[i])
+    ++i;
+  if (i != root_len || (resolved[root_len] != '\0' &&
+                        resolved[root_len] != '/'))
+    return str_dup("/");
+  if (resolved[root_len] == '\0')
+    return str_dup("/");
+  return str_dup(resolved + root_len);
+}
+
+int chroot_path(const char *path) {
+  int rc = validate_components(path);
+  if (rc != 0)
+    return rc;
+  int error = 0;
+  char *resolved = resolve_path(path, &error);
+  if (resolved == nullptr)
+    return error;
+  if (!str_eq(resolved, "/")) {
+    WCHAR *wide = resolved_to_utf16(resolved, &error);
+    if (wide == nullptr) {
+      heap_free(resolved);
+      return error;
+    }
+    DWORD attrs = ::GetFileAttributesW(wide);
+    heap_free(wide);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      heap_free(resolved);
+      return last_errno();
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      heap_free(resolved);
+      return ENOTDIR;
+    }
+  }
+  heap_free(root_utf8);
+  root_utf8 = str_eq(resolved, "/") ? nullptr : resolved;
+  if (root_utf8 == nullptr)
+    heap_free(resolved);
+  return 0;
+}
+
 char *resolve_path(const char *path, int *error) {
   if (path == nullptr || path[0] == '\0') {
     *error = ENOENT;
     return nullptr;
   }
-  if (path[0] == '/' || path[0] == '\\')
-    return normalise_absolute(path, error);
+  if (path[0] == '/' || path[0] == '\\') {
+    // Normalise first (".." clamps at "/"), then prefix the
+    // chroot root, so ".." can never escape the root.
+    char *normal = normalise_absolute(path, error);
+    if (normal == nullptr || root_utf8 == nullptr)
+      return normal;
+    if (str_eq(normal, "/")) {
+      heap_free(normal);
+      return str_dup(root_utf8);
+    }
+    char *joined = join_resolve(root_utf8, normal + 1, error);
+    heap_free(normal);
+    return joined;
+  }
   return join_resolve(cwd(), path, error);
 }
 
@@ -631,7 +727,8 @@ WCHAR *resolved_to_utf16(const char *resolved, int *error) {
 int validate_components(const char *path) {
   if (path == nullptr || path[0] == '\0')
     return ENOENT;
-  char *prefix = str_dup((path[0] == '/' || path[0] == '\\') ? "/" : cwd());
+  char *prefix =
+      str_dup((path[0] == '/' || path[0] == '\\') ? root_prefix() : cwd());
   if (prefix == nullptr)
     return ENOMEM;
   if (str_len(path) + 1 > MAX_PATH_UTF8) {
@@ -690,12 +787,18 @@ int validate_components(const char *path) {
     }
     DWORD attrs = ::GetFileAttributesW(wide);
     heap_free(wide);
-    if (attrs == INVALID_FILE_ATTRIBUTES && !str_eq(normal, "/")) {
+    if (attrs == INVALID_FILE_ATTRIBUTES && !str_eq(normal, "/") &&
+        !is_special_path(normal, "/dev") &&
+        !is_special_path(normal, "/proc") &&
+        !is_special_path(normal, "/proc/self")) {
       heap_free(normal);
       rc = last_errno();
       break;
     }
     if (!last && !str_eq(normal, "/") &&
+        !is_special_path(normal, "/dev") &&
+        !is_special_path(normal, "/proc") &&
+        !is_special_path(normal, "/proc/self") &&
         (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
       heap_free(normal);
       rc = ENOTDIR;
@@ -763,6 +866,8 @@ void fd_init(const char *module_path_utf8) {
 
   heap_free(cwd_utf8);
   cwd_utf8 = nullptr;
+  heap_free(root_utf8);
+  root_utf8 = nullptr;
   if (module_path_utf8 != nullptr && module_path_utf8[0] != '\0') {
     const char *slash = nullptr;
     for (const char *p = module_path_utf8; *p != '\0'; ++p)
@@ -791,18 +896,50 @@ void fd_fini() {
   sweep_pending_deletes(true);
 }
 
+int fifo_open_resolved(const char *resolved, int flags, int *error);
+
 namespace {
 
 // Open an already-resolved path with POSIX flags.  Takes
 // ownership of `resolved` only on success.
 ErrorOr<int> open_resolved(char *resolved, int flags) {
-  // /dev/null and /dev/zero are synthesised: std's
-  // sanitize_standard_fds and Stdio::null open /dev/null O_RDWR,
-  // and there is no such device file on the volume.  Takes
+  // Link markers: follow unless O_NOFOLLOW.  Depth-guarded.
+  {
+    char target[1024];
+    int kind = link_read_resolved(resolved, target, sizeof(target));
+    if (kind != 0 && (flags & O_NOFOLLOW_V) == 0) {
+      if ((flags & O_CREAT_V) != 0 && (flags & O_EXCL_V) != 0)
+        return Error(EEXIST);
+      static thread_local int link_depth = 0;
+      if (link_depth >= 8)
+        return Error(ELOOP);
+      int error = 0;
+      char *next = link_target_resolved(resolved, target, &error);
+      if (next == nullptr)
+        return Error(error);
+      ++link_depth;
+      auto result = open_resolved(next, flags);
+      --link_depth;
+      if (result.has_value())
+        heap_free(resolved);
+      else
+        heap_free(next);
+      return result;
+    }
+  }
+  // Synthesised devices: std's sanitize_standard_fds and
+  // Stdio::null open /dev/null O_RDWR, and there is no such
+  // device file on the volume.  /dev/full, /dev/urandom,
+  // /dev/random and /dev/tty (debug output sink / EOF source,
+  // there is no terminal) follow the same pattern; the stored
+  // path distinguishes them in fd_read/fd_write.  Takes
   // ownership of `resolved` only on success, like the rest.
-  bool is_dev_null = str_eq(resolved, "/dev/null");
-  bool is_dev_zero = str_eq(resolved, "/dev/zero");
-  if (is_dev_null || is_dev_zero) {
+  static const char *const dev_names[] = {"/dev/null", "/dev/zero",
+                                          "/dev/full", "/dev/urandom",
+                                          "/dev/random", "/dev/tty"};
+  for (const char *dev : dev_names) {
+    if (!is_special_path(resolved, dev))
+      continue;
     if ((flags & O_DIRECTORY_V) != 0)
       return Error(ENOTDIR);
     int fd = alloc_fd();
@@ -812,11 +949,93 @@ ErrorOr<int> open_resolved(char *resolved, int flags) {
     clear_entry(e);
     e.kind = FdKind::NULL_DEV;
     e.path = resolved;
-    e.flags = flags | (is_dev_zero ? O_BINARY_V : 0);
+    e.flags = flags;
     e.nonblock = (flags & O_NONBLOCK_V) != 0;
     e.readable = (flags & O_ACCMODE_V) != O_WRONLY_V;
     e.writable = (flags & O_ACCMODE_V) != O_RDONLY_V;
     return fd;
+  }
+  // /dev/stdin|stdout|stderr, /dev/fd/N, /proc/self/fd/N: dup of
+  // the named fd (the usual Linux meaning).  /proc/self/exe and
+  // /dev/ptmx and /dev/pts/N are handled below / by ext.
+  {
+    int named = -1;
+    if (is_special_path(resolved, "/dev/stdin"))
+      named = 0;
+    else if (is_special_path(resolved, "/dev/stdout"))
+      named = 1;
+    else if (is_special_path(resolved, "/dev/stderr"))
+      named = 2;
+    else {
+      const char *rest = nullptr;
+      char *visible = visible_path_dup(resolved);
+      if (visible != nullptr) {
+        if (str_len(visible) > 8) {
+          bool devfd = true;
+          const char *pre = "/dev/fd/";
+          for (int i = 0; i < 8; ++i)
+            if (visible[i] != pre[i])
+              devfd = false;
+          if (devfd)
+            rest = visible + 8;
+        }
+        if (rest == nullptr && str_len(visible) > 14) {
+          bool procfd = true;
+          const char *pre = "/proc/self/fd/";
+          for (int i = 0; i < 14; ++i)
+            if (visible[i] != pre[i])
+              procfd = false;
+          if (procfd)
+            rest = visible + 14;
+        }
+        if (rest != nullptr && rest[0] != '\0') {
+          int value = 0;
+          bool digits = true;
+          for (const char *q = rest; *q != '\0'; ++q) {
+            if (*q < '0' || *q > '9') {
+              digits = false;
+              break;
+            }
+            value = value * 10 + (*q - '0');
+            if (value >= MAX_FDS)
+              digits = false;
+          }
+          if (digits)
+            named = value;
+        }
+        heap_free(visible);
+      }
+    }
+    if (named >= 0) {
+      if (!fd_is_open(named))
+        return Error(ENOENT);
+      auto duped = fd_dup(named, 0, -1);
+      if (duped.has_value())
+        heap_free(resolved);
+      return duped;
+    }
+  }
+  // Extension specials (/dev/ptmx, /dev/pts/N): ext.cpp decides.
+  if (__wince_ext_open_special != nullptr) {
+    int ext_error = 0;
+    int ext_fd = __wince_ext_open_special(resolved, flags, &ext_error);
+    if (ext_fd >= 0) {
+      heap_free(resolved);
+      return ext_fd;
+    }
+    if (ext_fd == -1)
+      return Error(ext_error != 0 ? ext_error : EIO);
+    // -2: not an ext special, fall through.
+  }
+  // mkfifo rendezvous marker: open pairs with the other side
+  // over loopback TCP (see fifo_open_resolved below).
+  if (marker_kind(resolved) == 1) {
+    int fifo_error = 0;
+    int fifo_fd = fifo_open_resolved(resolved, flags, &fifo_error);
+    if (fifo_fd < 0)
+      return Error(fifo_error != 0 ? fifo_error : EIO);
+    heap_free(resolved);
+    return fifo_fd;
   }
   int error = 0;
   WCHAR *wide = resolved_to_utf16(resolved, &error);
@@ -974,12 +1193,38 @@ IoResult fd_read(int fd, void *buf, size_t count) {
   if (e.kind == FdKind::NULL_IN)
     return {0, 0}; // EOF
   if (e.kind == FdKind::NULL_DEV) {
-    if ((e.flags & O_BINARY_V) == 0)
-      return {0, 0}; // /dev/null: EOF
-    auto *bytes = static_cast<unsigned char *>(buf); // /dev/zero
-    for (size_t i = 0; i < count; ++i)
-      bytes[i] = 0;
-    return {count, 0};
+    const char *path = e.path != nullptr ? e.path : "";
+    if (is_special_path(path, "/dev/zero")) {
+      auto *bytes = static_cast<unsigned char *>(buf);
+      for (size_t i = 0; i < count; ++i)
+        bytes[i] = 0;
+      return {count, 0};
+    }
+    if (is_special_path(path, "/dev/urandom") ||
+        is_special_path(path, "/dev/random")) {
+      // Device CSPRNG (rand_s), 4 bytes per call.
+      auto *bytes = static_cast<unsigned char *>(buf);
+      size_t done = 0;
+      while (done < count) {
+        unsigned int value = 0;
+        if (::rand_s(&value) != 0)
+          return done > 0 ? IoResult{done, 0} : IoResult{0, EIO};
+        for (int i = 0; i < 4 && done < count; ++i)
+          bytes[done++] =
+              static_cast<unsigned char>((value >> (8 * i)) & 0xff);
+      }
+      return {done, 0};
+    }
+    return {0, 0}; // /dev/null, /dev/full, /dev/tty: EOF
+  }
+  if (e.kind == FdKind::EXT) {
+    if (__wince_ext_read == nullptr)
+      return {0, EBADF};
+    int error = 0;
+    int64_t n = __wince_ext_read(e.sock, buf, count, &error);
+    if (n < 0)
+      return {0, error != 0 ? error : EIO};
+    return {static_cast<size_t>(n), 0};
   }
   if (e.kind == FdKind::DIR)
     return {0, EISDIR};
@@ -1033,8 +1278,28 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
       return {0, error != 0 ? error : EIO};
     return {static_cast<size_t>(n), 0};
   }
-  if (e.kind == FdKind::NULL_DEV)
+  if (e.kind == FdKind::EXT) {
+    if (__wince_ext_write == nullptr)
+      return {0, EBADF};
+    int error = 0;
+    int64_t n = __wince_ext_write(e.sock, buf, count, &error);
+    if (n < 0)
+      return {0, error != 0 ? error : EIO};
+    return {static_cast<size_t>(n), 0};
+  }
+  if (e.kind == FdKind::NULL_DEV) {
+    if (e.path != nullptr && is_special_path(e.path, "/dev/full"))
+      return {0, ENOSPC};
+    if (e.path != nullptr && is_special_path(e.path, "/dev/tty")) {
+      // No terminal: the debug-output sink is the closest thing.
+      FdEntry saved = e;
+      e.kind = FdKind::DEBUG_OUT;
+      IoResult r = fd_write(fd, buf, count);
+      fd_table[fd] = saved;
+      return r;
+    }
     return {count, 0}; // discard
+  }
   if (e.kind == FdKind::DEBUG_OUT) {
     const char *p = static_cast<const char *>(buf);
     size_t remaining = count;
@@ -1404,6 +1669,33 @@ ErrorOr<uintptr_t> fd_socket(int fd) {
   return fd_table[fd].sock;
 }
 
+ErrorOr<int> fd_alloc_ext(uintptr_t ext_id, int flags, bool readable,
+                          bool writable, const char *path) {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return Error(EMFILE);
+  char *copy = path != nullptr ? str_dup(path) : nullptr;
+  if (path != nullptr && copy == nullptr)
+    return Error(ENOMEM);
+  clear_entry(fd_table[fd]);
+  fd_table[fd].kind = FdKind::EXT;
+  fd_table[fd].sock = ext_id;
+  fd_table[fd].path = copy;
+  fd_table[fd].flags = flags;
+  fd_table[fd].nonblock = (flags & O_NONBLOCK_V) != 0;
+  fd_table[fd].readable = readable;
+  fd_table[fd].writable = writable;
+  return fd;
+}
+
+ErrorOr<uintptr_t> fd_ext_id(int fd) {
+  if (!fd_is_open(fd))
+    return Error(EBADF);
+  if (fd_table[fd].kind != FdKind::EXT)
+    return Error(EINVAL);
+  return fd_table[fd].sock;
+}
+
 void fd_mark_shutdown(int fd, int how) {
   if (!fd_is_open(fd) || fd_table[fd].kind != FdKind::SOCKET)
     return;
@@ -1674,8 +1966,16 @@ int access_at(int dirfd, const char *path, int mode) {
   char *resolved = resolve_at(dirfd, path, &error);
   if (resolved == nullptr)
     return error;
-  if (str_eq(resolved, "/") || str_eq(resolved, "/dev/null") ||
-      str_eq(resolved, "/dev/zero")) {
+  if (str_eq(resolved, "/") || is_special_path(resolved, "/dev/null") ||
+      is_special_path(resolved, "/dev/zero") ||
+      is_special_path(resolved, "/dev/full") ||
+      is_special_path(resolved, "/dev/urandom") ||
+      is_special_path(resolved, "/dev/random") ||
+      is_special_path(resolved, "/dev/tty") ||
+      is_special_path(resolved, "/dev/stdin") ||
+      is_special_path(resolved, "/dev/stdout") ||
+      is_special_path(resolved, "/dev/stderr") ||
+      is_special_path(resolved, "/proc/self/exe")) {
     heap_free(resolved);
     return 0;
   }
@@ -1717,6 +2017,758 @@ int fd_socket_addref(int fd) {
   }
   ++(*fd_table[fd].refcount);
   return 0;
+}
+
+// --- mkfifo / marker files -------------------------------------------
+// A fifo is a marker file (".wince-fifo 1" header) plus a loopback
+// TCP rendezvous: the first opener (reader or writer) listens on
+// an ephemeral loopback port, records port+role in the marker
+// under a named mutex, and a proxy thread splices the accepted
+// connection to the socketpair end the opener holds.  The second
+// opener reads the marker and connects.  This works across
+// processes (the marker is the rendezvous), gives blocking
+// RDONLY/WRONLY opens, O_RDONLY|O_NONBLOCK immediate success,
+// O_WRONLY|O_NONBLOCK ENXIO with no reader, and O_RDWR immediate
+// success (a self-pair).  Limits: with several readers, a writer
+// pairs with the one registered waiter; extra nonblocking readers
+// get a pair end that never receives (documented, not hidden).
+// AF_UNIX bind uses the same marker idea (".wince-unix 1") from
+// socket.cpp; marker_kind lets stat report S_IFIFO/S_IFSOCK in
+// any process.
+
+namespace {
+
+struct Ws2Mini {
+  int (*startup)(uint16_t, void *);
+  uintptr_t (*socket)(int, int, int);
+  int (*bind)(uintptr_t, const void *, int);
+  int (*listen)(uintptr_t, int);
+  uintptr_t (*accept)(uintptr_t, void *, int *);
+  int (*connect)(uintptr_t, const void *, int);
+  int (*send)(uintptr_t, const char *, int, int);
+  int (*recv)(uintptr_t, char *, int, int);
+  int (*closesocket)(uintptr_t);
+  int (*getsockname)(uintptr_t, void *, int *);
+  int (*shutdown)(uintptr_t, int);
+  int (*select)(int, WINCE_FD_SET *, WINCE_FD_SET *, WINCE_FD_SET *,
+                const WINCE_TIMEVAL *);
+  int (*ioctlsocket)(uintptr_t, long, unsigned long *);
+};
+
+Ws2Mini *resolve_ws2_mini() {
+  static Ws2Mini ws2;
+  static volatile int32_t state = 0;
+  if (state == 2)
+    return &ws2;
+  if (state == 3)
+    return nullptr;
+  if (::InterlockedCompareExchange(&state, 1, 0) != 0) {
+    while (state == 1)
+      ::Sleep(0);
+    return state == 2 ? &ws2 : nullptr;
+  }
+  static const WCHAR ws2_name[] = {'w', 's', '2', '.', 'd', 'l', 'l', 0};
+  HANDLE module = ::LoadLibraryW(ws2_name);
+  bool ok = module != nullptr;
+  if (ok) {
+    auto sym = [module](const char *name) {
+      return ::GetProcAddressA(module, name);
+    };
+    ws2.startup = reinterpret_cast<decltype(ws2.startup)>(sym("WSAStartup"));
+    ws2.socket = reinterpret_cast<decltype(ws2.socket)>(sym("socket"));
+    ws2.bind = reinterpret_cast<decltype(ws2.bind)>(sym("bind"));
+    ws2.listen = reinterpret_cast<decltype(ws2.listen)>(sym("listen"));
+    ws2.accept = reinterpret_cast<decltype(ws2.accept)>(sym("accept"));
+    ws2.connect = reinterpret_cast<decltype(ws2.connect)>(sym("connect"));
+    ws2.send = reinterpret_cast<decltype(ws2.send)>(sym("send"));
+    ws2.recv = reinterpret_cast<decltype(ws2.recv)>(sym("recv"));
+    ws2.closesocket =
+        reinterpret_cast<decltype(ws2.closesocket)>(sym("closesocket"));
+    ws2.getsockname =
+        reinterpret_cast<decltype(ws2.getsockname)>(sym("getsockname"));
+    ws2.shutdown = reinterpret_cast<decltype(ws2.shutdown)>(sym("shutdown"));
+    ws2.select = reinterpret_cast<decltype(ws2.select)>(sym("select"));
+    ws2.ioctlsocket =
+        reinterpret_cast<decltype(ws2.ioctlsocket)>(sym("ioctlsocket"));
+    ok = ws2.startup && ws2.socket && ws2.bind && ws2.listen && ws2.accept &&
+         ws2.connect && ws2.send && ws2.recv && ws2.closesocket &&
+         ws2.getsockname && ws2.shutdown && ws2.select && ws2.ioctlsocket;
+  }
+  if (ok) {
+    static unsigned char wsadata[1024];
+    ok = ws2.startup(0x0202, wsadata) == 0 || ws2.startup(0x0101, wsadata) == 0;
+  }
+  ::InterlockedExchange(&state, ok ? 2 : 3);
+  return ok ? &ws2 : nullptr;
+}
+
+struct SockaddrInMini {
+  int16_t family;
+  uint16_t port; // network order
+  uint32_t addr; // network order
+  unsigned char zero[8];
+};
+
+SockaddrInMini loopback_mini(uint16_t port_host) {
+  SockaddrInMini a{};
+  a.family = 2; // AF_INET
+  a.port = static_cast<uint16_t>((port_host << 8) | (port_host >> 8));
+  a.addr = 0x0100007Fu; // 127.0.0.1
+  return a;
+}
+
+// Loopback socketpair: returns 0 and two connected sockets.
+int loopback_pair(Ws2Mini *ws2, uintptr_t *a_out, uintptr_t *b_out) {
+  uintptr_t listener = ws2->socket(2, 1, 0);
+  if (listener == ~uintptr_t(0))
+    return EIO;
+  SockaddrInMini addr = loopback_mini(0);
+  if (ws2->bind(listener, &addr, sizeof(addr)) != 0 ||
+      ws2->listen(listener, 1) != 0) {
+    ws2->closesocket(listener);
+    return EIO;
+  }
+  int len = sizeof(addr);
+  if (ws2->getsockname(listener, &addr, &len) != 0) {
+    ws2->closesocket(listener);
+    return EIO;
+  }
+  uintptr_t b = ws2->socket(2, 1, 0);
+  if (b == ~uintptr_t(0) || ws2->connect(b, &addr, sizeof(addr)) != 0) {
+    if (b != ~uintptr_t(0))
+      ws2->closesocket(b);
+    ws2->closesocket(listener);
+    return EIO;
+  }
+  uintptr_t a = ws2->accept(listener, nullptr, nullptr);
+  ws2->closesocket(listener);
+  if (a == ~uintptr_t(0)) {
+    ws2->closesocket(b);
+    return EIO;
+  }
+  *a_out = a;
+  *b_out = b;
+  return 0;
+}
+
+struct FifoHeld {
+  uintptr_t returned = ~uintptr_t(0);
+  uintptr_t held = ~uintptr_t(0);
+  volatile int32_t connected = 0;
+};
+constexpr int MAX_FIFO_HELD = 64;
+FifoHeld fifo_held[MAX_FIFO_HELD];
+
+FifoHeld *fifo_held_register(uintptr_t returned, uintptr_t held) {
+  for (int i = 0; i < MAX_FIFO_HELD; ++i) {
+    if (fifo_held[i].returned == ~uintptr_t(0)) {
+      fifo_held[i].returned = returned;
+      fifo_held[i].held = held;
+      fifo_held[i].connected = 0;
+      return &fifo_held[i];
+    }
+  }
+  return nullptr;
+}
+
+struct FifoProxy {
+  Ws2Mini *ws2;
+  uintptr_t listener;
+  uintptr_t held;
+  FifoHeld *slot;
+};
+
+bool fifo_send_all(Ws2Mini *ws2, uintptr_t sock, const char *buf, int len) {
+  while (len > 0) {
+    int n = ws2->send(sock, buf, len, 0);
+    if (n <= 0)
+      return false;
+    buf += n;
+    len -= n;
+  }
+  return true;
+}
+
+DWORD fifo_proxy_thread(void *param) {
+  auto *proxy = static_cast<FifoProxy *>(param);
+  Ws2Mini *ws2 = proxy->ws2;
+  uintptr_t accepted = ws2->accept(proxy->listener, nullptr, nullptr);
+  ws2->closesocket(proxy->listener);
+  if (accepted == ~uintptr_t(0)) {
+    if (proxy->slot != nullptr)
+      proxy->slot->connected = -1;
+    heap_free(proxy);
+    return 0;
+  }
+  if (proxy->slot != nullptr)
+    proxy->slot->connected = 1;
+  // Splice accepted <-> held until either side ends.
+  for (;;) {
+    WINCE_FD_SET read_set;
+    read_set.fd_count = 2;
+    read_set.fd_array[0] = static_cast<WINCE_SOCKET>(accepted);
+    read_set.fd_array[1] = static_cast<WINCE_SOCKET>(proxy->held);
+    WINCE_TIMEVAL tv{1, 0};
+    int rc = ws2->select(0, &read_set, nullptr, nullptr, &tv);
+    if (rc < 0)
+      break;
+    if (rc == 0) {
+      // Held end closed under us (fifo_partner_closed shuts it
+      // down, which makes it readable; a timeout here just means
+      // idle).  Keep waiting.
+      continue;
+    }
+    bool done = false;
+    for (unsigned i = 0; i < read_set.fd_count && !done; ++i) {
+      uintptr_t src = read_set.fd_array[i];
+      uintptr_t dst = src == accepted ? proxy->held : accepted;
+      char buf[4096];
+      int n = ws2->recv(src, buf, sizeof(buf), 0);
+      if (n <= 0) {
+        ws2->shutdown(dst, 1); // SHUT_WR: EOF to the other side
+        done = true;
+      } else if (!fifo_send_all(ws2, dst, buf, n)) {
+        done = true;
+      }
+    }
+    if (done)
+      break;
+  }
+  ws2->closesocket(accepted);
+  // The held end is closed by fifo_partner_closed when the
+  // returned fd closes; if that already happened, held is the
+  // invalid sentinel in the slot.
+  if (proxy->slot != nullptr && proxy->slot->held != ~uintptr_t(0)) {
+    ws2->closesocket(proxy->held);
+    proxy->slot->held = ~uintptr_t(0);
+  }
+  heap_free(proxy);
+  return 0;
+}
+
+uint32_t path_hash(const char *s) {
+  uint32_t h = 2166136261u;
+  for (const char *p = s; *p != '\0'; ++p) {
+    unsigned char c = static_cast<unsigned char>(*p);
+    if (c >= 'A' && c <= 'Z')
+      c = static_cast<unsigned char>(c - 'A' + 'a');
+    if (c == '\\')
+      c = '/';
+    h = (h ^ c) * 16777619u;
+  }
+  return h;
+}
+
+// Named-mutex guard for one marker file.  Best effort: if the
+// mutex cannot be created the caller proceeds unlocked (the
+// rendezvous still works in the common single-opener case).
+struct MarkerLock {
+  HANDLE handle = nullptr;
+  explicit MarkerLock(const char *resolved) {
+    WCHAR name[32];
+    const char *prefix = "wince-mk-";
+    size_t pos = 0;
+    for (const char *p = prefix; *p != '\0'; ++p)
+      name[pos++] = static_cast<WCHAR>(*p);
+    uint32_t h = path_hash(resolved);
+    for (int i = 7; i >= 0; --i) {
+      int digit = static_cast<int>((h >> (4 * i)) & 0xf);
+      name[pos++] = static_cast<WCHAR>(digit < 10 ? '0' + digit
+                                                  : 'a' + digit - 10);
+    }
+    name[pos] = 0;
+    handle = ::CreateMutexW(nullptr, 0, name);
+    if (handle != nullptr)
+      ::WaitForSingleObject(handle, 5000);
+  }
+  ~MarkerLock() {
+    if (handle != nullptr) {
+      ::ReleaseMutex(handle);
+      ::CloseHandle(handle);
+    }
+  }
+};
+
+bool read_marker(const char *resolved, char *buf, size_t cap, size_t *len) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return false;
+  HANDLE h = ::CreateFileW(wide, GENERIC_READ, FILE_SHARE_RW, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return false;
+  DWORD got = 0;
+  BOOL ok = ::ReadFile(h, buf, static_cast<DWORD>(cap - 1), &got, nullptr);
+  ::CloseHandle(h);
+  if (!ok)
+    return false;
+  buf[got] = '\0';
+  *len = got;
+  return true;
+}
+
+bool write_marker(const char *resolved, const char *text, bool exclusive) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return false;
+  HANDLE h = ::CreateFileW(wide, GENERIC_WRITE, FILE_SHARE_RW, nullptr,
+                           exclusive ? CREATE_NEW : CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return false;
+  DWORD put = 0;
+  BOOL ok = ::WriteFile(h, text, static_cast<DWORD>(str_len(text)), &put,
+                        nullptr);
+  ::CloseHandle(h);
+  return ok && put == str_len(text);
+}
+
+void format_marker(char *buf, size_t cap, const char *kind, int port,
+                   int role) {
+  // ".wince-<kind> 1\n<port> <role> <tick>\n" without printf.
+  size_t pos = 0;
+  auto append = [&](const char *s) {
+    while (*s != '\0' && pos + 1 < cap)
+      buf[pos++] = *s++;
+  };
+  auto append_uint = [&](uint32_t v) {
+    char digits[12];
+    int nd = 0;
+    do {
+      digits[nd++] = static_cast<char>('0' + v % 10);
+      v /= 10;
+    } while (v != 0);
+    while (nd > 0 && pos + 1 < cap)
+      buf[pos++] = digits[--nd];
+  };
+  append(".wince-");
+  append(kind);
+  append(" 1\n");
+  append_uint(static_cast<uint32_t>(port));
+  append(" ");
+  append_uint(static_cast<uint32_t>(role));
+  append(" ");
+  append_uint(::GetTickCount());
+  append("\n");
+  buf[pos] = '\0';
+}
+
+bool parse_marker(const char *buf, const char *kind, int *port, int *role) {
+  // First line ".wince-<kind> 1", second "<port> <role> ...".
+  const char *p = buf;
+  const char *prefix = ".wince-";
+  for (int i = 0; prefix[i] != '\0'; ++i)
+    if (p[i] != prefix[i])
+      return false;
+  p += 7;
+  for (int i = 0; kind[i] != '\0'; ++i)
+    if (p[i] != kind[i])
+      return false;
+  p += str_len(kind);
+  if (p[0] != ' ' || p[1] != '1')
+    return false;
+  while (*p != '\0' && *p != '\n')
+    ++p;
+  if (*p == '\n')
+    ++p;
+  int values[2] = {0, 0};
+  for (int v = 0; v < 2; ++v) {
+    while (*p == ' ')
+      ++p;
+    if (*p < '0' || *p > '9')
+      return v == 1; // port parsed, role optional
+    int value = 0;
+    while (*p >= '0' && *p <= '9')
+      value = value * 10 + (*p++ - '0');
+    values[v] = value;
+  }
+  *port = values[0];
+  *role = values[1];
+  return true;
+}
+
+int alloc_fifo_fd(uintptr_t sock, int flags) {
+  bool nonblock = (flags & O_NONBLOCK_V) != 0;
+  auto fd = fd_alloc_socket(sock, nonblock);
+  if (!fd.has_value())
+    return -fd.error();
+  int acc = flags & O_ACCMODE_V;
+  fd_table[fd.value()].readable = acc != O_WRONLY_V;
+  fd_table[fd.value()].writable = acc != O_RDONLY_V;
+  fd_table[fd.value()].flags = flags;
+  if (nonblock) {
+    Ws2Mini *ws2 = resolve_ws2_mini();
+    if (ws2 != nullptr) {
+      unsigned long arg = 1;
+      ws2->ioctlsocket(sock, static_cast<long>(WINCE_FIONBIO), &arg);
+    }
+  }
+  return fd.value();
+}
+
+} // namespace
+
+void fifo_partner_closed(uintptr_t sock) {
+  Ws2Mini *ws2 = resolve_ws2_mini();
+  for (int i = 0; i < MAX_FIFO_HELD; ++i) {
+    if (fifo_held[i].returned == sock) {
+      if (fifo_held[i].held != ~uintptr_t(0) && ws2 != nullptr) {
+        ws2->shutdown(fifo_held[i].held, 2);
+        ws2->closesocket(fifo_held[i].held);
+      }
+      fifo_held[i].returned = ~uintptr_t(0);
+      fifo_held[i].held = ~uintptr_t(0);
+      fifo_held[i].connected = 0;
+    }
+  }
+}
+
+
+// --- symlink / hard link markers (B7) -----------------------------------
+// The filesystem has no links.  A link is a marker file
+// (".wince-symlink 1\n<target>" / ".wince-hardlink 1\n<target>")
+// and the path layer follows it on open/stat; lstat reports
+// S_IFLNK for symlinks and the target for hard links.  Content
+// is shared through the target, which is the observable part of
+// link semantics; inode identity is not.
+
+namespace {
+
+bool read_link_marker(const char *resolved, char *target, size_t cap,
+                      int *kind) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return false;
+  HANDLE h = ::CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return false;
+  char buf[1200];
+  DWORD got = 0;
+  BOOL ok = ::ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+  ::CloseHandle(h);
+  if (!ok || got == 0)
+    return false;
+  buf[got] = '\0';
+  const char *prefixes[2] = {".wince-symlink 1\n", ".wince-hardlink 1\n"};
+  for (int i = 0; i < 2; ++i) {
+    size_t plen = str_len(prefixes[i]);
+    bool match = got > plen;
+    for (size_t j = 0; match && j < plen; ++j)
+      if (buf[j] != prefixes[i][j])
+        match = false;
+    if (!match)
+      continue;
+    const char *src = buf + plen;
+    size_t n = 0;
+    while (src[n] != '\0' && src[n] != '\n')
+      ++n;
+    if (n == 0 || n + 1 > cap)
+      return false;
+    inline_memcpy(target, src, n);
+    target[n] = '\0';
+    *kind = i == 0 ? 3 : 4;
+    return true;
+  }
+  return false;
+}
+
+int link_create_resolved(const char *target, const char *resolved,
+                         bool hard) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  heap_free(wide);
+  if (attrs != INVALID_FILE_ATTRIBUTES)
+    return EEXIST;
+  char text[1200];
+  const char *prefix = hard ? ".wince-hardlink 1\n" : ".wince-symlink 1\n";
+  size_t pos = 0;
+  for (const char *p = prefix; *p != '\0'; ++p)
+    text[pos++] = *p;
+  for (const char *p = target; *p != '\0' && pos + 2 < sizeof(text); ++p)
+    text[pos++] = *p;
+  text[pos++] = '\n';
+  text[pos] = '\0';
+  return write_marker(resolved, text, true) ? 0 : last_errno();
+}
+
+} // namespace
+
+int symlink_create_resolved(const char *target, const char *resolved) {
+  return link_create_resolved(target, resolved, false);
+}
+int hardlink_create_resolved(const char *target, const char *resolved) {
+  return link_create_resolved(target, resolved, true);
+}
+
+// Read a link marker target.  Returns kind (3/4) or 0.
+int link_read_resolved(const char *resolved, char *target, size_t cap) {
+  int kind = 0;
+  return read_link_marker(resolved, target, cap, &kind) ? kind : 0;
+}
+
+// Resolve a link target against the link's directory into a new
+// resolved path (caller frees), or nullptr with *error set.
+char *link_target_resolved(const char *resolved, const char *target,
+                           int *error) {
+  if (target[0] == '/')
+    return resolve_path(target, error);
+  // Relative: directory part of resolved + '/' + target.
+  size_t dir_len = str_len(resolved);
+  while (dir_len > 1 && resolved[dir_len - 1] != '/')
+    --dir_len;
+  size_t target_len = str_len(target);
+  auto *joined = static_cast<char *>(heap_alloc(dir_len + target_len + 1));
+  if (joined == nullptr) {
+    *error = ENOMEM;
+    return nullptr;
+  }
+  inline_memcpy(joined, resolved, dir_len);
+  inline_memcpy(joined + dir_len, target, target_len + 1);
+  char *out = resolve_path(joined, error);
+  heap_free(joined);
+  return out;
+}
+
+int marker_kind(const char *resolved) {
+  char buf[64];
+  size_t len = 0;
+  if (!read_marker(resolved, buf, sizeof(buf), &len))
+    return 0;
+  int port = 0, role = 0;
+  if (parse_marker(buf, "fifo", &port, &role))
+    return 1;
+  if (parse_marker(buf, "unix", &port, &role))
+    return 2;
+  char target[64];
+  int kind = 0;
+  if (read_link_marker(resolved, target, sizeof(target), &kind))
+    return kind;
+  return 0;
+}
+
+int fifo_create_resolved(const char *resolved) {
+  char text[64];
+  format_marker(text, sizeof(text), "fifo", 0, 0);
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return error;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  heap_free(wide);
+  if (attrs != INVALID_FILE_ATTRIBUTES)
+    return EEXIST;
+  return write_marker(resolved, text, true) ? 0 : last_errno();
+}
+
+char *temp_dir_path(char *buf, size_t cap) {
+  WCHAR wide_temp[256];
+  DWORD got = ::GetTempPathW(256, wide_temp);
+  if (got > 0 && got < 256) {
+    __wince_utf16_to_utf8(buf, cap, wide_temp);
+    for (char *p = buf; *p != '\0'; ++p)
+      if (*p == '\\')
+        *p = '/';
+    size_t n = str_len(buf);
+    while (n > 1 && buf[n - 1] == '/')
+      buf[--n] = '\0';
+    if (buf[0] != '\0')
+      return buf;
+  }
+  const char *fallback = cwd();
+  size_t n = str_len(fallback);
+  if (n + 1 > cap)
+    return nullptr;
+  inline_memcpy(buf, fallback, n + 1);
+  return buf;
+}
+
+int fifo_open_resolved(const char *resolved, int flags, int *error) {
+  int acc = flags & O_ACCMODE_V;
+  bool nonblock = (flags & O_NONBLOCK_V) != 0;
+  if ((flags & O_DIRECTORY_V) != 0) {
+    *error = ENOTDIR;
+    return -1;
+  }
+  if ((flags & (O_CREAT_V | O_EXCL_V)) == (O_CREAT_V | O_EXCL_V)) {
+    *error = EEXIST;
+    return -1;
+  }
+  Ws2Mini *ws2 = resolve_ws2_mini();
+  if (ws2 == nullptr) {
+    *error = EIO;
+    return -1;
+  }
+  if (acc == O_RDWR_V) {
+    // Immediate success; reads see our own writes (self-pair).
+    uintptr_t a = 0, b = 0;
+    int rc = loopback_pair(ws2, &a, &b);
+    if (rc != 0) {
+      *error = rc;
+      return -1;
+    }
+    fifo_held_register(a, b);
+    int fd = alloc_fifo_fd(a, flags);
+    if (fd < 0) {
+      fifo_partner_closed(a);
+      ws2->closesocket(a);
+      *error = -fd;
+      return -1;
+    }
+    return fd;
+  }
+  int role = acc == O_RDONLY_V ? 1 : 2;
+  for (;;) {
+    int port = 0, wait_role = 0;
+    {
+      MarkerLock lock(resolved);
+      char buf[128];
+      size_t len = 0;
+      if (!read_marker(resolved, buf, sizeof(buf), &len) ||
+          !parse_marker(buf, "fifo", &port, &wait_role)) {
+        *error = ENOENT;
+        return -1;
+      }
+      if (port == 0) {
+        if (nonblock && role == 2) {
+          *error = ENXIO; // no reader
+          return -1;
+        }
+        // Become the waiter: listener + pair + proxy thread.
+        uintptr_t listener = ws2->socket(2, 1, 0);
+        SockaddrInMini addr = loopback_mini(0);
+        uintptr_t pair_a = 0, pair_b = 0;
+        bool ok = listener != ~uintptr_t(0) &&
+                  ws2->bind(listener, &addr, sizeof(addr)) == 0 &&
+                  ws2->listen(listener, 1) == 0;
+        int addrlen = sizeof(addr);
+        if (ok)
+          ok = ws2->getsockname(listener, &addr, &addrlen) == 0;
+        if (ok)
+          ok = loopback_pair(ws2, &pair_a, &pair_b) == 0;
+        if (!ok) {
+          if (listener != ~uintptr_t(0))
+            ws2->closesocket(listener);
+          *error = EIO;
+          return -1;
+        }
+        int listen_port =
+            static_cast<int>((addr.port << 8) | (addr.port >> 8)) & 0xffff;
+        char text[64];
+        format_marker(text, sizeof(text), "fifo", listen_port, role);
+        write_marker(resolved, text, false);
+        FifoHeld *slot = fifo_held_register(pair_a, pair_b);
+        auto *proxy = static_cast<FifoProxy *>(heap_alloc(sizeof(FifoProxy)));
+        if (proxy == nullptr) {
+          ws2->closesocket(listener);
+          *error = ENOMEM;
+          return -1;
+        }
+        proxy->ws2 = ws2;
+        proxy->listener = listener;
+        proxy->held = pair_b;
+        proxy->slot = slot;
+        HANDLE thread =
+            ::CreateThread(nullptr, 64 * 1024, fifo_proxy_thread, proxy, 0,
+                           nullptr);
+        if (thread != nullptr)
+          ::CloseHandle(thread);
+        int fd = alloc_fifo_fd(pair_a, flags);
+        if (fd < 0) {
+          *error = -fd;
+          return -1;
+        }
+        if (nonblock)
+          return fd; // reader: immediate success
+        // Blocking open: wait for the peer to connect.
+        while (slot == nullptr || slot->connected == 0)
+          ::Sleep(5);
+        if (slot != nullptr && slot->connected < 0) {
+          fd_close(fd);
+          *error = EIO;
+          return -1;
+        }
+        return fd;
+      }
+    }
+    if (wait_role != role) {
+      // Peer is waiting: connect to it.
+      uintptr_t sock = ws2->socket(2, 1, 0);
+      SockaddrInMini addr = loopback_mini(static_cast<uint16_t>(port));
+      if (sock == ~uintptr_t(0) ||
+          ws2->connect(sock, &addr, sizeof(addr)) != 0) {
+        if (sock != ~uintptr_t(0))
+          ws2->closesocket(sock);
+        // Stale marker (waiter died): clear and retry as waiter.
+        MarkerLock lock(resolved);
+        char buf[128];
+        size_t len = 0;
+        int cur_port = 0, cur_role = 0;
+        if (read_marker(resolved, buf, sizeof(buf), &len) &&
+            parse_marker(buf, "fifo", &cur_port, &cur_role) &&
+            cur_port == port) {
+          char text[64];
+          format_marker(text, sizeof(text), "fifo", 0, 0);
+          write_marker(resolved, text, false);
+        }
+        continue;
+      }
+      {
+        MarkerLock lock(resolved);
+        char buf[128];
+        size_t len = 0;
+        int cur_port = 0, cur_role = 0;
+        if (read_marker(resolved, buf, sizeof(buf), &len) &&
+            parse_marker(buf, "fifo", &cur_port, &cur_role) &&
+            cur_port == port) {
+          char text[64];
+          format_marker(text, sizeof(text), "fifo", 0, 0);
+          write_marker(resolved, text, false);
+        }
+      }
+      int fd = alloc_fifo_fd(sock, flags);
+      if (fd < 0) {
+        ws2->closesocket(sock);
+        *error = -fd;
+        return -1;
+      }
+      return fd;
+    }
+    // Same role already waiting.
+    if (nonblock) {
+      if (role == 2) {
+        *error = ENXIO;
+        return -1;
+      }
+      // Extra nonblocking reader: pair end that stays empty
+      // (documented limit above).
+      uintptr_t a = 0, b = 0;
+      int rc = loopback_pair(ws2, &a, &b);
+      if (rc != 0) {
+        *error = rc;
+        return -1;
+      }
+      fifo_held_register(a, b);
+      int fd = alloc_fifo_fd(a, flags);
+      if (fd < 0) {
+        fifo_partner_closed(a);
+        ws2->closesocket(a);
+        *error = -fd;
+        return -1;
+      }
+      return fd;
+    }
+    ::Sleep(20);
+  }
 }
 
 } // namespace wince
