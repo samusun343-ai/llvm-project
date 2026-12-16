@@ -13,7 +13,11 @@
 
 // Process control is highly platform specific, so the platform usually defines
 // the macros itself.
+#ifdef __WINCE__
+#include "../llvm-libc-macros/sys-prctl-macros.h"
+#else
 #include <linux/prctl.h>
+#endif
 
 %%public_api()
 
