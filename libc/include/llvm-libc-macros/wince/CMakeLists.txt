@@ -93,3 +93,9 @@ add_header(
   HDR
     sys-random-macros.h
 )
+
+add_header(
+  spawn_macros
+  HDR
+    spawn-macros.h
+)

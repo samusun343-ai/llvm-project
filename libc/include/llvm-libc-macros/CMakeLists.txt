@@ -339,6 +339,12 @@ add_macro_header(
 )
 
 add_macro_header(
+  spawn_macros
+  HDR
+    spawn-macros.h
+)
+
+add_macro_header(
   termios_macros
   HDR
     termios-macros.h
