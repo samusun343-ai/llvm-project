@@ -630,6 +630,76 @@ add_header_macro(
 )
 
 add_header_macro(
+  sys_eventfd
+  ../libc/include/sys/eventfd.yaml
+  sys/eventfd.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.sys_eventfd_macros
+)
+
+add_header_macro(
+  sys_inotify
+  ../libc/include/sys/inotify.yaml
+  sys/inotify.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.sys_inotify_macros
+    .llvm-libc-types.struct_inotify_event
+)
+
+add_header_macro(
+  sys_timerfd
+  ../libc/include/sys/timerfd.yaml
+  sys/timerfd.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.sys_timerfd_macros
+    .llvm-libc-types.struct_itimerspec
+)
+
+add_header_macro(
+  sys_signalfd
+  ../libc/include/sys/signalfd.yaml
+  sys/signalfd.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.sys_signalfd_macros
+    .llvm-libc-types.sigset_t
+    .llvm-libc-types.struct_signalfd_siginfo
+)
+
+add_header_macro(
+  semaphore
+  ../libc/include/semaphore.yaml
+  semaphore.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-macros.semaphore_macros
+    .llvm-libc-types.sem_t
+    .llvm-libc-types.mode_t
+)
+
+add_header_macro(
+  ifaddrs
+  ../libc/include/ifaddrs.yaml
+  ifaddrs.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-types.struct_ifaddrs
+)
+
+add_header_macro(
+  pty
+  ../libc/include/pty.yaml
+  pty.h
+  DEPENDS
+    .llvm_libc_common_h
+    .llvm-libc-types.struct_termios
+    .llvm-libc-types.struct_winsize
+)
+
+add_header_macro(
   sys_file
   ../libc/include/sys/file.yaml
   sys/file.h
@@ -1200,72 +1270,3 @@ if(LLVM_LIBC_FULL_BUILD)
   add_custom_target(install-libc-headers-stripped DEPENDS install-libc-headers)
 endif()
 
-add_header_macro(
-  sys_eventfd
-  ../libc/include/sys/eventfd.yaml
-  sys/eventfd.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-macros.sys_eventfd_macros
-)
-
-add_header_macro(
-  sys_inotify
-  ../libc/include/sys/inotify.yaml
-  sys/inotify.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-macros.sys_inotify_macros
-    .llvm-libc-types.struct_inotify_event
-)
-
-add_header_macro(
-  sys_timerfd
-  ../libc/include/sys/timerfd.yaml
-  sys/timerfd.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-macros.sys_timerfd_macros
-    .llvm-libc-types.struct_itimerspec
-)
-
-add_header_macro(
-  sys_signalfd
-  ../libc/include/sys/signalfd.yaml
-  sys/signalfd.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-macros.sys_signalfd_macros
-    .llvm-libc-types.sigset_t
-    .llvm-libc-types.struct_signalfd_siginfo
-)
-
-add_header_macro(
-  semaphore
-  ../libc/include/semaphore.yaml
-  semaphore.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-macros.semaphore_macros
-    .llvm-libc-types.sem_t
-    .llvm-libc-types.mode_t
-)
-
-add_header_macro(
-  ifaddrs
-  ../libc/include/ifaddrs.yaml
-  ifaddrs.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-types.struct_ifaddrs
-)
-
-add_header_macro(
-  pty
-  ../libc/include/pty.yaml
-  pty.h
-  DEPENDS
-    .llvm_libc_common_h
-    .llvm-libc-types.struct_termios
-    .llvm-libc-types.struct_winsize
-)

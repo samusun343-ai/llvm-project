@@ -1327,7 +1327,7 @@ add_proxy_header_library(
   HDRS
     Dl_info.h
   FULL_BUILD_DEPENDS
-    libc.include.llvm-libc-types.Dl_info
+    libc.include.llvm-libc-types.dl_info
 )
 add_proxy_header_library(
   struct_itimerspec
