@@ -167,8 +167,12 @@ int main(int argc, char **argv) {
     if (f < 0)
       return 2;
     auto stage = [&](const char *text) {
+      // No fsync here: parent and child fsyncing SD files
+      // concurrently wedges the storage path on device
+      // (measured: child stops after getpid, parent poll
+      // progress never lands).  Plain writes still reached
+      // the card in every run; close() commits.
       write(f, text, std::strlen(text));
-      fsync(f);
     };
     stage("stage open\n");
     char cwd_buf[512] = {};
@@ -777,7 +781,6 @@ int main(int argc, char **argv) {
         std::fprintf(out, "info stub poll %d waited=%d errno=%d\n", i + 1,
                      static_cast<int>(waited), errno);
         std::fflush(out);
-        fsync(fileno(out));
       }
       usleep(100000);
     }
