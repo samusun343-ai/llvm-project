@@ -897,6 +897,49 @@ const void *__wince_rust_canary(void) {
   return unwind_hub->rust_canary;
 }
 
+/* Panic-count bridges (strong definitions; see unwind_hub.h).
+ * shared() gates the rest: no hub or an older hub without the
+ * appended fields keeps std on its per-image count. */
+static int panic_count_delegation_active(void) {
+  discover_hub();
+  return unwind_hub != NULL &&
+         unwind_hub->size >= sizeof(__wince_unwind_hub) &&
+         unwind_hub->panic_count_increase != NULL &&
+         unwind_hub->panic_count_decrease != NULL &&
+         unwind_hub->panic_count_finished_hook != NULL &&
+         unwind_hub->panic_count_set_always_abort != NULL &&
+         unwind_hub->panic_count_get != NULL &&
+         unwind_hub->panic_count_is_zero != NULL;
+}
+
+int __wince_panic_count_shared(void) {
+  return panic_count_delegation_active();
+}
+
+int __wince_panic_count_increase(int run_panic_hook) {
+  return unwind_hub->panic_count_increase(run_panic_hook);
+}
+
+void __wince_panic_count_decrease(void) {
+  unwind_hub->panic_count_decrease();
+}
+
+void __wince_panic_count_finished_hook(void) {
+  unwind_hub->panic_count_finished_hook();
+}
+
+void __wince_panic_count_set_always_abort(void) {
+  unwind_hub->panic_count_set_always_abort();
+}
+
+size_t __wince_panic_count_get(void) {
+  return unwind_hub->panic_count_get();
+}
+
+int __wince_panic_count_is_zero(void) {
+  return unwind_hub->panic_count_is_zero();
+}
+
 /* User DllMain, weak: a DLL that does not define one gets TRUE for
  * every reason.  Signature follows the Win32 contract with plain C
  * types (no windows.h in this sysroot). */

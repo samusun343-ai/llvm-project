@@ -374,6 +374,167 @@ static int hub_heap_usable_size(const void *ptr, size_t *out) {
   return 1;
 }
 
+/* Process-wide Rust panic count (unwind_hub.h).  Mirrors std's
+ * panic_count semantics: a global count with an always-abort
+ * flag in the top bit, plus per-thread (count, in_panic_hook).
+ * The device has no GetCurrentThreadId, so threads are keyed by
+ * the allocation base of the current stack (VirtualQuery on a
+ * stack address, the same identity the pthread layer uses for
+ * stack extent).  A slot is claimed on first use and kept; a
+ * later thread reusing the same stack allocation inherits a
+ * zeroed count as long as the previous thread's panics were all
+ * caught (an uncaught panic ends the process anyway).  All
+ * operations run under a spin lock: panic paths must not
+ * allocate or block on a contended critical section owned by a
+ * panicking thread, and the table walk is bounded. */
+#define WINCE_PANIC_COUNT_SLOTS 64
+#define WINCE_PANIC_ALWAYS_ABORT ((size_t)1 << (sizeof(size_t) * 8 - 1))
+
+typedef struct panic_count_slot {
+  uintptr_t stack_base; /* 0 = empty */
+  size_t count;
+  int in_hook;
+} panic_count_slot;
+
+static panic_count_slot panic_count_slots[WINCE_PANIC_COUNT_SLOTS];
+static volatile size_t panic_count_global;
+static volatile int32_t panic_count_lock_state;
+
+static void panic_count_lock(void) {
+  while (InterlockedCompareExchange(&panic_count_lock_state, 1, 0) != 0) {
+    /* spin: critical sections are a bounded table walk */
+  }
+}
+
+static void panic_count_unlock(void) {
+  InterlockedExchange(&panic_count_lock_state, 0);
+}
+
+static uintptr_t panic_count_stack_base(void) {
+  char marker = 0;
+  WINCE_MEMORY_BASIC_INFORMATION info;
+  if (VirtualQuery(&marker, &info, sizeof(info)) != 0 &&
+      info.allocation_base != NULL)
+    return (uintptr_t)info.allocation_base;
+  /* Fallback identity: the stack address rounded to 64KiB.  Two
+   * threads could collide only if their stacks share that span,
+   * which the allocation layout does not produce in practice. */
+  return (uintptr_t)&marker & ~(uintptr_t)0xffff;
+}
+
+/* Caller holds the lock.  Returns NULL only when the table is
+ * full (more than 64 threads panicked); callers then fall back
+ * to global-count-only behaviour for that thread. */
+static panic_count_slot *panic_count_slot_for(uintptr_t stack_base) {
+  panic_count_slot *empty = NULL;
+  for (int i = 0; i < WINCE_PANIC_COUNT_SLOTS; ++i) {
+    panic_count_slot *slot = &panic_count_slots[i];
+    if (slot->stack_base == stack_base)
+      return slot;
+    if (slot->stack_base == 0 && empty == NULL)
+      empty = slot;
+  }
+  if (empty != NULL) {
+    empty->stack_base = stack_base;
+    empty->count = 0;
+    empty->in_hook = 0;
+  }
+  return empty;
+}
+
+static int hub_panic_count_increase(int run_panic_hook) {
+  size_t global_before =
+      (size_t)InterlockedIncrement((volatile int32_t *)&panic_count_global) -
+      1;
+  if (global_before & WINCE_PANIC_ALWAYS_ABORT)
+    return 1; /* always abort; do not touch per-thread state */
+  uintptr_t stack_base = panic_count_stack_base();
+  panic_count_lock();
+  panic_count_slot *slot = panic_count_slot_for(stack_base);
+  int result = 0;
+  if (slot != NULL) {
+    if (slot->in_hook)
+      result = 2; /* panic in panic hook */
+    else {
+      slot->count += 1;
+      slot->in_hook = run_panic_hook;
+    }
+  }
+  panic_count_unlock();
+  return result;
+}
+
+static void hub_panic_count_decrease(void) {
+  InterlockedDecrement((volatile int32_t *)&panic_count_global);
+  uintptr_t stack_base = panic_count_stack_base();
+  panic_count_lock();
+  panic_count_slot *slot = panic_count_slot_for(stack_base);
+  if (slot != NULL) {
+    if (slot->count != 0)
+      slot->count -= 1;
+    slot->in_hook = 0;
+  }
+  panic_count_unlock();
+}
+
+static void hub_panic_count_finished_hook(void) {
+  uintptr_t stack_base = panic_count_stack_base();
+  panic_count_lock();
+  panic_count_slot *slot = panic_count_slot_for(stack_base);
+  if (slot != NULL)
+    slot->in_hook = 0;
+  panic_count_unlock();
+}
+
+static void hub_panic_count_set_always_abort(void) {
+  panic_count_lock();
+  panic_count_global |= WINCE_PANIC_ALWAYS_ABORT;
+  panic_count_unlock();
+}
+
+static size_t hub_panic_count_get(void) {
+  uintptr_t stack_base = panic_count_stack_base();
+  panic_count_lock();
+  panic_count_slot *slot = panic_count_slot_for(stack_base);
+  size_t count = slot != NULL ? slot->count : 0;
+  panic_count_unlock();
+  return count;
+}
+
+static int hub_panic_count_is_zero(void) {
+  if ((panic_count_global & ~WINCE_PANIC_ALWAYS_ABORT) == 0)
+    return 1; /* fast path, same invariant as std */
+  return hub_panic_count_get() == 0;
+}
+
+/* Weak std-facing bridges: crt0_dll.c's strong definitions
+ * (forwarding to this hub) win in a DLL link. */
+__attribute__((weak)) int __wince_panic_count_shared(void) { return 1; }
+
+__attribute__((weak)) int __wince_panic_count_increase(int run_panic_hook) {
+  return hub_panic_count_increase(run_panic_hook);
+}
+
+__attribute__((weak)) void __wince_panic_count_decrease(void) {
+  hub_panic_count_decrease();
+}
+
+__attribute__((weak)) void __wince_panic_count_finished_hook(void) {
+  hub_panic_count_finished_hook();
+}
+
+__attribute__((weak)) void __wince_panic_count_set_always_abort(void) {
+  hub_panic_count_set_always_abort();
+}
+
+__attribute__((weak)) size_t __wince_panic_count_get(void) {
+  return hub_panic_count_get();
+}
+
+__attribute__((weak)) int __wince_panic_count_is_zero(void) {
+  return hub_panic_count_is_zero();
+}
+
 static __wince_unwind_hub unwind_hub = {
     1, /* version */
     sizeof(__wince_unwind_hub),
@@ -391,6 +552,12 @@ static __wince_unwind_hub unwind_hub = {
     hub_heap_realloc,
     hub_heap_free,
     hub_heap_usable_size,
+    hub_panic_count_increase,
+    hub_panic_count_decrease,
+    hub_panic_count_finished_hook,
+    hub_panic_count_set_always_abort,
+    hub_panic_count_get,
+    hub_panic_count_is_zero,
 };
 
 const __wince_unwind_hub *__wince_unwind_hub_v1(void) {

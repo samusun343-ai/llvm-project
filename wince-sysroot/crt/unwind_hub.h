@@ -159,6 +159,25 @@ typedef struct __wince_unwind_hub {
   int (*heap_realloc)(void *ptr, size_t size, void **out);
   int (*heap_free)(void *ptr);
   int (*heap_usable_size)(const void *ptr, size_t *out);
+
+  /* Process-wide Rust panic count (appended fields; check size
+   * before reading).  std's panic_count is per-image state: the
+   * throwing image increments its own count and the catching
+   * image decrements its own, so a cross-image catch underflows
+   * the catcher's count (setting its always-abort flag) and
+   * leaves the thrower's count raised forever; the next panic
+   * then aborts.  The exe owns the shared count (global plus a
+   * per-thread table keyed by stack allocation, since the
+   * device has no GetCurrentThreadId); every image's std
+   * delegates through the __wince_panic_count_* bridges when a
+   * hub is present.  increase returns 0 = proceed, 1 = always
+   * abort, 2 = panic in panic hook (std MustAbort). */
+  int (*panic_count_increase)(int run_panic_hook);
+  void (*panic_count_decrease)(void);
+  void (*panic_count_finished_hook)(void);
+  void (*panic_count_set_always_abort)(void);
+  size_t (*panic_count_get)(void);
+  int (*panic_count_is_zero)(void);
 } __wince_unwind_hub;
 
 /* Exported by the exe (crt0.c, __declspec(dllexport)); discovered
@@ -208,6 +227,20 @@ int __wince_heap_usable_delegate(const void *ptr, size_t *out);
  * NULL means keep the per-image canary (D1 semantics: panics
  * from another image are foreign and abort, as upstream). */
 const void *__wince_rust_canary(void);
+
+/* Panic-count bridges used by Rust std on WinCE: defined weak by
+ * crt0.c (the exe's shared state) and strong by crt0_dll.c
+ * (forward to the exe hub).  __wince_panic_count_shared returns
+ * 1 when the shared state is reachable; 0 tells std to use its
+ * per-image count (D1 semantics).  The other bridges are only
+ * called when shared() returned 1. */
+int __wince_panic_count_shared(void);
+int __wince_panic_count_increase(int run_panic_hook);
+void __wince_panic_count_decrease(void);
+void __wince_panic_count_finished_hook(void);
+void __wince_panic_count_set_always_abort(void);
+size_t __wince_panic_count_get(void);
+int __wince_panic_count_is_zero(void);
 
 /* Registration state of this image, for diagnostics/tests:
  * defined by crt0_dll.c (0 = no hub, 1 = registered with hub,
