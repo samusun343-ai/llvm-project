@@ -917,6 +917,8 @@ int main(int argc, char **argv) {
          std::strcmp(pipe_buf, "hello\n") == 0;
     ok = ok && pclose(pipe) == 0;
     std::fprintf(out, "info stub stage popen ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // isatty: real handle judgement + errno meanings.
     errno = 0;
     ok = ok && isatty(0) == 0 && errno == ENOTTY && _isatty(0) == 0;
@@ -926,6 +928,9 @@ int main(int argc, char **argv) {
     ok = ok && tty_fd >= 0 && isatty(tty_fd) == 0;
     if (tty_fd >= 0)
       close(tty_fd);
+    std::fprintf(out, "info stub stage isatty ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // Hard link into a subdirectory resolves against the
     // caller's cwd, not the link's directory.
     write_file("link-target2.txt", "linked2");
@@ -938,6 +943,9 @@ int main(int argc, char **argv) {
       close(hard_fd);
     unlink("sub2/hard2");
     unlink("link-target2.txt");
+    std::fprintf(out, "info stub stage link ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // stat timestamps: btime is creation, ctim is not creation
     // once mtime moves past it.
     write_file("times.txt", "x");
@@ -961,6 +969,9 @@ int main(int argc, char **argv) {
                  static_cast<long long>(stx2.stx_ctime.tv_sec),
                  static_cast<long long>(st2.st_mtim.tv_sec));
     unlink("times.txt");
+    std::fprintf(out, "info stub stage times ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // Ancillary error meanings are distinct.
     {
       int sv[2];
@@ -1001,6 +1012,9 @@ int main(int argc, char **argv) {
       close(sv[0]);
       close(sv[1]);
     }
+    std::fprintf(out, "info stub stage ancillary ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // AF_UNIX error meanings.
     {
       unlink("no-such-sock");
@@ -1026,6 +1040,9 @@ int main(int argc, char **argv) {
            errno == ENOENT;
       close(s);
     }
+    std::fprintf(out, "info stub stage afunix ok=%d\n", ok);
+    std::fflush(out);
+    fsync(fileno(out));
     // setsid is legal for a launcher-started process (it is not
     // already a group leader).  Done last: it changes our own
     // session.
