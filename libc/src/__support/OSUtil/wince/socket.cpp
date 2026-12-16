@@ -943,6 +943,23 @@ static int sock_accept(int fd, struct sockaddr *addr, socklen_t *len) {
   return sock_accept4(fd, addr, len, 0);
 }
 
+/* Winsock reports a nonblocking connect that cannot complete
+ * immediately as WSAEWOULDBLOCK; POSIX reports EINPROGRESS, and
+ * callers (Rust connect_timeout, poll-based connect loops) key
+ * on exactly that.  Measured on device: connect_timeout to a
+ * refused loopback port returned WouldBlock in ~3ms instead of
+ * ConnectionRefused, because the EAGAIN was taken as the final
+ * error and the poll/SO_ERROR completion path never ran. */
+static int fail_connect_wsa(int fd) {
+  int wsa = __wince_ws2_WSAGetLastError();
+  if (wsa == 10035 /* WSAEWOULDBLOCK */ && fd_nonblock(fd)) {
+    libc_errno = EINPROGRESS;
+    return -1;
+  }
+  libc_errno = errno_from_wsa(wsa);
+  return -1;
+}
+
 int sock_connect(int fd, const struct sockaddr *addr, socklen_t len) {
   WINCE_SOCKET s;
   if (sock_of(fd, &s) != 0 || check_addr(addr, len) != 0)
@@ -983,7 +1000,7 @@ int sock_connect(int fd, const struct sockaddr *addr, socklen_t len) {
     loop.sin_port = bswap16(static_cast<uint16_t>(port));
     loop.sin_addr.s_addr = bswap32(0x7f000001u);
     if (__wince_ws2_connect(s, &loop, sizeof(loop)) == WINCE_SOCKET_ERROR)
-      return fail_wsa();
+      return fail_connect_wsa(fd);
     unix_pending_add(port, s);
     sock_states_acquire();
     struct sock_state *st = sock_state_of(s, 1);
@@ -998,7 +1015,7 @@ int sock_connect(int fd, const struct sockaddr *addr, socklen_t len) {
     return 0;
   }
   if (__wince_ws2_connect(s, addr, (int)len) == WINCE_SOCKET_ERROR)
-    return fail_wsa(); /* EINPROGRESS for nonblocking, as POSIX */
+    return fail_connect_wsa(fd);
   sock_states_acquire();
   struct sock_state *st = sock_state_of(s, 1);
   if (st != nullptr)
