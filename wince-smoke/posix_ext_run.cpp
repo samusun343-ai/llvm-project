@@ -406,7 +406,12 @@ int main(int argc, char **argv) {
     ssize_t wrote = write(writer, "fifo-data", 9);
     std::fprintf(out, "info mkfifo wrote=%d errno=%d\n",
                  static_cast<int>(wrote), errno);
-    bool read_ok = read_equals(reader, "fifo-data");
+    bool read_ok = false;
+    for (int i = 0; i < 100 && !read_ok; ++i) {
+      struct pollfd pfd {reader, POLLIN, 0};
+      if (poll(&pfd, 1, 50) > 0)
+        read_ok = read_equals(reader, "fifo-data");
+    }
     std::fprintf(out, "info mkfifo read_ok=%d errno=%d\n", read_ok, errno);
     ok = ok && wrote == 9 && read_ok;
     close(reader);
@@ -476,6 +481,8 @@ int main(int argc, char **argv) {
     int rc = dladdr(reinterpret_cast<void *>(&main), &info);
     bool ok = rc != 0 && info.dli_fbase != nullptr &&
               info.dli_fname != nullptr;
+    std::fprintf(out, "info dladdr main=%p\n",
+                 reinterpret_cast<void *>(&main));
     std::fprintf(out, "info dladdr rc=%d fbase=%p fname=%s sname=%s\n", rc,
                  info.dli_fbase,
                  info.dli_fname != nullptr ? info.dli_fname : "(null)",
@@ -597,7 +604,9 @@ int main(int argc, char **argv) {
         std::free(list[i]);
       std::free(list);
     }
+    std::fprintf(out, "info misc freed scandir\n");
     void *aligned = memalign(256, 100);
+    std::fprintf(out, "info misc memalign raw=%p\n", aligned);
     ok = ok && aligned != nullptr &&
          (reinterpret_cast<uintptr_t>(aligned) % 256) == 0;
     std::free(aligned);
