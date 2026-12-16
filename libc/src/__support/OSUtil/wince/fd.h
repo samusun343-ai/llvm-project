@@ -85,6 +85,14 @@ enum class FdKind : uint8_t {
   // object id.  Reached through weak hooks so programs that use
   // none of them do not pull ext.cpp in.
   EXT,
+  // Spawn pipe proxy, child side: a pipe end whose cross-process
+  // leg is a pair of temp files (<base>.in / <base>.out plus EOF
+  // markers), because SOCKETs cannot cross processes on CE and
+  // a child that initialises ws2 while the parent holds a
+  // listening socket wedges on this device (measured).  The fd
+  // itself reads/writes the files directly; no socket, no copy
+  // thread in the child.  `path` is the proxy base.
+  PIPE_FILE,
 };
 
 enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
@@ -176,6 +184,15 @@ int fd_socket_addref(int fd); // 0 or errno
 // Socket fds (stage L5 plugs the ws2 side in through weak hooks;
 // a SOCKET fd can only exist when that layer is linked).
 ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock);
+// Allocate a PIPE_FILE fd for spawn descriptor application.
+// `base` is the resolved proxy-file base path; the fd is
+// readable and writable (a pipe end is bidirectional here: the
+// parent proxy bridges both directions).
+ErrorOr<int> fd_alloc_pipe_file(const char *base);
+// Poll/select readiness for PIPE_FILE fds (other kinds: the
+// caller decides).  write=true asks writability (always true
+// for a live pipe end).
+bool fd_pipe_ready(int fd, bool write);
 ErrorOr<uintptr_t> fd_socket(int fd);
 // shutdown() state for socket fds: after SHUT_RD, reads report EOF
 // (ws2 recv would fail with ENOTCONN instead); after SHUT_WR,

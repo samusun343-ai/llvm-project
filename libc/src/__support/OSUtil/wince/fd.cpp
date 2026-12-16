@@ -76,6 +76,8 @@ struct FdEntry {
   bool writable = false;
   bool shutdown_rd = false; // SOCKET only
   bool shutdown_wr = false; // SOCKET only
+  HANDLE pipe_in = nullptr; // PIPE_FILE only: <base>.in read handle
+  int64_t pipe_offset = 0;  // PIPE_FILE only: .in read position
 };
 
 FdEntry fd_table[MAX_FDS];
@@ -135,6 +137,8 @@ void clear_entry(FdEntry &e) {
   e.writable = false;
   e.shutdown_rd = false;
   e.shutdown_wr = false;
+  e.pipe_in = nullptr;
+  e.pipe_offset = 0;
 }
 
 // Advisory locks, process-local.  Record locks are keyed by
@@ -183,6 +187,74 @@ void drop_flocks(void *desc) {
 void pending_delete_handle_closed(HANDLE handle);
 void sweep_pending_deletes(bool with_retry);
 
+// --- PIPE_FILE (spawn pipe proxy, child side) -------------------
+// See FdKind::PIPE_FILE in fd.h.  Raw HANDLEs and stack paths:
+// reads/writes run on application threads, the heartbeat thread
+// must not touch the fd table or the heap.
+bool pipe_path_into(char *out, size_t cap, const char *base,
+                    const char *suffix) {
+  size_t bl = str_len(base), sl = str_len(suffix);
+  if (bl + sl + 1 > cap)
+    return false;
+  inline_memcpy(out, base, bl);
+  inline_memcpy(out + bl, suffix, sl + 1);
+  return true;
+}
+
+HANDLE pipe_open_raw(const char *path, DWORD access) {
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(path, &error);
+  if (wide == nullptr)
+    return INVALID_HANDLE_VALUE;
+  HANDLE handle = ::CreateFileW(wide, access,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_ALWAYS, 0, nullptr);
+  heap_free(wide);
+  return handle;
+}
+
+bool pipe_marker_exists(const char *base, const char *suffix) {
+  char path[MAX_PATH_UTF8];
+  if (!pipe_path_into(path, sizeof(path), base, suffix))
+    return false;
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(path, &error);
+  if (wide == nullptr)
+    return false;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  heap_free(wide);
+  return attrs != INVALID_FILE_ATTRIBUTES;
+}
+
+void pipe_touch_marker(const char *base, const char *suffix) {
+  char path[MAX_PATH_UTF8];
+  if (!pipe_path_into(path, sizeof(path), base, suffix))
+    return;
+  HANDLE handle = pipe_open_raw(path, GENERIC_WRITE);
+  if (handle != INVALID_HANDLE_VALUE)
+    ::CloseHandle(handle);
+}
+
+// Heartbeat: the parent proxy declares the child gone when
+// <base>.alive stops growing for 10s (killed/crashed child).
+// One thread per PIPE_FILE fd; it only appends to its own
+// handle and exits when the write fails.  The base copy is
+// leaked on purpose: the thread may outlive the fd.
+struct PipeHeartbeat {
+  HANDLE alive;
+};
+DWORD pipe_heartbeat_thread(void *param) {
+  auto *beat = static_cast<PipeHeartbeat *>(param);
+  for (;;) {
+    ::SetFilePointer(beat->alive, 0, nullptr, FILE_END);
+    DWORD written = 0;
+    if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
+        written == 0)
+      return 0;
+    ::Sleep(1000);
+  }
+}
+
 int release_slot(int fd) {
   FdEntry &e = fd_table[fd];
   drop_rec_locks(e.path);
@@ -201,6 +273,16 @@ int release_slot(int fd) {
     rc = __wince_socket_close(e.sock);
   } else if (e.kind == FdKind::EXT && __wince_ext_close != nullptr) {
     rc = __wince_ext_close(e.sock);
+  } else if (e.kind == FdKind::PIPE_FILE) {
+    // Last reference: EOF for the parent's reader.  The data
+    // is already in <base>.out (writes append synchronously),
+    // so the marker can go out immediately.
+    if (e.path != nullptr)
+      pipe_touch_marker(e.path, ".out.eof");
+    if (e.pipe_in != nullptr)
+      ::CloseHandle(e.pipe_in);
+    if (e.handle != nullptr)
+      ::CloseHandle(e.handle);
   }
   if (__wince_ext_fd_closed != nullptr)
     __wince_ext_fd_closed(fd);
@@ -1242,6 +1324,28 @@ IoResult fd_read(int fd, void *buf, size_t count) {
   }
   if (e.kind == FdKind::DIR)
     return {0, EISDIR};
+  if (e.kind == FdKind::PIPE_FILE) {
+    // Tail <base>.in; EOF when the parent closes its end
+    // (<base>.in.eof).  Blocking semantics by polling, as
+    // there is no waitable object for file growth here.
+    for (;;) {
+      ::SetFilePointer(e.pipe_in, static_cast<int32_t>(e.pipe_offset),
+                       nullptr, FILE_BEGIN);
+      DWORD got = 0;
+      if (!::ReadFile(e.pipe_in, buf, static_cast<DWORD>(count), &got,
+                      nullptr))
+        return {0, last_errno()};
+      if (got > 0) {
+        e.pipe_offset += got;
+        return {got, 0};
+      }
+      if (e.path != nullptr && pipe_marker_exists(e.path, ".in.eof"))
+        return {0, 0}; // EOF
+      if (e.nonblock)
+        return {0, EAGAIN};
+      ::Sleep(25);
+    }
+  }
   if (e.kind == FdKind::SOCKET) {
     if (__wince_socket_read == nullptr)
       return {0, EBADF};
@@ -1281,6 +1385,26 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
     return {0, EBADF};
   if (!buffer_accessible(buf, count, /*writable=*/false))
     return {0, EFAULT};
+  if (e.kind == FdKind::PIPE_FILE) {
+    // Append to <base>.out synchronously; the parent proxy
+    // tails it into the pipe socket.
+    ::SetFilePointer(e.handle, 0, nullptr, FILE_END);
+    size_t done = 0;
+    while (done < count) {
+      DWORD put = 0;
+      if (!::WriteFile(e.handle, static_cast<const char *>(buf) + done,
+                       static_cast<DWORD>(count - done), &put,
+                       nullptr)) {
+        if (done > 0)
+          break;
+        return {0, last_errno()};
+      }
+      if (put == 0)
+        return done > 0 ? IoResult{done, 0} : IoResult{0, ENOSPC};
+      done += put;
+    }
+    return {done, 0};
+  }
   if (e.kind == FdKind::SOCKET && e.shutdown_wr)
     return {0, EPIPE};
   if (e.kind == FdKind::SOCKET) {
@@ -1673,6 +1797,71 @@ ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock) {
   fd_table[fd].readable = true;
   fd_table[fd].writable = true;
   return fd;
+}
+
+ErrorOr<int> fd_alloc_pipe_file(const char *base) {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return Error(EMFILE);
+  char in_path[MAX_PATH_UTF8], out_path[MAX_PATH_UTF8],
+      alive_path[MAX_PATH_UTF8];
+  if (!pipe_path_into(in_path, sizeof(in_path), base, ".in") ||
+      !pipe_path_into(out_path, sizeof(out_path), base, ".out") ||
+      !pipe_path_into(alive_path, sizeof(alive_path), base, ".alive"))
+    return Error(ENAMETOOLONG);
+  HANDLE in_handle = pipe_open_raw(in_path, GENERIC_READ);
+  HANDLE out_handle = pipe_open_raw(out_path, GENERIC_WRITE);
+  HANDLE alive_handle = pipe_open_raw(alive_path, GENERIC_WRITE);
+  char *copy = str_dup(base);
+  if (in_handle == INVALID_HANDLE_VALUE ||
+      out_handle == INVALID_HANDLE_VALUE || copy == nullptr) {
+    if (in_handle != INVALID_HANDLE_VALUE)
+      ::CloseHandle(in_handle);
+    if (out_handle != INVALID_HANDLE_VALUE)
+      ::CloseHandle(out_handle);
+    if (alive_handle != INVALID_HANDLE_VALUE)
+      ::CloseHandle(alive_handle);
+    heap_free(copy);
+    return Error(EIO);
+  }
+  clear_entry(fd_table[fd]);
+  fd_table[fd].kind = FdKind::PIPE_FILE;
+  fd_table[fd].handle = out_handle;
+  fd_table[fd].pipe_in = in_handle;
+  fd_table[fd].pipe_offset = 0;
+  fd_table[fd].path = copy;
+  fd_table[fd].flags = O_RDWR_V;
+  fd_table[fd].readable = true;
+  fd_table[fd].writable = true;
+  if (alive_handle != INVALID_HANDLE_VALUE) {
+    auto *beat =
+        static_cast<PipeHeartbeat *>(heap_alloc(sizeof(PipeHeartbeat)));
+    if (beat != nullptr) {
+      beat->alive = alive_handle;
+      HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
+                                     &pipe_heartbeat_thread, beat, 0,
+                                     nullptr);
+      if (thread != nullptr)
+        ::CloseHandle(thread);
+      // On thread failure the heartbeat simply never beats;
+      // the parent's 10s death detection would then deliver
+      // EOF early -- only reachable under resource exhaustion.
+    }
+  }
+  return fd;
+}
+
+bool fd_pipe_ready(int fd, bool write) {
+  if (!fd_is_open(fd) || fd_table[fd].kind != FdKind::PIPE_FILE)
+    return false;
+  if (write)
+    return fd_table[fd].writable;
+  FdEntry &e = fd_table[fd];
+  DWORD size = ::SetFilePointer(e.pipe_in, 0, nullptr, FILE_END);
+  if (size != INVALID_SET_FILE_POINTER &&
+      static_cast<int64_t>(size) > e.pipe_offset)
+    return true;
+  return e.path != nullptr && pipe_marker_exists(e.path, ".in.eof");
 }
 
 ErrorOr<uintptr_t> fd_socket(int fd) {

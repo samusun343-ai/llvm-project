@@ -1918,6 +1918,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
 
   int nonsocket_ready = 0;
   int ext_want = 0;
+  int pipe_want = 0;
   int socket_want[3] = {0, 0, 0};
   for (int fd = 0; fd < nfds; ++fd) {
     int want[3] = {FD_ISSET(fd, &in_read), FD_ISSET(fd, &in_write),
@@ -1933,6 +1934,12 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       ext_want = 1;
       continue;
     }
+    if (kind == FdKind::PIPE_FILE) {
+      // Spawn pipe proxy end: readiness is file growth / EOF
+      // marker, checked in the polling path (fd_pipe_ready).
+      pipe_want = 1;
+      continue;
+    }
     if (kind != FdKind::SOCKET) {
       nonsocket_ready = 1;
       continue;
@@ -1944,7 +1951,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   if (have_sockets && ensure_ws() != 0)
     return -1;
 
-  if (!have_sockets && !nonsocket_ready && !ext_want) {
+  if (!have_sockets && !nonsocket_ready && !ext_want && !pipe_want) {
     /* Pure sleep (nfds == 0 or empty sets). */
     if (timeout == nullptr) {
       for (;;)
@@ -1964,7 +1971,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   for (int fd = 0; fd < nfds; ++fd) {
     FdKind kind = fd_kind(fd);
     if (kind == FdKind::SOCKET || kind == FdKind::FREE ||
-        kind == FdKind::EXT)
+        kind == FdKind::EXT || kind == FdKind::PIPE_FILE)
       continue;
     if (FD_ISSET(fd, &in_read) && readfds != nullptr) {
       FD_SET(fd, readfds);
@@ -1975,7 +1982,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       ++count;
     }
   }
-  if (!have_sockets && !ext_want)
+  if (!have_sockets && !ext_want && !pipe_want)
     return count;
   if (count > 0 && nonsocket_ready)
     return count; // a regular file is ready now; do not block
@@ -1983,7 +1990,7 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   int fits_device = socket_want[0] <= WINCE_FD_SETSIZE &&
                     socket_want[1] <= WINCE_FD_SETSIZE &&
                     socket_want[2] <= WINCE_FD_SETSIZE;
-  if (fits_device && !nonsocket_ready && !ext_want) {
+  if (fits_device && !nonsocket_ready && !ext_want && !pipe_want) {
     /* Fast path: one blocking ws2 select, as before. */
     WINCE_FD_SET ws[3];
     for (int side = 0; side < 3; ++side) {
@@ -2029,6 +2036,22 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     budget_ms = (int64_t)timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
   DWORD start_tick = GetTickCount();
   for (;;) {
+    if (pipe_want) {
+      for (int fd = 0; fd < nfds; ++fd) {
+        if (fd_kind(fd) != FdKind::PIPE_FILE)
+          continue;
+        if (FD_ISSET(fd, &in_read) && readfds != nullptr &&
+            !FD_ISSET(fd, readfds) && fd_pipe_ready(fd, false)) {
+          FD_SET(fd, readfds);
+          ++count;
+        }
+        if (FD_ISSET(fd, &in_write) && writefds != nullptr &&
+            !FD_ISSET(fd, writefds) && fd_pipe_ready(fd, true)) {
+          FD_SET(fd, writefds);
+          ++count;
+        }
+      }
+    }
     if (ext_want && __wince_ext_ready_fd != nullptr) {
       for (int fd = 0; fd < nfds; ++fd) {
         if (fd_kind(fd) != FdKind::EXT)

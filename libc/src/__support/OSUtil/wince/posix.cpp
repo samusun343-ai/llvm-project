@@ -380,7 +380,10 @@ int stat_fd(int fd, StatResult *out) {
   // types (S_IFSOCK for sockets, S_IFCHR otherwise), size 0.
   WINCE_FILETIME zero{0, 0};
   fill_stat(out, 0, zero, zero, zero, 0, 0, 0, 1);
-  out->mode = (fd_kind(fd) == FdKind::SOCKET ? S_IFSOCK_V : S_IFCHR_V) |
+  out->mode = (fd_kind(fd) == FdKind::SOCKET
+                   ? S_IFSOCK_V
+                   : fd_kind(fd) == FdKind::PIPE_FILE ? S_IFIFO_V
+                                                      : S_IFCHR_V) |
               0620;
   out->ino = static_cast<uint64_t>(fd + 16);
   return 0;
