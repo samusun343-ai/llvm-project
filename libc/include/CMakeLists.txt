@@ -627,6 +627,7 @@ add_header_macro(
     .llvm-libc-types.struct_epoll_data
     .llvm-libc-types.sigset_t
     .llvm-libc-macros.sys_epoll_macros
+    .llvm-libc-types.struct_timespec
 )
 
 add_header_macro(
@@ -807,6 +808,7 @@ add_header_macro(
     .llvm-libc-macros.sys_resource_macros
     .llvm-libc-types.rlim_t
     .llvm-libc-types.struct_rlimit
+    .llvm-libc-types.struct_rusage
 )
 
 add_header_macro(
@@ -828,6 +830,7 @@ add_header_macro(
     .llvm-libc-types.blksize_t
     .llvm-libc-types.blkcnt_t
     .llvm-libc-types.struct_stat
+    .llvm-libc-types.struct_statx
 )
 
 add_header_macro(
@@ -887,6 +890,7 @@ add_header_macro(
     .llvm-libc-types.struct_msghdr
     .llvm-libc-types.struct_sockaddr
     .llvm-libc-types.struct_sockaddr_storage
+    .llvm-libc-types.struct_ucred
 )
 
 add_header_macro(
@@ -993,6 +997,8 @@ add_header_macro(
     .llvm-libc-types.pid_t
     .llvm-libc-types.struct_rusage
     .llvm-libc-types.siginfo_t
+    .llvm-libc-types.id_t
+    .llvm-libc-types.idtype_t
 )
 
 file(MAKE_DIRECTORY ${LIBC_INCLUDE_DIR}/net)
