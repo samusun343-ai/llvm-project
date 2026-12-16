@@ -769,6 +769,7 @@ add_header_macro(
   sys/prctl.h
   DEPENDS
     .llvm_libc_common_h
+    .llvm-libc-macros.sys_prctl_macros
 )
 
 add_header_macro(
