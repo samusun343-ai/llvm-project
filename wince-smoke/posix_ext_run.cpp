@@ -167,12 +167,8 @@ int main(int argc, char **argv) {
     if (f < 0)
       return 2;
     auto stage = [&](const char *text) {
-      // No fsync here: parent and child fsyncing SD files
-      // concurrently wedges the storage path on device
-      // (measured: child stops after getpid, parent poll
-      // progress never lands).  Plain writes still reached
-      // the card in every run; close() commits.
       write(f, text, std::strlen(text));
+      fsync(f);
     };
     stage("stage open\n");
     char cwd_buf[512] = {};
@@ -188,8 +184,23 @@ int main(int argc, char **argv) {
     int my_pid = static_cast<int>(getpid());
     stage("stage after-pid\n");
     char line[1024];
-    std::snprintf(line, sizeof(line), "stage pid %d\n", my_pid);
-    stage(line);
+    {
+      char digits[16];
+      int nd = 0;
+      int v = my_pid;
+      if (v == 0)
+        digits[nd++] = '0';
+      while (v > 0) {
+        digits[nd++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      }
+      stage("stage pid ");
+      for (int i = nd - 1; i >= 0; --i) {
+        char ch[2] = {digits[i], '\0'};
+        stage(ch);
+      }
+      stage("\n");
+    }
     int my_ppid = static_cast<int>(getppid());
     stage("stage after-ppid\n");
     int my_pgid = static_cast<int>(getpgid(0));
@@ -762,11 +773,13 @@ int main(int argc, char **argv) {
       std::fprintf(out, "info stub environ %s\n", *e);
     std::fprintf(out, "info stub spawning identity child\n");
     std::fflush(out);
+    fsync(fileno(out));
     int rc = posix_spawn(&child, self_path, nullptr, nullptr, id_argv,
                          nullptr);
     std::fprintf(out, "info stub spawn rc=%d child=%d errno=%d\n", rc,
                  static_cast<int>(child), errno);
     std::fflush(out);
+    fsync(fileno(out));
     ok = ok && rc == 0 && child >= 1000 && child != getpid();
     int status = 0;
     // Bounded wait so a wedged child reports instead of hanging
@@ -781,12 +794,14 @@ int main(int argc, char **argv) {
         std::fprintf(out, "info stub poll %d waited=%d errno=%d\n", i + 1,
                      static_cast<int>(waited), errno);
         std::fflush(out);
+    fsync(fileno(out));
       }
       usleep(100000);
     }
     if (rc == 0 && waited == 0) {
       std::fprintf(out, "info stub identity child wedged, killing\n");
       std::fflush(out);
+    fsync(fileno(out));
       kill(child, SIGKILL);
       for (int i = 0; i < 100; ++i) {
         waited = waitpid(child, &status, WNOHANG);
@@ -797,6 +812,7 @@ int main(int argc, char **argv) {
       std::fprintf(out, "info stub after kill waited=%d status=%d\n",
                    static_cast<int>(waited), status);
       std::fflush(out);
+    fsync(fileno(out));
       ok = false;
     }
     ok = ok && waited == child && WIFEXITED(status) &&
@@ -1000,6 +1016,7 @@ int main(int argc, char **argv) {
       std::fprintf(out, "info base %s ok=%d errno=%d\n", name, cond ? 1 : 0,
                    errno);
       std::fflush(out);
+    fsync(fileno(out));
       ok = ok && cond;
     };
     // File fd -> borrowed handle -> detach -> adopt -> read back.
