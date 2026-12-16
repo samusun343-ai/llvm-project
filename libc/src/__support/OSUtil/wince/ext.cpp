@@ -958,6 +958,14 @@ int fd_ready_mask(int fd, int want) {
     return want & 1;
   case FdKind::DEBUG_OUT:
     return want & 2;
+  case FdKind::PIPE_FILE: {
+    int ready = 0;
+    if ((want & 1) && fd_pipe_ready(fd, false))
+      ready |= 1;
+    if ((want & 2) && fd_pipe_ready(fd, true))
+      ready |= 2;
+    return ready;
+  }
   case FdKind::SOCKET: {
     if (__wince_socket_poll_fd == nullptr)
       return want & 3;
