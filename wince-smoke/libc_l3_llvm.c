@@ -22,8 +22,9 @@
  * written by the first-registered atexit handler.
  *
  * Deliberately not asserted (stage limits, see design record):
- * socket fds (L5), pthread (L4), link/symlink success (ENOSYS by
- * design -- asserted as failure), cross-process locks.
+ * socket fds (L5), pthread (L4), cross-process locks.
+ * link/symlink are marker-emulated (no FS links) and asserted as
+ * success with content/readlink round-trips in check_misc.
  *===----------------------------------------------------------------------===*/
 
 #include <dirent.h>
@@ -501,12 +502,31 @@ static void check_misc(void) {
     goto fail;
   if (getpid() == 0 || getuid() != 0 || geteuid() != 0 || getgid() != 0)
     goto fail;
-  errno = 0;
-  if (link(file_a, file_c) == 0 || errno != ENOSYS)
+  /* Marker-emulated links: hard link reads through, symlink
+   * readlink returns the stored target, plain file is EINVAL. */
+  unlink(file_c);
+  if (link(file_a, file_c) != 0)
     goto fail;
-  errno = 0;
-  if (symlink(file_a, file_c) == 0 || errno != ENOSYS)
+  {
+    int lfd = open(file_c, O_RDONLY);
+    char lbuf[16] = {0};
+    int lok = lfd >= 0 && read(lfd, lbuf, sizeof(lbuf) - 1) > 0 &&
+              strstr(lbuf, "hello") != NULL;
+    if (lfd >= 0)
+      close(lfd);
+    if (!lok || unlink(file_c) != 0)
+      goto fail;
+  }
+  if (symlink(file_a, file_c) != 0)
     goto fail;
+  {
+    ssize_t n = readlink(file_c, buf, sizeof(buf) - 1);
+    if (n <= 0)
+      goto fail;
+    buf[n] = '\0';
+    if (strstr(buf, "a.txt") == NULL || unlink(file_c) != 0)
+      goto fail;
+  }
   errno = 0;
   if (readlink(file_a, buf, sizeof(buf)) != -1 || errno != EINVAL)
     goto fail;
