@@ -354,17 +354,17 @@ struct sock_state {
   uint32_t snd_ms;
   int nonblock;
   // AF_UNIX synthesis + ancillary data.
-  int family = 0; // AF_INET/AF_INET6/AF_UNIX once known
-  int type = 0;
-  char *bound_path = nullptr;  // sun_path as given (abstract: name)
-  char *peer_path = nullptr;
-  char *marker_path = nullptr; // resolved marker file, when bound
-  bool abstract_name = false;
-  bool connected = false;
-  bool passcred = false;
-  WINCE_SOCKET peer_sock = WINCE_INVALID_SOCKET; // same-process peer
-  ScmBatch *scm_head = nullptr;
-  ScmBatch *scm_tail = nullptr;
+  int family; // AF_INET/AF_INET6/AF_UNIX once known
+  int type;
+  char *bound_path;  // sun_path as given (abstract: name)
+  char *peer_path;
+  char *marker_path; // resolved marker file, when bound
+  bool abstract_name;
+  bool connected;
+  bool passcred;
+  WINCE_SOCKET peer_sock; // same-process peer, INVALID when none
+  ScmBatch *scm_head;
+  ScmBatch *scm_tail;
 };
 static struct sock_state sock_states[SOCK_STATE_MAX];
 static volatile int32_t sock_states_lock;
@@ -397,7 +397,8 @@ static struct sock_state *sock_state_of(WINCE_SOCKET s, int create) {
   }
   if (!create || free_slot == nullptr)
     return nullptr;
-  *free_slot = sock_state{};
+  __builtin_memset(free_slot, 0, sizeof(*free_slot));
+  free_slot->peer_sock = WINCE_INVALID_SOCKET;
   free_slot->sock = s;
   return free_slot;
 }
