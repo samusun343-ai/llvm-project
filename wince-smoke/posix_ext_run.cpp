@@ -888,7 +888,7 @@ int main(int argc, char **argv) {
     // identity spawn above.
     ok = ok && system(nullptr) != 0;
     char command[1400];
-    int status = system("echo shell-out > shell-out.txt");
+    status = system("echo shell-out > shell-out.txt");
     ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
     char shell_buf[256] = {};
     int shell_fd = open("shell-out.txt", O_RDONLY);
