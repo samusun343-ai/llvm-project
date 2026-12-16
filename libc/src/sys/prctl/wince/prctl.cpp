@@ -8,15 +8,12 @@
 //
 // POSIX extension surface: thin entrypoint over the WinCE OS
 // layer (src/__support/OSUtil/wince/ext.cpp), which carries the
-// emulation semantics and their stated limits.  prctl is variadic
-// in the public header; the trailing arguments are read as
-// unsigned long, matching the Linux calling convention.
+// emulation semantics and their stated limits.
 
 #include "src/sys/prctl/prctl.h"
 
-#include <stdarg.h>
-
 #include "hdr/errno_macros.h"
+#include <stdarg.h>
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
