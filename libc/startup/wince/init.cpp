@@ -33,6 +33,7 @@
 #include "hdr/types/FILE.h"
 #include "src/__support/File/file.h"
 #include "src/__support/OSUtil/wince/fd.h"
+#include "src/__support/OSUtil/wince/process.h"
 #include "src/__support/macros/config.h"
 
 extern "C" {
@@ -45,6 +46,14 @@ void __cxa_finalize(void *dso);
 extern void __wince_pthread_init_main(void) __attribute__((weak));
 // Weak: only present when the socket layer is linked in.
 extern void __wince_socket_fini(void) __attribute__((weak));
+// Weak: set by crt argv.c when this process was spawned with a
+// descriptor (posix_spawn cwd/env/stdio); absent in DLL images.
+extern const char *__wince_spawn_desc_path __attribute__((weak));
+// Weak: TMPDIR seeding below should not pull the environment
+// manager into programs that never touch it.
+extern char *getenv(const char *name) noexcept __attribute__((weak));
+extern int setenv(const char *name, const char *value, int overwrite) noexcept
+    __attribute__((weak));
 
 // Std streams, weak so a program that never references stdio does
 // not pull them in just for the flush handler.
@@ -111,6 +120,30 @@ extern "C" void __wince_libc_init(const char *module_path_utf8) {
   // malloc, it would recurse.
   (void)*__llvm_libc_errno();
   LIBC_NAMESPACE::wince::fd_init(module_path_utf8);
+  // posix_spawn child setup (cwd/env/stdio from the descriptor
+  // crt0 stripped from argv) must land before static initialisers
+  // or main observe any of them.  Strong reference on purpose:
+  // a child that never spawns still needs its own stdio applied.
+  if (&__wince_spawn_desc_path != nullptr &&
+      __wince_spawn_desc_path != nullptr)
+    LIBC_NAMESPACE::wince::proc_apply_spawn_descriptor(
+        __wince_spawn_desc_path);
+  // Seed TMPDIR from the OS temp path so temp_dir() consumers
+  // (Rust std falls back to /tmp, which does not exist here) get
+  // a real directory.  A descriptor-provided TMPDIR wins.
+  if (&getenv != nullptr && &setenv != nullptr &&
+      getenv("TMPDIR") == nullptr) {
+    LIBC_NAMESPACE::wince::WCHAR wide_temp[256];
+    LIBC_NAMESPACE::wince::DWORD got = GetTempPathW(256, wide_temp);
+    if (got > 0 && got < 256) {
+      char temp_utf8[512];
+      __wince_utf16_to_utf8(temp_utf8, sizeof(temp_utf8), wide_temp);
+      for (char *c = temp_utf8; *c != '\0'; ++c)
+        if (*c == '\\')
+          *c = '/';
+      setenv("TMPDIR", temp_utf8, 0);
+    }
+  }
   // First registered, so it runs last: user atexit handlers may
   // still write to stdio.
   __cxa_atexit(&flush_stdio, nullptr, nullptr);

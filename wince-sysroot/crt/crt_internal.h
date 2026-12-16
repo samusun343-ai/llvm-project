@@ -69,6 +69,13 @@ __attribute__((noreturn)) void __wince_exit_process(int code);
 int __wince_build_argv(int *argc_out, char ***argv_out, char *module_path_utf8,
                        size_t module_path_cap);
 
+/* Spawn descriptor path, set by __wince_build_argv when the last
+ * command-line token is --wince-spawn-desc=<path> (the token is
+ * removed from argv).  __wince_libc_init applies and deletes the
+ * descriptor (cwd/env/stdio for posix_spawn children; see
+ * libc process.h).  NULL for a normally launched process. */
+extern const char *__wince_spawn_desc_path;
+
 /* Environment: WinCE has no environment block. The library keeps an
  * initially-empty table; environ points at it. */
 extern char **environ;

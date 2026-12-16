@@ -30,6 +30,8 @@
 
 #define MAX_MODULE_PATH_UNITS 1024
 
+const char *__wince_spawn_desc_path = NULL;
+
 /* Split a UTF-16 command line in place into tokens. The buffer is
  * rewritten (quotes/backslash escapes removed, NULs inserted) and
  * token pointers are stored into tokens[] (capacity max_tokens).
@@ -144,6 +146,21 @@ int __wince_build_argv(int *argc_out, char ***argv_out, char *module_path_utf8,
     if (argv[argc] == NULL)
       goto oom;
     ++argc;
+  }
+  /* Spawn descriptor trailer: posix_spawn appends
+   * --wince-spawn-desc=<path> as the last token when the child
+   * needs cwd/env/stdio setup (there is no OS channel for those
+   * on CE).  Strip it from argv and hand the path to libc init. */
+  if (argc > 1) {
+    static const char prefix[] = "--wince-spawn-desc=";
+    const char *last = argv[argc - 1];
+    size_t i = 0;
+    while (prefix[i] != '\0' && last[i] == prefix[i])
+      ++i;
+    if (prefix[i] == '\0' && last[i] != '\0') {
+      __wince_spawn_desc_path = last + i;
+      argv[--argc] = NULL;
+    }
   }
   argv[argc] = NULL;
   free(copy);
