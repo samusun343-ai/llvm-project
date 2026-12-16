@@ -116,6 +116,11 @@ bool grow_arena(size_t min_block) {
 void *alloc_locked(size_t size, size_t alignment) {
   if (size == 0)
     size = 1;
+  // Reject sizes whose block arithmetic would wrap (e.g. SIZE_MAX):
+  // needed() adds header, alignment padding, footer and round-up.
+  if (alignment > static_cast<size_t>(-1) / 2 ||
+      size > static_cast<size_t>(-1) - alignment - 64)
+    return nullptr;
   size_t want = needed(size, alignment);
 
   if (want > LARGE_THRESHOLD && alignment <= 4096) {
