@@ -1897,6 +1897,27 @@ int socket_poll_fd(int fd, int events) {
   return revents;
 }
 
+// PIPE_FILE readiness for select/poll (spawn pipe proxy ends).
+int mark_ready_pipes(int nfds, const fd_set *in_read, const fd_set *in_write,
+                     fd_set *readfds, fd_set *writefds) {
+  int count = 0;
+  for (int fd = 0; fd < nfds; ++fd) {
+    if (fd_kind(fd) != FdKind::PIPE_FILE)
+      continue;
+    if (FD_ISSET(fd, in_read) && readfds != nullptr &&
+        !FD_ISSET(fd, readfds) && fd_pipe_ready(fd, false)) {
+      FD_SET(fd, readfds);
+      ++count;
+    }
+    if (FD_ISSET(fd, in_write) && writefds != nullptr &&
+        !FD_ISSET(fd, writefds) && fd_pipe_ready(fd, true)) {
+      FD_SET(fd, writefds);
+      ++count;
+    }
+  }
+  return count;
+}
+
 int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
            struct timeval *timeout) {
   if (nfds < 0 || nfds > FD_SETSIZE) {
@@ -2036,22 +2057,8 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
     budget_ms = (int64_t)timeout->tv_sec * 1000 + timeout->tv_usec / 1000;
   DWORD start_tick = GetTickCount();
   for (;;) {
-    if (pipe_want) {
-      for (int fd = 0; fd < nfds; ++fd) {
-        if (fd_kind(fd) != FdKind::PIPE_FILE)
-          continue;
-        if (FD_ISSET(fd, &in_read) && readfds != nullptr &&
-            !FD_ISSET(fd, readfds) && fd_pipe_ready(fd, false)) {
-          FD_SET(fd, readfds);
-          ++count;
-        }
-        if (FD_ISSET(fd, &in_write) && writefds != nullptr &&
-            !FD_ISSET(fd, writefds) && fd_pipe_ready(fd, true)) {
-          FD_SET(fd, writefds);
-          ++count;
-        }
-      }
-    }
+    if (pipe_want)
+      count += mark_ready_pipes(nfds, &in_read, &in_write, readfds, writefds);
     if (ext_want && __wince_ext_ready_fd != nullptr) {
       for (int fd = 0; fd < nfds; ++fd) {
         if (fd_kind(fd) != FdKind::EXT)
