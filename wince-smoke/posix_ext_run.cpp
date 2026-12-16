@@ -364,10 +364,15 @@ int main(int argc, char **argv) {
   {
     unlink("fifo1");
     bool ok = mkfifo("fifo1", 0644) == 0;
+    std::fprintf(out, "info mkfifo create ok=%d errno=%d\n", ok, errno);
     struct stat st {};
     ok = ok && stat("fifo1", &st) == 0 && S_ISFIFO(st.st_mode);
+    std::fprintf(out, "info mkfifo stat ok=%d mode=0%o errno=%d\n", ok,
+                 st.st_mode, errno);
     int reader = open("fifo1", O_RDONLY | O_NONBLOCK);
+    std::fprintf(out, "info mkfifo reader=%d errno=%d\n", reader, errno);
     int writer = open("fifo1", O_WRONLY | O_NONBLOCK);
+    std::fprintf(out, "info mkfifo writer=%d errno=%d\n", writer, errno);
     ok = ok && reader >= 0 && writer >= 0;
     ok = ok && write(writer, "fifo-data", 9) == 9 &&
          read_equals(reader, "fifo-data");
@@ -438,7 +443,8 @@ int main(int argc, char **argv) {
     int rc = dladdr(reinterpret_cast<void *>(&main), &info);
     bool ok = rc != 0 && info.dli_fbase != nullptr &&
               info.dli_fname != nullptr;
-    std::fprintf(out, "info dladdr fname=%s sname=%s\n",
+    std::fprintf(out, "info dladdr rc=%d fbase=%p fname=%s sname=%s\n", rc,
+                 info.dli_fbase,
                  info.dli_fname != nullptr ? info.dli_fname : "(null)",
                  info.dli_sname != nullptr ? info.dli_sname : "(null)");
     check(CHK_DLADDR, ok, "dladdr");
@@ -463,13 +469,18 @@ int main(int argc, char **argv) {
     char command[640];
     std::snprintf(command, sizeof(command), "%s child-echo", self_path);
     int status = system(command);
+    std::fprintf(out, "info system status=%d errno=%d self=%s\n", status,
+                 errno, self_path);
     ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 7;
     FILE *pipe = popen(command, "r");
     char buf[128] = {};
     ok = ok && pipe != nullptr &&
          std::fgets(buf, sizeof(buf), pipe) != nullptr &&
          std::strstr(buf, "child-echo-output") != nullptr;
+    std::fprintf(out, "info popen pipe=%p buf=%s errno=%d\n",
+                 static_cast<void *>(pipe), buf, errno);
     int pstatus = pipe != nullptr ? pclose(pipe) : -1;
+    std::fprintf(out, "info pclose status=%d errno=%d\n", pstatus, errno);
     ok = ok && WIFEXITED(pstatus) && WEXITSTATUS(pstatus) == 7;
     check(CHK_SYSTEM, ok, "system+popen");
   }
@@ -545,6 +556,8 @@ int main(int argc, char **argv) {
     write_file("b.txt", "bb");
     struct dirent **list = nullptr;
     int n = scandir(".", &list, nullptr, alphasort);
+    std::fprintf(out, "info misc clearenv/scandir ok=%d n=%d errno=%d\n", ok,
+                 n, errno);
     ok = ok && n >= 2;
     if (n >= 0) {
       for (int i = 0; i < n; ++i)
@@ -555,11 +568,15 @@ int main(int argc, char **argv) {
     ok = ok && aligned != nullptr &&
          (reinterpret_cast<uintptr_t>(aligned) % 256) == 0;
     std::free(aligned);
+    std::fprintf(out, "info misc memalign ok=%d aligned=%p errno=%d\n", ok,
+                 aligned, errno);
     ok = ok && arc4random_uniform(10) < 10;
     int in = open("b.txt", O_RDONLY);
     int out_fd = open("copy.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     ssize_t copied = copy_file_range(in, nullptr, out_fd, nullptr, 16, 0);
     ok = ok && copied == 2;
+    std::fprintf(out, "info misc copy ok=%d copied=%d errno=%d\n", ok,
+                 static_cast<int>(copied), errno);
     close(in);
     close(out_fd);
     int shm = shm_open("/posix-ext-shm", O_RDWR | O_CREAT, 0644);
@@ -567,16 +584,21 @@ int main(int argc, char **argv) {
          write(shm, "shm", 3) == 3;
     if (shm >= 0)
       close(shm);
+    std::fprintf(out, "info misc shm ok=%d shm=%d errno=%d\n", ok, shm,
+                 errno);
     shm_unlink("/posix-ext-shm");
     int memfd = memfd_create("posix-ext", 0);
     ok = ok && memfd >= 0 && write(memfd, "mem", 3) == 3;
     if (memfd >= 0)
       close(memfd);
+    std::fprintf(out, "info misc memfd ok=%d memfd=%d errno=%d\n", ok,
+                 memfd, errno);
     struct ifaddrs *ifaddr = nullptr;
     ok = ok && getifaddrs(&ifaddr) == 0 && ifaddr != nullptr &&
          if_nametoindex("lo") == 1;
     if (ifaddr != nullptr)
       freeifaddrs(ifaddr);
+    std::fprintf(out, "info misc ifaddrs ok=%d errno=%d\n", ok, errno);
     write_file("link-target.txt", "linked");
     ok = ok && symlink("link-target.txt", "link1") == 0;
     char link_buf[128] = {};
@@ -593,6 +615,7 @@ int main(int argc, char **argv) {
     ok = ok && hard_fd >= 0 && read_equals(hard_fd, "linked");
     if (hard_fd >= 0)
       close(hard_fd);
+    std::fprintf(out, "info misc symlink/link ok=%d errno=%d\n", ok, errno);
     unlink("link1");
     unlink("hard1");
     unlink("link-target.txt");

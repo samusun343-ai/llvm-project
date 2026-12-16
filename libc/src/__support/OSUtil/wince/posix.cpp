@@ -652,15 +652,27 @@ int dl_addr(const void *addr, DlAddrResult *out) {
     return EINVAL;
   *out = DlAddrResult{};
   MEMORY_BASIC_INFORMATION info;
-  if (::VirtualQuery(addr, &info, sizeof(info)) == 0 ||
-      info.allocation_base == nullptr || info.state != MEM_COMMIT)
+  const unsigned char *base = nullptr;
+  if (::VirtualQuery(addr, &info, sizeof(info)) != 0 &&
+      info.allocation_base != nullptr)
+    base = static_cast<const unsigned char *>(info.allocation_base);
+  // WinCE allocation_base is the process slot base, not always the
+  // image base; fall back to the main module handle when the MZ
+  // signature is not there (measured: dladdr(&main) failed).
+  if (base == nullptr || !buffer_accessible(base, 64, false) ||
+      base[0] != 'M' || base[1] != 'Z') {
+    void *module = ::GetModuleHandleW(nullptr);
+    if (module == nullptr)
+      return ENOENT;
+    base = static_cast<const unsigned char *>(module);
+    if (!buffer_accessible(base, 64, false) || base[0] != 'M' ||
+        base[1] != 'Z')
+      return ENOENT;
+  }
+  if (static_cast<const unsigned char *>(addr) < base)
     return ENOENT;
-  const auto *base = static_cast<const unsigned char *>(info.allocation_base);
   uintptr_t target_rva = static_cast<uintptr_t>(
       static_cast<const unsigned char *>(addr) - base);
-  // DOS header: 'MZ', e_lfanew at 0x3c.
-  if (!buffer_accessible(base, 64, false) || base[0] != 'M' || base[1] != 'Z')
-    return ENOENT;
   uint32_t pe_off = read_u32(base + 0x3c);
   if (pe_off > 0x100000 || !buffer_accessible(base + pe_off, 24 + 96, false))
     return ENOENT;
