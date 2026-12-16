@@ -57,11 +57,19 @@ class Function(Symbol):
             assert type_string
             # Split into words at nonidentifier characters (`*`, `[`, etc.),
             # filter out keywords and numbers, and then rejoin with "_".
-            return "_".join(
-                word
-                for word in NONIDENTIFIER.split(type_string)
-                if word and not word.isdecimal() and word not in KEYWORDS
-            )
+            # Dedupe repeated words: a function-pointer argument that
+            # mentions the same struct twice (scandir's comparator)
+            # still names one type header.
+            words = []
+            for word in NONIDENTIFIER.split(type_string):
+                if (
+                    word
+                    and not word.isdecimal()
+                    and word not in KEYWORDS
+                    and word not in words
+                ):
+                    words.append(word)
+            return "_".join(words)
 
         all_types = [self.return_type] + self.arguments
         return {
