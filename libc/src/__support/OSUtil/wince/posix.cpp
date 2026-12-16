@@ -692,8 +692,12 @@ int dl_addr(const void *addr, DlAddrResult *out) {
         // Headers are not mapped at the slot base on this device
         // (measured: main at 0x11000, no MZ at 0x10000).  Fall
         // back to parsing the main module file: fname from
-        // GetModuleFileNameW, fbase the 64KiB slot base, sname
-        // from the file export table.  Main module only; other
+        // GetModuleFileNameW, sname from the file export table.
+        // fbase is NOT the 64KiB slot base: allocation_base is a
+        // slot-chunk base (measured 2026-12-16: exe text spans
+        // slots 0x10000..0x70000), so the image base is found by
+        // scanning down in 64KiB steps and verifying the .text
+        // bytes against the file.  Main module only; other
         // modules still need the in-memory path above.
         WCHAR wide[512];
         DWORD got = ::GetModuleFileNameW(nullptr, wide, 512);
@@ -740,6 +744,52 @@ int dl_addr(const void *addr, DlAddrResult *out) {
                 }
                 return rva < read_got ? static_cast<int64_t>(rva) : -1;
               };
+              // Recover the true image base (see above): scan
+              // down from the slot base, verifying .text bytes.
+              uintptr_t image_base = slot;
+              {
+                uint32_t size_of_image = read_u32(opt + 56);
+                uint32_t text_va = 0, text_vsize = 0, text_raw = 0;
+                for (uint16_t i = 0; i < num_sec; ++i) {
+                  const unsigned char *sh = sec + i * 40;
+                  if (sh + 40 > img + read_got)
+                    break;
+                  if (sh[0] == '.' && sh[1] == 't' && sh[2] == 'e' &&
+                      sh[3] == 'x' && sh[4] == 't' && sh[5] == 0) {
+                    text_vsize = read_u32(sh + 8);
+                    text_va = read_u32(sh + 12);
+                    text_raw = read_u32(sh + 20);
+                  }
+                }
+                uintptr_t addr_v = reinterpret_cast<uintptr_t>(addr);
+                if (text_va != 0 && text_raw + 16 <= read_got &&
+                    size_of_image != 0) {
+                  for (uintptr_t cand = slot; cand >= 0x10000;
+                       cand -= 0x10000) {
+                    if (addr_v < cand || addr_v - cand >= size_of_image)
+                      break;
+                    uintptr_t off = addr_v - cand;
+                    if (off < text_va || off - text_va >= text_vsize)
+                      continue;
+                    const unsigned char *mem =
+                        reinterpret_cast<const unsigned char *>(
+                            cand + text_va);
+                    MEMORY_BASIC_INFORMATION minfo;
+                    if (::VirtualQuery(mem, &minfo, sizeof(minfo)) == 0 ||
+                        minfo.type != 0x1000000u /* MEM_IMAGE */)
+                      continue;
+                    bool matched = true;
+                    for (int i = 0; i < 16; ++i)
+                      if (mem[i] != img[text_raw + i])
+                        matched = false;
+                    if (matched) {
+                      image_base = cand;
+                      break;
+                    }
+                  }
+                }
+              }
+              out->fbase = reinterpret_cast<void *>(image_base);
               int64_t exp_off = export_rva != 0 ? rva_off(export_rva) : -1;
               if (exp_off >= 0 && exp_off + 40 <= read_got) {
                 const unsigned char *exp = img + exp_off;
@@ -749,7 +799,7 @@ int dl_addr(const void *addr, DlAddrResult *out) {
                 uint32_t names_rva = read_u32(exp + 32);
                 uint32_t ords_rva = read_u32(exp + 36);
                 uint32_t target_rva = static_cast<uint32_t>(
-                    reinterpret_cast<uintptr_t>(addr) - slot);
+                    reinterpret_cast<uintptr_t>(addr) - image_base);
                 uint32_t best = 0;
                 int32_t best_idx = -1;
                 int64_t funcs_off = rva_off(funcs_rva);
@@ -766,7 +816,7 @@ int dl_addr(const void *addr, DlAddrResult *out) {
                   }
                 }
                 if (best_idx >= 0) {
-                  out->saddr = reinterpret_cast<void *>(slot + best);
+                  out->saddr = reinterpret_cast<void *>(image_base + best);
                   int64_t names_off = rva_off(names_rva);
                   int64_t ords_off = rva_off(ords_rva);
                   if (names_off >= 0 && ords_off >= 0) {

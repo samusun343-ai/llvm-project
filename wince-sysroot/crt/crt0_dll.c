@@ -421,70 +421,71 @@ static void *hub_verify_exe_base(uintptr_t alloc_base, uintptr_t candidate) {
   hub_last_fn_word = 0;
   if (!hub_parse_exe_file())
     return NULL;
-  uintptr_t off = candidate - alloc_base;
-  if (off < hub_exe_text_va ||
-      off - hub_exe_text_va >= hub_exe_text_vsize)
-    return NULL;
-  __wince_unwind_hub_debug[29]++;
-  uintptr_t fn_addr = alloc_base + hub_exe_fn_rva;
-  WINCE_MEMORY_BASIC_INFORMATION info;
-  if (VirtualQuery((const void *)fn_addr, &info, sizeof(info)) == 0 ||
-      (uintptr_t)info.allocation_base != alloc_base)
-    return NULL;
-  if (info.type != 0x1000000u /* MEM_IMAGE */ &&
-      (info.state != 0x1000u /* MEM_COMMIT */ ||
-       (info.protect & 0x100u) != 0 /* PAGE_GUARD */ ||
-       ((info.protect & 0xFFu) != 0x02u /* READONLY */ &&
-        (info.protect & 0xFFu) != 0x04u /* READWRITE */ &&
-        (info.protect & 0xFFu) != 0x08u /* WRITECOPY */ &&
-        (info.protect & 0xFFu) != 0x20u /* EXECUTE_READ */ &&
-        (info.protect & 0xFFu) != 0x40u /* EXECUTE_READWRITE */ &&
-        (info.protect & 0xFFu) != 0x80u /* EXECUTE_WRITECOPY */))) {
-    __wince_unwind_hub_debug[83]++; /* guard rejects */
-    __wince_unwind_hub_debug[84] = (unsigned)info.type;
-    __wince_unwind_hub_debug[85] =
-        (unsigned)info.state | ((unsigned)info.protect << 20);
-    return NULL;
-  }
-  const unsigned char *mem = (const unsigned char *)fn_addr;
-  /* Record candidate + actual bytes at base+fn_rva at [33..37]:
-   * artifact41 found exactly one foreign base (0x90000, plausibly
-   * the exe itself in its slot) but the byte compare failed. */
-  __wince_unwind_hub_debug[33] = (unsigned)candidate;
-  {
-    WINCE_MEMORY_BASIC_INFORMATION ci;
-    if (VirtualQuery((const void *)candidate, &ci, sizeof(ci)) != 0) {
-      __wince_unwind_hub_debug[42] = (unsigned)(uintptr_t)ci.base_address;
-      __wince_unwind_hub_debug[43] = (unsigned)ci.region_size;
-      __wince_unwind_hub_debug[44] = (unsigned)ci.state;
-      __wince_unwind_hub_debug[45] = (unsigned)ci.protect;
-      __wince_unwind_hub_debug[46] = (unsigned)ci.type;
+  /* WinCE allocation_base is a 64KiB slot-chunk base, not the image
+   * base (measured 2026-12-16: exe text spans slots 0x10000..
+   * 0x70000, VirtualQuery(main).allocation_base=0x10000 but
+   * VirtualQuery(lang_start).allocation_base=0x30000 and the hub
+   * getter page reports 0x70000).  The old same-allocation check
+   * therefore rejected the real exe base on every attempt
+   * (debug[29]=48 tries, debug[30]=0 matches, hub_state stayed 0
+   * for a Rust exe).  Scan image-base candidates down from the
+   * slot base in 64KiB steps; the candidate must lie in the exe
+   * .text range relative to the candidate base, and the 16-byte
+   * getter compare is the protection against a wrong base. */
+  uintptr_t slot = alloc_base & ~(uintptr_t)0xffff;
+  for (uintptr_t base = slot; base >= 0x10000; base -= 0x10000) {
+    if (candidate < base)
+      break;
+    uintptr_t off = candidate - base;
+    if (off >= hub_exe_size)
+      break;
+    if (off < hub_exe_text_va ||
+        off - hub_exe_text_va >= hub_exe_text_vsize)
+      continue;
+    __wince_unwind_hub_debug[29]++;
+    uintptr_t fn_addr = base + hub_exe_fn_rva;
+    WINCE_MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery((const void *)fn_addr, &info, sizeof(info)) == 0)
+      continue;
+    if (info.type != 0x1000000u /* MEM_IMAGE */ &&
+        (info.state != 0x1000u /* MEM_COMMIT */ ||
+         (info.protect & 0x100u) != 0 /* PAGE_GUARD */ ||
+         ((info.protect & 0xFFu) != 0x02u /* READONLY */ &&
+          (info.protect & 0xFFu) != 0x04u /* READWRITE */ &&
+          (info.protect & 0xFFu) != 0x08u /* WRITECOPY */ &&
+          (info.protect & 0xFFu) != 0x20u /* EXECUTE_READ */ &&
+          (info.protect & 0xFFu) != 0x40u /* EXECUTE_READWRITE */ &&
+          (info.protect & 0xFFu) != 0x80u /* EXECUTE_WRITECOPY */))) {
+      __wince_unwind_hub_debug[83]++; /* guard rejects */
+      __wince_unwind_hub_debug[84] = (unsigned)info.type;
+      __wince_unwind_hub_debug[85] =
+          (unsigned)info.state | ((unsigned)info.protect << 20);
+      continue;
     }
-    WINCE_MEMORY_BASIC_INFORMATION fi;
-    if (VirtualQuery((const void *)fn_addr, &fi, sizeof(fi)) != 0) {
-      __wince_unwind_hub_debug[47] = (unsigned)(uintptr_t)fi.base_address;
-      __wince_unwind_hub_debug[48] = (unsigned)fi.region_size;
-      __wince_unwind_hub_debug[49] = (unsigned)fi.state;
-      __wince_unwind_hub_debug[50] = (unsigned)fi.protect;
-      __wince_unwind_hub_debug[51] = (unsigned)fi.type;
-    }
+    const unsigned char *mem = (const unsigned char *)fn_addr;
+    __wince_unwind_hub_debug[33] = (unsigned)candidate;
+    for (unsigned i = 0; i < 16; i += 4)
+      __wince_unwind_hub_debug[34 + i / 4] =
+          (unsigned)mem[i] | ((unsigned)mem[i + 1] << 8) |
+          ((unsigned)mem[i + 2] << 16) | ((unsigned)mem[i + 3] << 24);
+    for (unsigned i = 0; i < 16; i += 4)
+      __wince_unwind_hub_debug[38 + i / 4] =
+          (unsigned)hub_exe_fn_bytes[i] |
+          ((unsigned)hub_exe_fn_bytes[i + 1] << 8) |
+          ((unsigned)hub_exe_fn_bytes[i + 2] << 16) |
+          ((unsigned)hub_exe_fn_bytes[i + 3] << 24);
+    hub_last_fn_word = __wince_unwind_hub_debug[34];
+    unsigned matched = 1;
+    for (unsigned i = 0; i < sizeof(hub_exe_fn_bytes); ++i)
+      if (mem[i] != hub_exe_fn_bytes[i])
+        matched = 0;
+    if (!matched)
+      continue;
+    __wince_unwind_hub_debug[30]++;
+    __wince_unwind_hub_debug[90] = (unsigned)base;
+    return (void *)fn_addr;
   }
-  for (unsigned i = 0; i < 16; i += 4)
-    __wince_unwind_hub_debug[34 + i / 4] =
-        (unsigned)mem[i] | ((unsigned)mem[i + 1] << 8) |
-        ((unsigned)mem[i + 2] << 16) | ((unsigned)mem[i + 3] << 24);
-  for (unsigned i = 0; i < 16; i += 4)
-    __wince_unwind_hub_debug[38 + i / 4] =
-        (unsigned)hub_exe_fn_bytes[i] |
-        ((unsigned)hub_exe_fn_bytes[i + 1] << 8) |
-        ((unsigned)hub_exe_fn_bytes[i + 2] << 16) |
-        ((unsigned)hub_exe_fn_bytes[i + 3] << 24);
-  hub_last_fn_word = __wince_unwind_hub_debug[34];
-  for (unsigned i = 0; i < sizeof(hub_exe_fn_bytes); ++i)
-    if (mem[i] != hub_exe_fn_bytes[i])
-      return NULL;
-  __wince_unwind_hub_debug[30]++;
-  return (void *)fn_addr;
+  return NULL;
 }
 
 static void discover_hub(void) {
