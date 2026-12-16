@@ -65,6 +65,10 @@ RELOC = re.compile(r"^\s+([0-9a-f]+):\s+IMAGE_REL_")
 MEMBER = re.compile(r"^(?:.*\(([^()]+)\)|(.+)):\tfile format")
 SECTION = re.compile(r"^Disassembly of section (\S+):")
 BAD = re.compile(r"^(movw|movt)$|\.w$")
+# Pool word 0xfffff8xx decodes as ldr.w/str.w pc, [rN, #0xfff]:
+# a plain negative constant in the literal pool, never a real
+# instruction a compiler emits (loading pc with a 0xfff offset).
+POOL_PC = re.compile(r"^(ldr|str)\.w\s+pc, \[r\d+, #0xfff\]")
 
 
 def check(objdump, objcopy, path, allow):
@@ -118,6 +122,7 @@ def check(objdump, objcopy, path, allow):
             # compiler emits wide forms everywhere, including at
             # 4-aligned addresses, which still flag.
             if BAD.search(m.group(2)) and \
+                    not POOL_PC.search(line.split("\t", 1)[-1].strip()) and \
                     int(m.group(1), 16) % 4 == 0:
                 flagged.append((member, int(m.group(1), 16),
                                 line.strip()))
