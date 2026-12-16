@@ -22,5 +22,8 @@
 #define WIFEXITED(s) (WTERMSIG(s) == 0)
 #define WIFSIGNALED(s) (((s) & 0x7f) != 0 && ((s) & 0x7f) != 0x7f)
 #define WIFSTOPPED(s) (((s) & 0xff) == 0x7f)
+#define WCONTINUED 8
+#define WIFCONTINUED(s) ((s) == 0xffff)
+#define WCOREDUMP(s) ((s) & 0x80)
 
 #endif // LLVM_LIBC_MACROS_WINCE_SYS_WAIT_MACROS_H

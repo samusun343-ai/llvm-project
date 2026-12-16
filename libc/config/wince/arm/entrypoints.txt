@@ -80,7 +80,10 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.setjmp.sigsetjmp
     libc.src.setjmp.siglongjmp
 
-    # signal.h entrypoints (synchronous raise only)
+    # signal.h entrypoints (synchronous raise; kill/killpg over
+    # the spawn child registry)
+    libc.src.signal.kill
+    libc.src.signal.killpg
     libc.src.signal.signal
     libc.src.signal.raise
     libc.src.signal.sigaction
@@ -469,7 +472,25 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.sys.uio.preadv
     libc.src.sys.uio.pwritev
 
-    # sys/wait.h entrypoints (ECHILD: no child processes, L3)
+    # spawn.h entrypoints (CreateProcessW child processes;
+    # rust/std-full-report.md 5.1)
+    libc.src.spawn.posix_spawn
+    libc.src.spawn.posix_spawnp
+    libc.src.spawn.posix_spawnattr_init
+    libc.src.spawn.posix_spawnattr_destroy
+    libc.src.spawn.posix_spawnattr_setflags
+    libc.src.spawn.posix_spawnattr_getflags
+    libc.src.spawn.posix_spawnattr_setpgroup
+    libc.src.spawn.posix_spawnattr_setsigdefault
+    libc.src.spawn.posix_spawnattr_setsigmask
+    libc.src.spawn.posix_spawn_file_actions_init
+    libc.src.spawn.posix_spawn_file_actions_destroy
+    libc.src.spawn.posix_spawn_file_actions_addopen
+    libc.src.spawn.posix_spawn_file_actions_addclose
+    libc.src.spawn.posix_spawn_file_actions_adddup2
+    libc.src.spawn.posix_spawn_file_actions_addchdir_np
+
+    # sys/wait.h entrypoints (real wait over spawned children)
     libc.src.sys.wait.wait
     libc.src.sys.wait.waitpid
 
@@ -495,9 +516,13 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd.getgid
     libc.src.unistd.getpagesize
     libc.src.unistd.getpid
+    libc.src.unistd.getppid
+    libc.src.unistd.getexecname
+    libc.src.unistd.getpwuid_r
     libc.src.unistd.getuid
     libc.src.unistd.isatty
     libc.src.unistd.link
+    libc.src.unistd.linkat
     libc.src.unistd.lseek
     libc.src.unistd.pause
     libc.src.unistd.pathconf

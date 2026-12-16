@@ -260,6 +260,12 @@ functions:
     return_type: int
     arguments:
       - type: void
+  - name: getexecname
+    standards:
+      - posix
+    return_type: const char *
+    arguments:
+      - type: void
   - name: getppid
     standards:
       - posix

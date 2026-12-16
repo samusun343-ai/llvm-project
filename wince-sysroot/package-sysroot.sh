@@ -194,7 +194,7 @@ fi
 # was removed); their declarations describe the OS-layer ABI,
 # which must be kept or replaced together with the header.
 for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-           sys/sysmacros.h uuid/uuid.h; do
+           pwd.h sys/sysmacros.h uuid/uuid.h; do
   mkdir -p "$OUT/include/$(dirname "$hdr")"
   cp "$SCRIPT_DIR/ext-include/$hdr" "$OUT/include/$hdr"
 done

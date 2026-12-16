@@ -64,4 +64,7 @@ set(TARGET_PUBLIC_HEADERS
     # Stage L7: sys/random.h generated (GRND_* via wince macros);
     # the libc-min copy drops off the sysroot extension list.
     libc.include.sys_random
+    # spawn.h generated (posix_spawn over CreateProcessW);
+    # pwd.h stays a sysroot extension header (no upstream pwd).
+    libc.include.spawn
 )

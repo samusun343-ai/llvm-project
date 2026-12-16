@@ -10,7 +10,14 @@
 #define LLVM_LIBC_TYPES_POSIX_SPAWNATTR_T_H
 
 typedef struct {
+#if defined(__WINCE__)
+  // 32 bytes: the contract size with the Rust libc crate
+  // ([usize; 8] on this 32-bit target).  Layout is private to
+  // src/__support/OSUtil/wince/process.h (SpawnAttr).
+  unsigned int __val[8];
+#else
   // This data structure will be populated as required.
+#endif
 } posix_spawnattr_t;
 
 #endif // LLVM_LIBC_TYPES_POSIX_SPAWNATTR_T_H

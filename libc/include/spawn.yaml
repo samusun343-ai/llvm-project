@@ -1,11 +1,29 @@
 header: spawn.h
 standards:
   - posix
+macros:
+  - macro_name: POSIX_SPAWN_RESETIDS
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETPGROUP
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETSIGDEF
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETSIGMASK
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETSCHEDPARAM
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETSCHEDULER
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_USEVFORK
+    macro_header: spawn-macros.h
+  - macro_name: POSIX_SPAWN_SETSID
+    macro_header: spawn-macros.h
 types:
   - type_name: posix_spawn_file_actions_t
   - type_name: posix_spawnattr_t
   - type_name: pid_t
   - type_name: mode_t
+  - type_name: sigset_t
 functions:
   - name: posix_spawn
     standards:
@@ -55,3 +73,68 @@ functions:
     return_type: int
     arguments:
       - type: posix_spawn_file_actions_t *
+  - name: posix_spawnp
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: pid_t *__restrict
+      - type: const char *__restrict
+      - type: posix_spawn_file_actions_t *
+      - type: posix_spawnattr_t *__restrict
+      - type: char * const * __restrict
+      - type: char * const * __restrict
+  - name: posix_spawnattr_init
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+  - name: posix_spawnattr_destroy
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+  - name: posix_spawnattr_setflags
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+      - type: short
+  - name: posix_spawnattr_getflags
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const posix_spawnattr_t *
+      - type: short *
+  - name: posix_spawnattr_setpgroup
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+      - type: pid_t
+  - name: posix_spawnattr_setsigdefault
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+      - type: const sigset_t *
+  - name: posix_spawnattr_setsigmask
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawnattr_t *
+      - type: const sigset_t *
+  - name: posix_spawn_file_actions_addchdir_np
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: posix_spawn_file_actions_t *
+      - type: const char *

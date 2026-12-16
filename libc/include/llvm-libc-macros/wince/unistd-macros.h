@@ -29,6 +29,17 @@
 #define _SC_OPEN_MAX 1
 #define _SC_CLK_TCK 2
 #define _SC_IOV_MAX 3
+/* Contract additions (Rust std, rust/std-full-report.md 5.2);
+   numbering matches the libc crate BASE-ADD constants. */
+#define _SC_NPROCESSORS_ONLN 4
+#define _SC_NPROCESSORS_CONF 5
+#define _SC_HOST_NAME_MAX 6
+#define _SC_GETPW_R_SIZE_MAX 7
+#define _SC_THREAD_STACK_MIN 8
+#define _SC_PHYS_PAGES 9
+#define _SC_AVPHYS_PAGES 10
+#define HOST_NAME_MAX 255
+#define PIPE_BUF 512
 
 #define _POSIX_VERSION 200809L
 #define _POSIX_TIMERS 200809L
