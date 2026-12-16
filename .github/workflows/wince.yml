@@ -79,6 +79,9 @@ jobs:
         #   utils off. LLVM_INCLUDE_UTILS only gates utils/ (FileCheck etc.),
         #   not tools/, so llvm-dlltool and llvm-readobj targets remain.
         #   It requires LLVM_INCLUDE_TESTS=OFF, which is already set.
+        # - Targets ARM;X86: ARM for WinCE, X86 so a rustc built against
+        #   this LLVM (external llvm-config) can also codegen for the
+        #   x86_64 host (build scripts, proc-macros, host std).
         # - PCH: there is no LLVM_ENABLE_PCH option; upstream gates it via
         #   CMAKE_DISABLE_PRECOMPILE_HEADERS and disables it by default for
         #   GCC (little benefit, large build dir) and warns that ccache+PCH
@@ -95,7 +98,7 @@ jobs:
           -DLLVM_PARALLEL_LINK_JOBS=2
           -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON
           -DLLVM_ENABLE_PROJECTS="clang;lld"
-          -DLLVM_TARGETS_TO_BUILD="ARM"
+          -DLLVM_TARGETS_TO_BUILD="ARM;X86"
           -DLLVM_ENABLE_ASSERTIONS=OFF
           -DLLVM_INCLUDE_TESTS=OFF
           -DLLVM_INCLUDE_EXAMPLES=OFF
@@ -110,7 +113,7 @@ jobs:
       - name: Build clang + lld
         run: |
           echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
-          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy -j "$(nproc)"
+          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy llvm-config llvm-libraries -j "$(nproc)"
       # Save right after the build (before the smoke test) so entries
       # survive any later failure, including a smoke failure.
       - name: ccache stats (after)
@@ -1369,11 +1372,33 @@ jobs:
       - name: Package toolchain for local use
         run: |
           set -x
-          mkdir -p toolchain/bin toolchain/lib
-          for b in clang clang++ lld ld.lld llvm-dlltool llvm-ar llvm-nm llvm-readobj llvm-objdump llvm-lib; do
+          mkdir -p toolchain/bin toolchain/lib toolchain/include
+          for b in clang clang++ lld ld.lld llvm-dlltool llvm-ar llvm-nm llvm-readobj llvm-objdump llvm-lib llvm-config; do
             [ -e "build/bin/$b" ] && cp -L "build/bin/$b" toolchain/bin/ || true
           done
           cp -r build/lib/clang toolchain/lib/ 2>/dev/null || true
+          # Development files for building rustc against this LLVM as an
+          # external LLVM (bootstrap.toml llvm-config): merged source +
+          # generated headers and the static component libraries.
+          # llvm-config is relocatable: outside the build tree it reports
+          # prefix/libdir/includedir relative to its own location.
+          cp -r llvm/include/llvm llvm/include/llvm-c toolchain/include/
+          cp -r build/include/. toolchain/include/
+          cp build/lib/libLLVM*.a toolchain/lib/
+          toolchain/bin/llvm-config --version
+          toolchain/bin/llvm-config --targets-built
+          toolchain/bin/llvm-config --prefix --libdir --includedir
+          toolchain/bin/llvm-config --cxxflags
+          toolchain/bin/llvm-config --ldflags
+          test -d "$(toolchain/bin/llvm-config --libdir)"
+          test -d "$(toolchain/bin/llvm-config --includedir)/llvm"
+          test -f "$(toolchain/bin/llvm-config --includedir)/llvm/Config/llvm-config.h"
+          # --libs (all components) fails if any component archive is
+          # missing from the packaged lib dir.
+          toolchain/bin/llvm-config --libs > llvm-config-libs.txt
+          wc -w llvm-config-libs.txt
+          ls toolchain/lib/libLLVM*.a | wc -l
+          du -sh toolchain toolchain/include toolchain/lib
           cp -r build-sysroot-llvm toolchain/armv5te-unknown-wince
           cp -r build-sysroot-msvc toolchain/armv5te-unknown-wince-msvc
           tar -czf wince-toolchain.tar.gz toolchain
