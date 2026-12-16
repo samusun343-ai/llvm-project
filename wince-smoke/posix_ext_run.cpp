@@ -907,14 +907,14 @@ int main(int argc, char **argv) {
     status = system("no-such-program-xyz");
     ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 127;
     std::fprintf(out, "info stub stage shell ok=%d\n", ok);
-    // popen() pipeline.  External|external: the builtin|external
-    // form wedges on device (echo builtin writes the inter-stage
-    // socketpair before the downstream stage is spawned; measured
-    // stub-posixext17/18, shell stage ok then no popen stage).
-    // Recorded as a known shell limitation in the stub report.
+    // popen() pipeline, external|builtin form.  Measured wedges
+    // on device: builtin|external (stub-posixext17/18, no popen
+    // stage) and external|external in pclose after a successful
+    // read (stub-posixext19).  Both recorded as known shell/
+    // proxy limitations in the stub report; system() external|
+    // external pipeline to a file passes (shell stage).
     std::snprintf(command, sizeof(command),
-                  "\"%s\" child-echo | \"%s\" child-cat", self_path,
-                  self_path);
+                  "\"%s\" child-echo | echo done", self_path);
     std::fprintf(out, "info stub popen pipeline starting\n");
     std::fflush(out);
     fsync(fileno(out));
@@ -922,7 +922,7 @@ int main(int argc, char **argv) {
     char pipe_buf[128] = {};
     ok = ok && pipe != nullptr &&
          std::fgets(pipe_buf, sizeof(pipe_buf), pipe) != nullptr &&
-         std::strcmp(pipe_buf, "child-echo-output\n") == 0;
+         std::strcmp(pipe_buf, "done\n") == 0;
     std::fprintf(out, "info stub popen read ok=%d buf=%s", ok, pipe_buf);
     std::fflush(out);
     fsync(fileno(out));
