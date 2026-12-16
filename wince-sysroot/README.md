@@ -184,8 +184,9 @@ old `arm-wince-mingw32ce-` spellings) dispatch to clang/LLD/
 llvm-* with the WinCE target and sysroot preset
 (`tools/arm-mingw32ce-dispatch`); the gcc forms also put
 `w32api/include` first when present. `windres` is llvm-rc in GNU
-windres mode with the WinCE triple preset, producing
-`IMAGE_FILE_MACHINE_THUMB` resource objects. gdb/gcov/gprof have
+windres mode with the WinCE triple preset, producing ARMNT
+resource objects (COFF objects are ARMNT even though WinCE
+images carry `IMAGE_FILE_MACHINE_THUMB`). gdb/gcov/gprof have
 no counterpart and are not provided.
 
 DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided

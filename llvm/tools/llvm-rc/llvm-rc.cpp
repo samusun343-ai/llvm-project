@@ -714,11 +714,12 @@ void doCvtres(std::string Src, std::string Dest, std::string TargetTriple) {
     break;
   case Triple::arm:
   case Triple::thumb:
-    // WinCE images carry IMAGE_FILE_MACHINE_THUMB (the loader's
-    // ARM/Thumb interworking marker), not the desktop ARMNT;
-    // the resource object must match the image it links into.
-    MachineType = T.isOSWinCE() ? COFF::IMAGE_FILE_MACHINE_THUMB
-                                : COFF::IMAGE_FILE_MACHINE_ARMNT;
+    // Even for WinCE triples: the image carries
+    // IMAGE_FILE_MACHINE_THUMB, but COFF objects are ARMNT --
+    // LLVM's object layer and LLD do not recognise THUMB
+    // objects at all, and a resource object has no code whose
+    // mode could matter.
+    MachineType = COFF::IMAGE_FILE_MACHINE_ARMNT;
     break;
   case Triple::aarch64:
     if (T.isWindowsArm64EC())
