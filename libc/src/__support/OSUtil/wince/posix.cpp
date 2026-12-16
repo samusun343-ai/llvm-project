@@ -670,7 +670,7 @@ int dl_addr(const void *addr, DlAddrResult *out) {
       // (WinCE slot bases are not image bases).
       base = nullptr;
       uintptr_t start = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(0xffff);
-      for (int i = 0; i < 512 && start > 0x10000; ++i, start -= 0x10000) {
+      for (int i = 0; i < 512 && start >= 0x10000; ++i, start -= 0x10000) {
         const auto *cand = reinterpret_cast<const unsigned char *>(start);
         if (!buffer_accessible(cand, 64, false) || cand[0] != 'M' ||
             cand[1] != 'Z')
