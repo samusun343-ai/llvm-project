@@ -129,6 +129,7 @@ add_header(
 )
 add_header(struct_pollfd HDR struct_pollfd.h)
 add_header(struct_hostent HDR struct_hostent.h)
+add_header(struct_passwd HDR struct_passwd.h DEPENDS .uid_t .gid_t)
 add_header(struct_servent HDR struct_servent.h)
 add_header(struct_rlimit HDR struct_rlimit.h DEPENDS .rlim_t)
 add_header(struct_sched_param HDR struct_sched_param.h)

@@ -1125,6 +1125,7 @@ add_entrypoint_object(
     ../getpwuid_r.h
   DEPENDS
     libc.hdr.errno_macros
+    libc.hdr.types.struct_passwd
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix

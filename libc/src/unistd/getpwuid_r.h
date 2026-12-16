@@ -12,7 +12,7 @@
 #include "hdr/types/size_t.h"
 #include "hdr/types/uid_t.h"
 #include "src/__support/macros/config.h"
-#include <pwd.h>
+#include "hdr/types/struct_passwd.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
