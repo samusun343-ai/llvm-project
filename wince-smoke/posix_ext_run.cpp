@@ -87,6 +87,7 @@ extern "C" int _getpid();
 static void check(unsigned bit, bool ok, const char *what) {
   std::fprintf(out, "%s %s errno=%d\n", ok ? "ok  " : "FAIL", what, errno);
   std::fflush(out);
+  fsync(fileno(out));
   if (!ok)
     fail_mask |= bit;
 }
@@ -143,31 +144,37 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc > 2 && std::strcmp(argv[1], "child-identity") == 0) {
-    // Stage markers with fflush: on device this child wedges
-    // somewhere after fopen, and the file is the only trail.
-    FILE *f = std::fopen(argv[2], "w");
-    if (f == nullptr)
+    // Low-level stage markers with fsync: on device this child
+    // wedges after creating the file, and the file is the trail.
+    int f = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0)
       return 2;
-    std::fprintf(f, "stage open\n");
-    std::fflush(f);
+    auto stage = [&](const char *text) {
+      write(f, text, std::strlen(text));
+      fsync(f);
+    };
+    stage("stage open\n");
     char cwd_buf[512] = {};
     getcwd(cwd_buf, sizeof(cwd_buf));
-    std::fprintf(f, "stage cwd %s\n", cwd_buf);
-    std::fflush(f);
+    stage("stage cwd ");
+    stage(cwd_buf);
+    stage("\n");
     const char *marker = std::getenv("STUB_MARKER");
-    std::fprintf(f, "stage marker %s\n",
-                 marker != nullptr ? marker : "(null)");
-    std::fflush(f);
+    stage("stage marker ");
+    stage(marker != nullptr ? marker : "(null)");
+    stage("\n");
     int my_pid = static_cast<int>(getpid());
-    std::fprintf(f, "stage pid %d\n", my_pid);
-    std::fflush(f);
-    std::fprintf(f, "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
-                 my_pid, static_cast<int>(getppid()),
-                 static_cast<int>(getpgid(0)),
-                 static_cast<int>(getsid(0)), cwd_buf,
-                 marker != nullptr ? marker : "(null)");
-    std::fflush(f);
-    std::fclose(f);
+    char line[1024];
+    std::snprintf(line, sizeof(line), "stage pid %d\n", my_pid);
+    stage(line);
+    std::snprintf(line, sizeof(line),
+                  "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
+                  my_pid, static_cast<int>(getppid()),
+                  static_cast<int>(getpgid(0)),
+                  static_cast<int>(getsid(0)), cwd_buf,
+                  marker != nullptr ? marker : "(null)");
+    stage(line);
+    close(f);
     return 0;
   }
   if (argc > 2 && std::strcmp(argv[1], "child-chroot") == 0) {
@@ -723,6 +730,8 @@ int main(int argc, char **argv) {
     char *id_argv[] = {self_path, const_cast<char *>("child-identity"),
                        const_cast<char *>("identity.txt"), nullptr};
     pid_t child = 0;
+    for (char **e = environ; e != nullptr && *e != nullptr; ++e)
+      std::fprintf(out, "info stub environ %s\n", *e);
     std::fprintf(out, "info stub spawning identity child\n");
     std::fflush(out);
     int rc = posix_spawn(&child, self_path, nullptr, nullptr, id_argv,
@@ -736,7 +745,7 @@ int main(int argc, char **argv) {
     // the whole smoke (the identity child exits immediately in
     // correct operation).
     pid_t waited = 0;
-    for (int i = 0; i < 600 && rc == 0; ++i) {
+    for (int i = 0; i < 200 && rc == 0; ++i) {
       waited = waitpid(child, &status, WNOHANG);
       if (waited != 0)
         break;
@@ -746,7 +755,7 @@ int main(int argc, char **argv) {
       std::fprintf(out, "info stub identity child wedged, killing\n");
       std::fflush(out);
       kill(child, SIGKILL);
-      for (int i = 0; i < 300; ++i) {
+      for (int i = 0; i < 100; ++i) {
         waited = waitpid(child, &status, WNOHANG);
         if (waited != 0)
           break;
