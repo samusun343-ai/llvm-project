@@ -1106,7 +1106,7 @@ jobs:
           int main(void) {
             _TCHAR buf[16];
             _tcscpy(buf, _T("cegcc"));
-            return _tcslen(buf) == 5 && MessageBoxW ? 0 : 1;
+            return _tcslen(buf) == 5 && GetTickCount() >= 0 ? 0 : 1;
           }
           EOF
           build/bin/clang --target=armv5te-unknown-wince \
