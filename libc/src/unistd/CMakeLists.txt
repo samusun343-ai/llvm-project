@@ -753,3 +753,31 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.setresgid
 )
+
+add_entrypoint_object(
+  getgrgid
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getgrgid
+)
+
+add_entrypoint_object(
+  getgrnam
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getgrnam
+)
+
+add_entrypoint_object(
+  getpwnam
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.getpwnam
+)
+
+add_entrypoint_object(
+  sync
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sync
+)

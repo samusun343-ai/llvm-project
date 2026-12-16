@@ -1,6 +1,6 @@
 if(${LIBC_TARGET_OS} STREQUAL "wince")
   add_subdirectory(wince)
-  foreach(dl_entrypoint dlopen dlsym dlclose dlerror)
+  foreach(dl_entrypoint dlopen dlsym dlclose dlerror dladdr)
     add_entrypoint_object(
       ${dl_entrypoint}
       ALIAS

@@ -3,7 +3,9 @@
 if(${LIBC_TARGET_OS} STREQUAL "wince")
   add_subdirectory(wince)
   foreach(sched_entrypoint sched_yield sched_get_priority_max
-                           sched_get_priority_min)
+                           sched_get_priority_min getcpu
+                           sched_getaffinity sched_getcpu
+                           sched_setaffinity)
     add_entrypoint_object(
       ${sched_entrypoint}
       ALIAS
