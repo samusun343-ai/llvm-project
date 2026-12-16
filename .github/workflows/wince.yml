@@ -262,7 +262,7 @@ jobs:
             -Wl,--entry,WinMainCRTStartup -Wl,--subsystem,windowsce:6.0
           ../build/bin/llvm-readobj --file-headers --coff-imports smoke.exe | tee readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" readobj.txt
           grep -Eq "Symbol: +\(496\)" readobj.txt
           grep -Eq "Symbol: +\(535\)" readobj.txt
           # ARM mode is the WinCE default: entry RVA must be even (no
@@ -581,7 +581,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/hello-llvm.exe | tee hello-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" hello-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" hello-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" hello-llvm-readobj.txt
           grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" hello-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/hello-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
@@ -590,7 +590,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l2-llvm.exe | tee libc-l2-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l2-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l2-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l2-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l2-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
@@ -598,7 +598,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l3-llvm.exe | tee libc-l3-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l3-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l3-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l3-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l3-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
@@ -606,7 +606,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l4-llvm.exe | tee libc-l4-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l4-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l4-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l4-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l4-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
@@ -614,7 +614,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l5-llvm.exe | tee libc-l5-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l5-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l5-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l5-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l5-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
@@ -622,7 +622,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l6-llvm.exe | tee libc-l6-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l6-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l6-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l6-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l6-llvm.exe
           BUILTINS="$(head -1 builtins-archive.txt)" \
           LIBUNWIND="$(head -1 libunwind-archive.txt)" \
@@ -630,7 +630,7 @@ jobs:
           build/bin/llvm-readobj --file-headers --coff-imports \
             build-sysroot/libc-l7-llvm.exe | tee libc-l7-llvm-readobj.txt
           grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" libc-l7-llvm-readobj.txt
-          grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" libc-l7-llvm-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" libc-l7-llvm-readobj.txt
           python3 wince-smoke/check_pe.py build-sysroot/libc-l7-llvm.exe
       # Phase 3a: libc++ proper via the runtimes build (cxx_static +
       # cxxabi_static).  Filesystem ON via the sysroot POSIX layer (Phase 2c);
@@ -905,7 +905,7 @@ jobs:
             build/bin/llvm-readobj --file-headers --coff-imports \
               "build-sysroot/$exe.exe" | tee "$exe-readobj.txt"
             grep -q "Subsystem: IMAGE_SUBSYSTEM_WINDOWS_CE_GUI" "$exe-readobj.txt"
-            grep -q "Machine: IMAGE_FILE_MACHINE_ARMNT" "$exe-readobj.txt"
+            grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" "$exe-readobj.txt"
             grep -Eq "AddressOfEntryPoint: 0x[0-9A-Fa-f]*[02468ACEace]$" "$exe-readobj.txt"
             python3 wince-smoke/check_pe.py "build-sysroot/$exe.exe"
           done
