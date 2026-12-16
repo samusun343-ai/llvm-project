@@ -323,18 +323,11 @@ Child *find_child(int32_t pid) {
 
 struct Ws2 {
   int (*startup)(uint16_t, void *);
-  uintptr_t (*socket)(int, int, int);
-  int (*bind)(uintptr_t, const void *, int);
-  int (*listen)(uintptr_t, int);
-  uintptr_t (*accept)(uintptr_t, void *, int *);
-  int (*connect)(uintptr_t, const void *, int);
   int (*send)(uintptr_t, const char *, int, int);
   int (*recv)(uintptr_t, char *, int, int);
-  int (*closesocket)(uintptr_t);
-  int (*getsockname)(uintptr_t, void *, int *);
   int (*shutdown)(uintptr_t, int);
-  int (*select)(int, WINCE_FD_SET *, WINCE_FD_SET *, WINCE_FD_SET *,
-                const WINCE_TIMEVAL *);
+  int (*ioctlsocket)(uintptr_t, int32_t, uint32_t *);
+  int (*getlasterror)(void);
 };
 
 Ws2 *resolve_ws2() {
@@ -357,22 +350,15 @@ Ws2 *resolve_ws2() {
       return ::GetProcAddressA(module, name);
     };
     ws2.startup = reinterpret_cast<decltype(ws2.startup)>(sym("WSAStartup"));
-    ws2.socket = reinterpret_cast<decltype(ws2.socket)>(sym("socket"));
-    ws2.bind = reinterpret_cast<decltype(ws2.bind)>(sym("bind"));
-    ws2.listen = reinterpret_cast<decltype(ws2.listen)>(sym("listen"));
-    ws2.accept = reinterpret_cast<decltype(ws2.accept)>(sym("accept"));
-    ws2.connect = reinterpret_cast<decltype(ws2.connect)>(sym("connect"));
     ws2.send = reinterpret_cast<decltype(ws2.send)>(sym("send"));
     ws2.recv = reinterpret_cast<decltype(ws2.recv)>(sym("recv"));
-    ws2.closesocket =
-        reinterpret_cast<decltype(ws2.closesocket)>(sym("closesocket"));
-    ws2.getsockname =
-        reinterpret_cast<decltype(ws2.getsockname)>(sym("getsockname"));
     ws2.shutdown = reinterpret_cast<decltype(ws2.shutdown)>(sym("shutdown"));
-    ws2.select = reinterpret_cast<decltype(ws2.select)>(sym("select"));
-    ok = ws2.startup && ws2.socket && ws2.bind && ws2.listen && ws2.accept &&
-         ws2.connect && ws2.send && ws2.recv && ws2.closesocket &&
-         ws2.getsockname && ws2.shutdown && ws2.select;
+    ws2.ioctlsocket =
+        reinterpret_cast<decltype(ws2.ioctlsocket)>(sym("ioctlsocket"));
+    ws2.getlasterror =
+        reinterpret_cast<decltype(ws2.getlasterror)>(sym("WSAGetLastError"));
+    ok = ws2.startup && ws2.send && ws2.recv && ws2.shutdown &&
+         ws2.ioctlsocket && ws2.getlasterror;
   }
   if (ok) {
     // WSADATA is opaque here; 1024 bytes is the socket layer's
@@ -385,41 +371,27 @@ Ws2 *resolve_ws2() {
   return ok ? &ws2 : nullptr;
 }
 
-// sockaddr_in in the Winsock layout (identical to the public one).
-struct SockaddrIn {
-  int16_t family;   // AF_INET = 2
-  uint16_t port;    // network byte order
-  uint32_t addr;    // network byte order
-  unsigned char zero[8];
-};
-static_assert(sizeof(SockaddrIn) == 16, "sockaddr_in size");
-
-uint16_t host_to_net16(uint16_t v) {
-  return static_cast<uint16_t>((v << 8) | (v >> 8));
-}
-
-SockaddrIn loopback_addr(uint16_t port_host) {
-  SockaddrIn a{};
-  a.family = 2;                                // AF_INET
-  a.port = host_to_net16(port_host);
-  a.addr = 0x0100007Fu;                        // 127.0.0.1, network order
-  return a;
-}
-
-// --- pipe proxy -----------------------------------------------------------
-// One thread per proxied fd: accept the child's loopback
-// connection, then copy both directions between it and the pipe
-// socket the parent holds for the child.  The pipe fd slot is
+// --- pipe proxy (file-backed) --------------------------------------------
+// A dup2 of a socket/pipe fd into the child cannot hand the child
+// the socket itself: measured on device, a child that calls
+// WSAStartup/socket/connect while the parent holds a listening
+// socket wedges inside ws2, and send() on the parent's SOCKET
+// value wedges too (SOCKETs are per-process handles here).  So the
+// cross-process leg is a pair of temp files (the alternative
+// transport), and each side keeps a real socket locally:
+//
+//   parent: pipe_sock <-> proxy thread <-> <base>.in / <base>.out
+//   child:  target fd (PIPE_FILE, fd.cpp) <-> files directly
+//
+// <base>.in carries parent->child bytes, <base>.out child->parent.
+// EOF is a marker file (<base>.in.eof / <base>.out.eof) created
+// after the last byte is appended; the child copy thread also
+// rewrites <base>.alive once a second so the parent can tell a
+// killed child (no .out.eof will ever come) from a quiet one and
+// still deliver EOF to the parent's reader.  The pipe fd slot is
 // addref'd (fd_socket_addref) so the caller's close of its copy
 // does not close the socket under the proxy; the proxy's final
 // fd_close releases the last reference.
-
-struct Proxy {
-  Ws2 *ws2;
-  uintptr_t listen_sock;
-  int pipe_fd;
-  uintptr_t pipe_sock;
-};
 
 bool proxy_send_all(Ws2 *ws2, uintptr_t sock, const char *buf, int len) {
   while (len > 0) {
@@ -432,150 +404,423 @@ bool proxy_send_all(Ws2 *ws2, uintptr_t sock, const char *buf, int len) {
   return true;
 }
 
-DWORD proxy_thread(void *param) {
-  auto *proxy = static_cast<Proxy *>(param);
-  Ws2 *ws2 = proxy->ws2;
-  // Wait for the child to connect, but not forever: a child that
-  // crashes before libc init (or a foreign exe that never applies
-  // the descriptor) must not hold the pipe end open and block the
-  // parent's read past EOF.  Two minutes is far beyond any real
-  // child startup on this device.
-  uintptr_t conn = WINCE_INVALID_SOCKET;
-  for (int waited = 0; waited < 120; ++waited) {
-    WINCE_FD_SET read_set{};
-    read_set.fd_count = 1;
-    read_set.fd_array[0] = static_cast<WINCE_SOCKET>(proxy->listen_sock);
-    WINCE_TIMEVAL tv{1, 0};
-    int rc = ws2->select(0, &read_set, nullptr, nullptr, &tv);
-    if (rc > 0) {
-      conn = ws2->accept(proxy->listen_sock, nullptr, nullptr);
+// Nonblocking recv: >0 bytes, 0 = EOF, -1 = would block,
+ // -2 = error.  The proxy threads poll with this instead of
+ // ws2 select(): measured on device, a child wedges inside
+ // WSAStartup/socket creation while another process sits in
+ // ws2 select(), which is exactly the parent proxy's posture
+ // during spawn.
+int proxy_recv_poll(Ws2 *ws2, uintptr_t sock, char *buf, int cap) {
+  // Toggle FIONBIO around the recv (the socket layer's own
+  // MSG_DONTWAIT pattern) so the application's fd keeps its
+  // blocking semantics on the shared socket.
+  uint32_t arg = 1;
+  ws2->ioctlsocket(sock, static_cast<int32_t>(WINCE_FIONBIO), &arg);
+  int n = ws2->recv(sock, buf, cap, 0);
+  int error = n < 0 ? ws2->getlasterror() : 0;
+  arg = 0;
+  ws2->ioctlsocket(sock, static_cast<int32_t>(WINCE_FIONBIO), &arg);
+  if (n > 0)
+    return n;
+  if (n == 0)
+    return 0;
+  return error == 10035 ? -1 : -2; // WSAEWOULDBLOCK
+}
+
+// "<base><suffix>" heap copy, caller frees.
+char *proxy_path(const char *base, const char *suffix) {
+  size_t bl = str_len(base), sl = str_len(suffix);
+  auto *out = static_cast<char *>(heap_alloc(bl + sl + 1));
+  if (out == nullptr)
+    return nullptr;
+  inline_memcpy(out, base, bl);
+  inline_memcpy(out + bl, suffix, sl + 1);
+  return out;
+}
+
+// "<base><suffix>" into a caller buffer (proxy threads: no heap).
+bool proxy_path_into(char *out, size_t cap, const char *base,
+                     const char *suffix) {
+  size_t bl = str_len(base), sl = str_len(suffix);
+  if (bl + sl + 1 > cap)
+    return false;
+  inline_memcpy(out, base, bl);
+  inline_memcpy(out + bl, suffix, sl + 1);
+  return true;
+}
+
+// Proxy file I/O goes through raw HANDLEs, never the fd table:
+// the proxy threads run concurrently with the application (and,
+// in the child, with libc init itself), and the fd table has no
+// lock.  Paths here are resolved '/'-paths.  Conversion is on
+// the stack: the proxy threads must not contend for the heap
+// with the application either.
+bool proxy_path_wide(const char *path, WCHAR *wide, size_t cap) {
+  size_t out = 0;
+  const auto *s = reinterpret_cast<const unsigned char *>(path);
+  while (*s != 0) {
+    uint32_t cp;
+    if (*s < 0x80) {
+      cp = *s++;
+    } else if ((*s & 0xE0) == 0xC0 && (s[1] & 0xC0) == 0x80) {
+      cp = ((*s & 0x1F) << 6) | (s[1] & 0x3F);
+      s += 2;
+    } else if ((*s & 0xF0) == 0xE0 && (s[1] & 0xC0) == 0x80 &&
+               (s[2] & 0xC0) == 0x80) {
+      cp = ((*s & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+      s += 3;
+    } else if ((*s & 0xF8) == 0xF0 && (s[1] & 0xC0) == 0x80 &&
+               (s[2] & 0xC0) == 0x80 && (s[3] & 0xC0) == 0x80) {
+      cp = ((*s & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+           ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+      s += 4;
+    } else {
+      return false;
+    }
+    if (cp == '/')
+      cp = '\\';
+    if (cp < 0x10000) {
+      if (out + 1 >= cap)
+        return false;
+      wide[out++] = static_cast<WCHAR>(cp);
+    } else {
+      if (out + 2 >= cap)
+        return false;
+      cp -= 0x10000;
+      wide[out++] = static_cast<WCHAR>(0xD800 + (cp >> 10));
+      wide[out++] = static_cast<WCHAR>(0xDC00 + (cp & 0x3FF));
+    }
+  }
+  wide[out] = 0;
+  return true;
+}
+
+bool proxy_file_exists(const char *path) {
+  WCHAR wide[1024];
+  if (!proxy_path_wide(path, wide, 1024))
+    return false;
+  DWORD attrs = ::GetFileAttributesW(wide);
+  return attrs != INVALID_FILE_ATTRIBUTES &&
+         (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+int64_t proxy_file_size(const char *path) {
+  WCHAR wide[1024];
+  if (!proxy_path_wide(path, wide, 1024))
+    return -1;
+  HANDLE handle = ::CreateFileW(wide, GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, 0, nullptr);
+  if (handle == INVALID_HANDLE_VALUE)
+    return -1;
+  DWORD size = ::SetFilePointer(handle, 0, nullptr, FILE_END);
+  ::CloseHandle(handle);
+  return size == INVALID_SET_FILE_POINTER ? -1
+                                           : static_cast<int64_t>(size);
+}
+
+HANDLE proxy_open(const char *path, DWORD access, DWORD disposition) {
+  WCHAR wide[1024];
+  if (!proxy_path_wide(path, wide, 1024))
+    return INVALID_HANDLE_VALUE;
+  return ::CreateFileW(wide, access, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, disposition, 0, nullptr);
+}
+
+// Append bytes to a proxy data file (created by the parent).
+bool proxy_append(const char *path, const char *buf, size_t len) {
+  HANDLE handle =
+      proxy_open(path, GENERIC_WRITE, OPEN_ALWAYS);
+  if (handle == INVALID_HANDLE_VALUE)
+    return false;
+  ::SetFilePointer(handle, 0, nullptr, FILE_END);
+  size_t done = 0;
+  bool ok = true;
+  while (done < len) {
+    DWORD written = 0;
+    if (!::WriteFile(handle, buf + done,
+                     static_cast<DWORD>(len - done), &written,
+                     nullptr) ||
+        written == 0) {
+      ok = false;
       break;
     }
-    if (rc < 0)
-      break;
+    done += written;
   }
-  ws2->closesocket(proxy->listen_sock);
-  if (conn != WINCE_INVALID_SOCKET) {
-    bool conn_open = true;
-    bool pipe_open = true;
-    char buf[4096];
-    while (conn_open || pipe_open) {
-      WINCE_FD_SET read_set{};
-      read_set.fd_count = 0;
-      if (conn_open)
-        read_set.fd_array[read_set.fd_count++] =
-            static_cast<WINCE_SOCKET>(conn);
-      if (pipe_open)
-        read_set.fd_array[read_set.fd_count++] =
-            static_cast<WINCE_SOCKET>(proxy->pipe_sock);
-      WINCE_TIMEVAL tv{5, 0};
-      int rc = ws2->select(0, &read_set, nullptr, nullptr, &tv);
-      if (rc < 0)
-        break;
-      if (rc == 0)
-        continue;
-      for (unsigned int i = 0; i < read_set.fd_count; ++i) {
-        uintptr_t from = read_set.fd_array[i];
-        bool from_conn = from == conn;
-        int n = ws2->recv(from, buf, sizeof(buf), 0);
-        if (n <= 0) {
-          // EOF/error on one side: half-close the other so its
-          // reader sees EOF, keep copying the reverse direction.
-          if (from_conn) {
-            conn_open = false;
-            ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
-          } else {
-            pipe_open = false;
-            ws2->shutdown(conn, 1);
-          }
-          continue;
-        }
-        uintptr_t to = from_conn ? proxy->pipe_sock : conn;
-        if (!proxy_send_all(ws2, to, buf, n)) {
-          if (from_conn)
-            pipe_open = false;
-          else
-            conn_open = false;
+  ::CloseHandle(handle);
+  return ok;
+}
+
+void proxy_touch(const char *path) { proxy_append(path, "", 0); }
+
+// Handle-based variants: the proxy threads keep the data files
+// open instead of open/close per poll -- measured on device,
+// repeated SD-card opens from both proxy threads starve and
+// intermittently wedge unrelated file I/O in the child.
+bool proxy_append_handle(HANDLE handle, const char *buf, size_t len) {
+  if (handle == INVALID_HANDLE_VALUE)
+    return false;
+  ::SetFilePointer(handle, 0, nullptr, FILE_END);
+  size_t done = 0;
+  while (done < len) {
+    DWORD written = 0;
+    if (!::WriteFile(handle, buf + done,
+                     static_cast<DWORD>(len - done), &written,
+                     nullptr) ||
+        written == 0)
+      return false;
+    done += written;
+  }
+  return true;
+}
+
+size_t proxy_tail_handle(HANDLE handle, int64_t *offset, char *buf,
+                         size_t cap) {
+  if (handle == INVALID_HANDLE_VALUE)
+    return 0;
+  ::SetFilePointer(handle, static_cast<int32_t>(*offset), nullptr,
+                   FILE_BEGIN);
+  DWORD got = 0;
+  if (!::ReadFile(handle, buf, static_cast<DWORD>(cap), &got, nullptr))
+    return 0;
+  *offset += static_cast<int64_t>(got);
+  return got;
+}
+
+void proxy_delete(const char *path) {
+  WCHAR wide[1024];
+  if (proxy_path_wide(path, wide, 1024))
+    ::DeleteFileW(wide);
+}
+
+// Temp directory as a resolved '/'-path (GetTempPathW, else cwd).
+// Writes into buf; returns buf or nullptr.  (fd.cpp has the same
+// logic for its own temp files; this layer cannot reach it.)
+const char *proxy_temp_dir(char *buf, size_t cap) {
+  buf[0] = '\0';
+  WCHAR wide_temp[256];
+  DWORD got = ::GetTempPathW(256, wide_temp);
+  if (got > 0 && got < 256) {
+    __wince_utf16_to_utf8(buf, cap, wide_temp);
+    for (char *p = buf; *p != '\0'; ++p)
+      if (*p == '\\')
+        *p = '/';
+    size_t n = str_len(buf);
+    while (n > 1 && buf[n - 1] == '/')
+      buf[--n] = '\0';
+  }
+  if (buf[0] != '\0')
+    return buf;
+  const char *dir = cwd();
+  if (dir == nullptr || str_len(dir) + 1 > cap)
+    return nullptr;
+  inline_memcpy(buf, dir, str_len(dir) + 1);
+  return buf;
+}
+
+struct ParentProxy {
+  Ws2 *ws2;
+  int pipe_fd;
+  uintptr_t pipe_sock;
+  char *base; // owned
+};
+
+DWORD parent_proxy_thread(void *param) {
+  auto *proxy = static_cast<ParentProxy *>(param);
+  Ws2 *ws2 = proxy->ws2;
+  char in_path[1024], out_path[1024], in_eof[1024], out_eof[1024],
+      alive[1024];
+  bool paths_ok =
+      proxy_path_into(in_path, sizeof(in_path), proxy->base, ".in") &&
+      proxy_path_into(out_path, sizeof(out_path), proxy->base, ".out") &&
+      proxy_path_into(in_eof, sizeof(in_eof), proxy->base, ".in.eof") &&
+      proxy_path_into(out_eof, sizeof(out_eof), proxy->base, ".out.eof") &&
+      proxy_path_into(alive, sizeof(alive), proxy->base, ".alive");
+  HANDLE in_handle = paths_ok ? proxy_open(in_path, GENERIC_WRITE,
+                                           OPEN_ALWAYS)
+                              : INVALID_HANDLE_VALUE;
+  HANDLE out_handle = paths_ok ? proxy_open(out_path, GENERIC_READ,
+                                            OPEN_ALWAYS)
+                               : INVALID_HANDLE_VALUE;
+  bool pipe_open = true;  // parent -> child direction live
+  bool child_open = true; // child -> parent direction live
+  int64_t out_offset = 0;
+  DWORD last_alive_tick = ::GetTickCount();
+  DWORD last_alive_check = 0;
+  DWORD last_eof_check = 0;
+  int64_t last_alive_size = -1;
+  char buf[4096];
+  while (pipe_open || child_open) {
+    bool moved = false;
+    if (pipe_open) {
+      int n = proxy_recv_poll(ws2, proxy->pipe_sock, buf, sizeof(buf));
+      if (n > 0) {
+        if (proxy_append_handle(in_handle, buf,
+                                static_cast<size_t>(n)))
+          moved = true;
+      } else if (n != -1) {
+        pipe_open = false;
+        if (paths_ok)
+          proxy_touch(in_eof);
+      }
+    }
+    if (child_open && paths_ok) {
+      size_t n = proxy_tail_handle(out_handle, &out_offset, buf,
+                                   sizeof(buf));
+      if (n > 0) {
+        moved = true;
+        if (!proxy_send_all(ws2, proxy->pipe_sock, buf,
+                            static_cast<int>(n)))
+          child_open = false;
+      } else if (::GetTickCount() - last_eof_check >= 100 &&
+                 proxy_file_exists(out_eof)) {
+        child_open = false;
+        // Deliver EOF to the parent's reader now; the loop may
+        // still be copying parent->child (stdin) afterwards.
+        ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
+      } else if (::GetTickCount() - last_alive_check >= 500) {
+        // Heartbeat: the child copy thread rewrites .alive about
+        // once a second.  No growth for 10s means the child is
+        // gone without an EOF marker (killed / crashed); deliver
+        // EOF so the parent's reader does not hang.
+        last_alive_check = ::GetTickCount();
+        last_eof_check = last_alive_check;
+        int64_t size = proxy_file_size(alive);
+        if (size < 0)
+          size = 0;
+        DWORD now = ::GetTickCount();
+        if (size != last_alive_size) {
+          last_alive_size = size;
+          last_alive_tick = now;
+        } else if (now - last_alive_tick > 10000) {
+          child_open = false;
+          ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
+          pipe_open = false; // child is gone; stdin has no reader
+          proxy_touch(in_eof);
         }
       }
     }
-    ws2->closesocket(conn);
+    if (!moved)
+      ::Sleep(25);
   }
+  ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND: parent reader sees EOF
+  if (in_handle != INVALID_HANDLE_VALUE)
+    ::CloseHandle(in_handle);
+  if (out_handle != INVALID_HANDLE_VALUE)
+    ::CloseHandle(out_handle);
   fd_close(proxy->pipe_fd); // releases the proxy's reference
+  if (paths_ok) {
+    proxy_delete(in_path);
+    proxy_delete(out_path);
+    proxy_delete(in_eof);
+    proxy_delete(out_eof);
+    proxy_delete(alive);
+  }
+  heap_free(proxy->base);
   heap_free(proxy);
   return 0;
 }
 
-// Start a proxy for `pipe_fd`; on success returns the loopback
-// port the child should connect to, or an errno value in *error.
-int start_pipe_proxy(int pipe_fd, uint16_t *port_out) {
+// Start the parent side for `pipe_fd`.  On success *base_out is a
+// heap copy of the proxy file base path for the descriptor.
+int start_pipe_proxy(int pipe_fd, char **base_out) {
   Ws2 *ws2 = resolve_ws2();
   if (ws2 == nullptr)
     return ENOSYS;
   auto sock = fd_socket(pipe_fd);
   if (!sock.has_value())
     return EBADF;
-  uintptr_t listener = ws2->socket(2, 1, 0); // AF_INET, SOCK_STREAM
-  if (listener == WINCE_INVALID_SOCKET)
+  char dir_buf[512];
+  const char *dir = proxy_temp_dir(dir_buf, sizeof(dir_buf));
+  if (dir == nullptr)
     return EIO;
-  SockaddrIn addr = loopback_addr(0);
-  if (ws2->bind(listener, &addr, sizeof(addr)) != 0 ||
-      ws2->listen(listener, 1) != 0) {
-    ws2->closesocket(listener);
-    return EIO;
+  static volatile int32_t proxy_seq = 0;
+  char *base = nullptr;
+  for (int attempt = 0; attempt < 64 && base == nullptr; ++attempt) {
+    int32_t seq = ::InterlockedIncrement(&proxy_seq);
+    char name[64];
+    const char *prefix = ".wince-pipe-";
+    size_t pos = 0;
+    for (const char *p = prefix; *p != '\0'; ++p)
+      name[pos++] = *p;
+    uint32_t numbers[2] = {::GetTickCount(), static_cast<uint32_t>(seq)};
+    for (int k = 0; k < 2; ++k) {
+      char digits[12];
+      int nd = 0;
+      uint32_t v = numbers[k];
+      do {
+        digits[nd++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      } while (v != 0);
+      while (nd > 0)
+        name[pos++] = digits[--nd];
+      if (k == 0)
+        name[pos++] = '-';
+    }
+    name[pos] = '\0';
+    char *candidate = path_join(dir, name);
+    if (candidate == nullptr)
+      return ENOMEM;
+    char *in_path = proxy_path(candidate, ".in");
+    auto fd = fd_open_flags(AT_FDCWD_VALUE, in_path,
+                            O_WRONLY_V | O_CREAT_V | O_EXCL_V);
+    heap_free(in_path);
+    if (!fd.has_value()) {
+      heap_free(candidate);
+      continue; // name collision: retry
+    }
+    fd_close(fd.value());
+    base = candidate;
   }
-  SockaddrIn bound{};
-  int bound_len = sizeof(bound);
-  if (ws2->getsockname(listener, &bound, &bound_len) != 0) {
-    ws2->closesocket(listener);
+  if (base == nullptr)
     return EIO;
+  char *out_path = proxy_path(base, ".out");
+  if (out_path != nullptr) {
+    proxy_touch(out_path);
+    heap_free(out_path);
   }
-  *port_out = host_to_net16(bound.port);
   if (fd_socket_addref(pipe_fd) != 0) {
-    ws2->closesocket(listener);
+    heap_free(base);
     return EBADF;
   }
-  auto *proxy = static_cast<Proxy *>(heap_alloc(sizeof(Proxy)));
+  auto *proxy = static_cast<ParentProxy *>(heap_alloc(sizeof(ParentProxy)));
   if (proxy == nullptr) {
-    ws2->closesocket(listener);
     fd_close(pipe_fd);
+    heap_free(base);
     return ENOMEM;
   }
   proxy->ws2 = ws2;
-  proxy->listen_sock = listener;
   proxy->pipe_fd = pipe_fd;
   proxy->pipe_sock = sock.value();
-  HANDLE thread = ::CreateThread(nullptr, 64 * 1024, &proxy_thread, proxy, 0,
-                                 nullptr);
+  proxy->base = str_dup(base);
+  HANDLE thread = ::CreateThread(nullptr, 64 * 1024, &parent_proxy_thread,
+                                 proxy, 0, nullptr);
   if (thread == nullptr) {
-    ws2->closesocket(listener);
     fd_close(pipe_fd);
+    heap_free(proxy->base);
     heap_free(proxy);
+    heap_free(base);
     return EAGAIN;
   }
   ::CloseHandle(thread);
+  *base_out = base;
   return 0;
 }
 
-// Child side: connect to a proxy port and install the socket on
-// `target_fd`.  Best effort (descriptor application cannot report).
-void connect_proxy_fd(uint16_t port, int target_fd) {
-  Ws2 *ws2 = resolve_ws2();
-  if (ws2 == nullptr)
+// Child side: install a PIPE_FILE fd on `target_fd`.  No ws2
+// in the child at all: measured on device, a child that
+// initialises ws2 / creates sockets while the parent holds
+// the pipe socket wedges intermittently before main, and
+// SOCKET values cannot cross processes anyway.  The fd reads
+// and writes the proxy files directly (fd.cpp); the parent
+// proxy bridges files <-> pipe socket.  Best effort
+// (descriptor application cannot report).
+void install_pipe_proxy_fd(const char *base, int target_fd) {
+  if (base == nullptr || base[0] == '\0')
     return;
-  uintptr_t sock = ws2->socket(2, 1, 0);
-  if (sock == WINCE_INVALID_SOCKET)
+  auto fd = fd_alloc_pipe_file(base);
+  if (!fd.has_value())
     return;
-  SockaddrIn addr = loopback_addr(port);
-  if (ws2->connect(sock, &addr, sizeof(addr)) != 0) {
-    ws2->closesocket(sock);
-    return;
-  }
-  auto fd = fd_alloc_socket(sock, false);
-  if (!fd.has_value()) {
-    ws2->closesocket(sock);
-    return;
-  }
   if (fd.value() != target_fd) {
     fd_dup(fd.value(), 0, target_fd);
     fd_close(fd.value());
@@ -745,7 +990,8 @@ int spawn_actions_addchdir(SpawnFileActions *actions, const char *path) {
 //   u32 fd_count, then per fd:
 //     i32 target, u32 kind, i32 flags, i64 offset, u32 port, str path
 // kind: 0=close, 1=null (/dev/null), 2=debug out, 3=file (reopen
-// path with flags, seek to offset unless append), 4=tcp proxy port,
+// path with flags, seek to offset unless append), 4=pipe proxy
+// (path = proxy file base; port unused),
 // 5=directory (reopen path as dir fd), 6=dup of an already
 // installed child fd (port = source target; shares the open
 // file description, which is what 2>&1 means)
@@ -1045,13 +1291,23 @@ int describe_fd(int src, int32_t target, DescFd *out) {
     out->path = str_dup(path);
     return out->path != nullptr ? 0 : ENOMEM;
   }
+  case FdKind::PIPE_FILE: {
+    // Already a proxy end (we are a spawned child): the
+    // grandchild shares the same proxy files.
+    const char *path = fd_path(src);
+    if (path == nullptr)
+      return EBADF;
+    out->kind = DESC_TCP;
+    out->path = str_dup(path);
+    return out->path != nullptr ? 0 : ENOMEM;
+  }
   case FdKind::SOCKET: {
-    uint16_t port = 0;
-    int rc = start_pipe_proxy(src, &port);
+    char *base = nullptr;
+    int rc = start_pipe_proxy(src, &base);
     if (rc != 0)
       return rc;
     out->kind = DESC_TCP;
-    out->port = port;
+    out->path = base;
     return 0;
   }
   }
@@ -2079,7 +2335,7 @@ void proc_apply_spawn_descriptor(const char *path) {
       break;
     }
     case DESC_TCP:
-      connect_proxy_fd(static_cast<uint16_t>(port), target);
+      install_pipe_proxy_fd(fd_path_str, target);
       break;
     case DESC_DUP_OF:
       // Share the already-installed source description (2>&1,
