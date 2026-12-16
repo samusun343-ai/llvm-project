@@ -79,10 +79,27 @@ enum {
   CHK_CANCEL = 1u << 18,
   CHK_FORK = 1u << 19,
   CHK_STUB = 1u << 20,
+  CHK_BASE = 1u << 21,
 };
 
 extern "C" int _isatty(int fd);
 extern "C" int _getpid();
+// os::wince base contracts (execution team Q): fd table family,
+// __wince_open, pid/pthread borrowed lookups, creation flags.
+extern "C" void *__wince_fd_to_handle(int fd);
+extern "C" void *__wince_fd_detach_handle(int fd);
+extern "C" int __wince_handle_to_fd(void *handle);
+extern "C" unsigned __wince_fd_to_socket(int fd);
+extern "C" unsigned __wince_fd_detach_socket(int fd);
+extern "C" int __wince_socket_to_fd(unsigned socket);
+extern "C" void *__wince_pid_to_handle(int pid);
+extern "C" void *__wince_pthread_to_handle(void *thread);
+extern "C" int __wince_posix_spawnattr_set_creation_flags(void *attr,
+                                                          unsigned flags);
+extern "C" int __wince_open(const char *path, int flags, int mode,
+                            int share_mode, unsigned attributes);
+extern "C" int CloseHandle(void *handle);
+extern "C" unsigned WaitForSingleObject(void *handle, unsigned timeout);
 
 static void check(unsigned bit, bool ok, const char *what) {
   std::fprintf(out, "%s %s errno=%d\n", ok ? "ok  " : "FAIL", what, errno);
@@ -958,6 +975,125 @@ int main(int argc, char **argv) {
     ok = ok && setsid() == -1 && errno == EPERM;
     check(CHK_STUB, ok, "stub implementations (pid/shell/isatty/link/"
                         "times/ancillary/af-unix/setsid)");
+  }
+
+  // --- os::wince base contracts (execution team Q) ---
+  {
+    bool ok = true;
+    auto stage = [&](const char *name, bool cond) {
+      std::fprintf(out, "info base %s ok=%d errno=%d\n", name, cond ? 1 : 0,
+                   errno);
+      std::fflush(out);
+      ok = ok && cond;
+    };
+    // File fd -> borrowed handle -> detach -> adopt -> read back.
+    write_file("base.txt", "base-data");
+    int fd = open("base.txt", O_RDWR);
+    stage("open", fd >= 0);
+    void *borrowed = __wince_fd_to_handle(fd);
+    stage("fd_to_handle", borrowed != nullptr);
+    stage("fd_to_socket-invalid",
+          __wince_fd_to_socket(fd) == ~0u);
+    void *detached = __wince_fd_detach_handle(fd);
+    stage("detach_handle", detached != nullptr && detached == borrowed);
+    errno = 0;
+    stage("detached-fd-closed", read(fd, nullptr, 0) == -1 && errno == EBADF);
+    int fd2 = __wince_handle_to_fd(detached);
+    stage("handle_to_fd", fd2 >= 0);
+    stage("adopted-read", fd2 >= 0 && read_equals(fd2, "base-data"));
+    if (fd2 >= 0)
+      close(fd2);
+    // Synthetic fds have no handle to borrow or detach.
+    int nullfd = open("/dev/null", O_RDWR);
+    stage("synthetic-null",
+          nullfd >= 0 && __wince_fd_to_handle(nullfd) == nullptr &&
+              __wince_fd_detach_handle(nullfd) == nullptr);
+    if (nullfd >= 0)
+      close(nullfd);
+    // Socket fd -> borrowed SOCKET -> detach -> adopt.
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    stage("socket", listener >= 0);
+    unsigned sock = __wince_fd_to_socket(listener);
+    stage("fd_to_socket", sock != ~0u);
+    stage("socket-fd-no-handle", __wince_fd_to_handle(listener) == nullptr);
+    unsigned detached_sock = __wince_fd_detach_socket(listener);
+    stage("detach_socket", detached_sock == sock);
+    int listener2 = __wince_socket_to_fd(detached_sock);
+    stage("socket_to_fd", listener2 >= 0 &&
+                              __wince_fd_to_socket(listener2) == sock);
+    if (listener2 >= 0)
+      close(listener2);
+    // __wince_open: exclusive share mode blocks a second open,
+    // unknown share/attribute bits are EINVAL, read-only
+    // creation attributes land in stat.
+    unlink("base-exclusive.txt");
+    int ex = __wince_open("base-exclusive.txt", O_RDWR | O_CREAT, 0644,
+                          0 /* no sharing */, 0);
+    stage("wince_open-exclusive", ex >= 0);
+    errno = 0;
+    int second = open("base-exclusive.txt", O_RDWR);
+    stage("exclusive-blocks", second == -1);
+    if (second >= 0)
+      close(second);
+    if (ex >= 0)
+      close(ex);
+    errno = 0;
+    stage("share-delete-einval",
+          __wince_open("base.txt", O_RDONLY, 0, 0x00000004, 0) == -1 &&
+              errno == EINVAL);
+    errno = 0;
+    stage("attr-unknown-einval",
+          __wince_open("base.txt", O_RDONLY, 0, -1, 0x00010000u) == -1 &&
+              errno == EINVAL);
+    unlink("base-readonly.txt");
+    int ro = __wince_open("base-readonly.txt", O_WRONLY | O_CREAT, 0644, -1,
+                          0x00000001u /* FILE_ATTRIBUTE_READONLY */);
+    struct stat st {};
+    stage("readonly-attr",
+          ro >= 0 && stat("base-readonly.txt", &st) == 0 &&
+              (st.st_mode & 0222) == 0);
+    if (ro >= 0)
+      close(ro);
+    chmod("base-readonly.txt", 0644);
+    unlink("base-readonly.txt");
+    unlink("base-exclusive.txt");
+    // pthread borrowed handle: created thread has one, main does not.
+    pthread_t thread;
+    kill_seen = 0;
+    stage("pthread-create",
+          pthread_create(&thread, nullptr, kill_target, nullptr) == 0);
+    stage("pthread_to_handle",
+          __wince_pthread_to_handle(thread) != nullptr &&
+              __wince_pthread_to_handle(pthread_self()) == nullptr);
+    pthread_kill(thread, SIGUSR1);
+    pthread_join(thread, nullptr);
+    // Child pid borrowed handle + creation flags validation.
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    stage("creation-flags-unknown",
+          __wince_posix_spawnattr_set_creation_flags(&attr, 0x08000000u) ==
+              EINVAL);
+    stage("creation-flags-ok",
+          __wince_posix_spawnattr_set_creation_flags(&attr, 0) == 0);
+    char *child_argv[] = {self_path, const_cast<char *>("child-echo"),
+                          nullptr};
+    pid_t child = 0;
+    int rc = posix_spawn(&child, self_path, nullptr, &attr, child_argv,
+                         environ);
+    posix_spawnattr_destroy(&attr);
+    stage("spawn", rc == 0 && child > 0);
+    void *proc = __wince_pid_to_handle(static_cast<int>(child));
+    stage("pid_to_handle", proc != nullptr);
+    if (proc != nullptr)
+      stage("pid-handle-waits", WaitForSingleObject(proc, 10000) == 0);
+    int status = 0;
+    stage("wait", waitpid(child, &status, 0) == child &&
+                      WIFEXITED(status) && WEXITSTATUS(status) == 7);
+    stage("pid-reaped-null",
+          __wince_pid_to_handle(static_cast<int>(child)) == nullptr);
+    check(CHK_BASE, ok,
+          "os::wince base contracts (fd/handle/socket/open/pid/"
+          "pthread/creation-flags)");
   }
 
   // --- fork is honestly unsupported ---

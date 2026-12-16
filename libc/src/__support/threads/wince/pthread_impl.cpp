@@ -1985,3 +1985,28 @@ void pthread_deliver_pending(void) {
 extern "C" void __wince_pthread_init_main(void) {
   LIBC_NAMESPACE::wince::pthread_impl::pthread_init_main();
 }
+
+// os::wince base contract (rust/os-wince-report.md 4.1):
+// borrowed native thread handle for a pthread descriptor, or
+// nullptr for the main thread, a foreign thread, or a descriptor
+// that is no longer registered.  The descriptor owns the handle
+// until join/detach reaps it; the caller must not close it.
+// Classification: (2)似ているが違う -- pthread_t is a descriptor
+// pointer here, the HANDLE behind it is the native identity.
+// The registry walk validates the descriptor without
+// dereferencing a stale pthread_t.
+extern "C" void *__wince_pthread_to_handle(void *thread) {
+  using namespace LIBC_NAMESPACE::wince::pthread_impl;
+  if (thread == nullptr)
+    return nullptr;
+  lock_registry();
+  for (Descriptor *t = thread_list; t != nullptr; t = t->next) {
+    if (static_cast<void *>(t) == thread) {
+      void *handle = t->handle;
+      unlock_registry();
+      return handle;
+    }
+  }
+  unlock_registry();
+  return nullptr;
+}

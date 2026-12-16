@@ -1536,8 +1536,19 @@ int proc_spawn(int32_t *pid_out, const char *path,
   // device, both "\\" and a real directory).  The child's cwd
   // travels in the spawn descriptor instead and is applied by
   // libc init before main, which is where cwd exists on WinCE.
+  // Native creation flags recorded by
+  // __wince_posix_spawnattr_set_creation_flags in reserved1[0]
+  // (the 32-byte SpawnAttr contract has room there).  They go to
+  // CreateProcessW verbatim; a flag the device does not support
+  // fails the spawn instead of being silently dropped.
+  DWORD creation_flags =
+      attr != nullptr
+          ? static_cast<DWORD>(
+                reinterpret_cast<uintptr_t>(attr->reserved1[0]))
+          : 0;
   BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
-                                0, 0, nullptr, nullptr, &startup, &info);
+                                0, creation_flags, nullptr, nullptr,
+                                &startup, &info);
   DWORD create_error = created ? 0 : ::GetLastError();
   heap_free(program_wide);
   heap_free(cmd_wide);
@@ -2125,3 +2136,76 @@ extern "C" int __wince_child_native_exit_code(int32_t pid, uint32_t *code) {
   unlock_registry();
   return -1;
 }
+
+// --- os::wince base contracts (pid lookup + creation flags) -------
+// Contract: rust/os-wince-report.md 4.1.  Classification:
+// pid->handle (2)似ているが違う (synthetic pid over a native
+// process handle the spawn registry owns), creation_flags
+// (3)仕様分離 (native generation flags exposed through the spawn
+// attributes instead of a fork-shaped API).
+extern "C" {
+
+// Borrowed process handle for a synthetic pid from the spawn
+// registry, or nullptr for an unknown/reaped pid (including this
+// process's own pid: no native handle for self is held).  The
+// registry owns the handle until waitpid reaps the child; the
+// caller must not close it.
+void *__wince_pid_to_handle(int32_t pid) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (pid <= 0)
+    return nullptr;
+  lock_registry();
+  Child *child = find_child(pid);
+  void *handle = child != nullptr ? child->process : nullptr;
+  unlock_registry();
+  return handle;
+}
+
+// Record native CREATE_* flags in the spawn attributes (OR is
+// the caller's job: std::os::wince::CommandExt accumulates).
+// Returns 0 or an errno value, like the other spawnattr setters.
+// Bits with no meaning on this device class -- desktop console /
+// WOW / job / affinity / protected-process flags -- are refused
+// with EINVAL rather than silently dropped; the remaining bits
+// are passed to CreateProcessW verbatim at spawn time, where an
+// unsupported flag fails the spawn.
+int __wince_posix_spawnattr_set_creation_flags(void *attr, uint32_t flags) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (attr == nullptr)
+    return EINVAL;
+  constexpr uint32_t UNSUPPORTED =
+      0x00000001u /* DEBUG_PROCESS */ |
+      0x00000002u /* DEBUG_ONLY_THIS_PROCESS */ |
+      0x00000008u /* DETACHED_PROCESS: no console to detach from */ |
+      0x00000010u /* CREATE_NEW_CONSOLE */ |
+      0x00000200u /* CREATE_NEW_PROCESS_GROUP: pgid is the
+                     registry's, see POSIX_SPAWN_SETPGROUP */ |
+      0x00000400u /* CREATE_UNICODE_ENVIRONMENT: env travels in
+                     the spawn descriptor */ |
+      0x00000800u /* CREATE_SEPARATE_WOW_VDM */ |
+      0x00001000u /* CREATE_SHARED_WOW_VDM */ |
+      0x00002000u /* CREATE_FORCEDOS */ |
+      0x00010000u /* INHERIT_PARENT_AFFINITY: single core */ |
+      0x00040000u /* CREATE_PROTECTED_PROCESS */ |
+      0x00080000u /* EXTENDED_STARTUPINFO_PRESENT: no extended
+                     startup info is supplied */ |
+      0x00100000u /* PROCESS_MODE_BACKGROUND_BEGIN */ |
+      0x00200000u /* PROCESS_MODE_BACKGROUND_END */ |
+      0x01000000u /* CREATE_BREAKAWAY_FROM_JOB */ |
+      0x02000000u /* CREATE_PRESERVE_CODE_AUTHZ_LEVEL */ |
+      0x04000000u /* CREATE_DEFAULT_ERROR_MODE */ |
+      0x08000000u /* CREATE_NO_WINDOW: there is no console
+                     window to suppress */ |
+      0x10000000u /* PROFILE_USER */ |
+      0x20000000u /* PROFILE_KERNEL */ |
+      0x40000000u /* PROFILE_SERVER */ |
+      0x80000000u /* CREATE_IGNORE_SYSTEM_DEFAULT */;
+  if ((flags & UNSUPPORTED) != 0)
+    return EINVAL;
+  auto *spawn_attr = static_cast<SpawnAttr *>(attr);
+  spawn_attr->reserved1[0] =
+      reinterpret_cast<void *>(static_cast<uintptr_t>(flags));
+  return 0;
+}
+
+} // extern "C"

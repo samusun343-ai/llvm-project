@@ -22,6 +22,7 @@
 #include "src/__support/OSUtil/wince/api.h"
 #include "src/__support/OSUtil/wince/errno.h"
 #include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
 #include "src/string/memory_utils/inline_memcpy.h"
 
@@ -902,7 +903,8 @@ namespace {
 
 // Open an already-resolved path with POSIX flags.  Takes
 // ownership of `resolved` only on success.
-ErrorOr<int> open_resolved(char *resolved, int flags) {
+ErrorOr<int> open_resolved(char *resolved, int flags,
+                           int share_mode = -1, uint32_t attributes = 0) {
   // Link markers: follow unless O_NOFOLLOW.  Depth-guarded.
   {
     char target[1024];
@@ -918,7 +920,7 @@ ErrorOr<int> open_resolved(char *resolved, int flags) {
       if (next == nullptr)
         return Error(error);
       ++link_depth;
-      auto result = open_resolved(next, flags);
+      auto result = open_resolved(next, flags, share_mode, attributes);
       --link_depth;
       if (result.has_value())
         heap_free(resolved);
@@ -1088,8 +1090,20 @@ ErrorOr<int> open_resolved(char *resolved, int flags) {
   else
     disposition = (flags & O_TRUNC_V) != 0 ? TRUNCATE_EXISTING : OPEN_EXISTING;
 
-  HANDLE handle = ::CreateFileW(wide, access, FILE_SHARE_RW, nullptr,
-                                disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+  // Native share mode / creation attributes (__wince_open).  The
+  // POSIX form passes share_mode=-1 / attributes=0 and gets the
+  // historical FILE_SHARE_RW + FILE_ATTRIBUTE_NORMAL.  Only the
+  // regular-file CreateFileW below can honour them; synthesised
+  // devices, directories, fifo markers and link targets have no
+  // native sharing object, so the values are validated by the
+  // caller and then have no effect there (stated contract, not a
+  // silent drop of an unknown bit).
+  DWORD share = share_mode < 0 ? FILE_SHARE_RW
+                               : static_cast<DWORD>(share_mode);
+  DWORD create_attrs = attributes != 0 ? static_cast<DWORD>(attributes)
+                                       : FILE_ATTRIBUTE_NORMAL;
+  HANDLE handle = ::CreateFileW(wide, access, share, nullptr, disposition,
+                                create_attrs, nullptr);
   heap_free(wide);
   if (handle == INVALID_HANDLE_VALUE)
     return Error(last_errno());
@@ -2773,3 +2787,204 @@ int fifo_open_resolved(const char *resolved, int flags, int *error) {
 
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
+
+// --- os::wince base contracts (fd table family + __wince_open) -----
+// Contract: rust/os-wince-report.md 4.1 in the toolchain record.
+// Borrowed lookups return the native object behind a descriptor or
+// null / INVALID_SOCKET for synthetic descriptors (directory,
+// /dev/null, stdio, pipe proxy, extension) and for the wrong kind;
+// the caller must not close a borrowed result.  Detach removes the
+// descriptor without closing the native object and transfers
+// ownership; on failure the descriptor is untouched.  Adopt takes
+// ownership on success only; on failure (-1, errno set) ownership
+// stays with the caller.  Classification: (2)似ているが違う --
+// the fd table is a compatibility layer over native objects, so
+// ownership transfer has to go through the table (refcounts,
+// trash tracking) instead of a raw DuplicateHandle+close in std.
+extern "C" {
+
+void *__wince_fd_to_handle(int fd) {
+  using namespace LIBC_NAMESPACE::wince;
+  return fd_handle(fd);
+}
+
+void *__wince_fd_detach_handle(int fd) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind != FdKind::FILE)
+    return nullptr;
+  FdEntry &e = fd_table[fd];
+  HANDLE handle = e.handle;
+  if (handle == nullptr)
+    return nullptr;
+  if (e.refcount != nullptr && *e.refcount > 1) {
+    // dup'd slots share this handle.  Transfer a duplicate (same
+    // open-file description, shared file position) so the other
+    // descriptors keep working; the table keeps the original.
+    HANDLE dup = nullptr;
+    HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
+    if (!::DuplicateHandle(self, handle, self, &dup, 0, 0,
+                           2 /* DUPLICATE_SAME_ACCESS */))
+      return nullptr; // descriptor untouched
+    drop_rec_locks(e.path);
+    --(*e.refcount);
+    if (__wince_ext_fd_closed != nullptr)
+      __wince_ext_fd_closed(fd);
+    clear_entry(e);
+    return dup;
+  }
+  // Sole owner: hand over the handle itself.  Trash tracking for
+  // an unlinked-but-open file follows the handle value: dropping
+  // it from the pending list lets the sweep retry the delete
+  // after the caller closes it (the attempt while it is still
+  // open fails with a sharing violation and the entry stays).
+  drop_rec_locks(e.path);
+  drop_flocks(e.refcount);
+  heap_free(e.path);
+  heap_free(e.refcount);
+  clear_entry(e);
+  if (__wince_ext_fd_closed != nullptr)
+    __wince_ext_fd_closed(fd);
+  pending_delete_handle_closed(handle);
+  return handle;
+}
+
+int __wince_handle_to_fd(void *handle) {
+  using namespace LIBC_NAMESPACE::wince;
+  HANDLE h = static_cast<HANDLE>(handle);
+  if (h == nullptr || h == INVALID_HANDLE_VALUE) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return -1;
+  }
+  // Adopting a handle the table already owns would double-close
+  // it; that is a caller ownership error, refused honestly.
+  for (int i = 0; i < MAX_FDS; ++i)
+    if (fd_table[i].kind == FdKind::FILE && fd_table[i].handle == h) {
+      LIBC_NAMESPACE::libc_errno = EINVAL;
+      return -1;
+    }
+  int fd = alloc_fd();
+  if (fd < 0) {
+    LIBC_NAMESPACE::libc_errno = EMFILE;
+    return -1;
+  }
+  FdEntry &e = fd_table[fd];
+  clear_entry(e);
+  e.kind = FdKind::FILE;
+  e.handle = h;
+  e.flags = O_RDWR_V;
+  // Access mode of an adopted handle is not queryable here;
+  // readable/writable are both claimed and the native ReadFile /
+  // WriteFile reports the real restriction as an errno.
+  e.readable = true;
+  e.writable = true;
+  return fd;
+}
+
+uint32_t __wince_fd_to_socket(int fd) {
+  using namespace LIBC_NAMESPACE::wince;
+  auto sock = fd_socket(fd);
+  return sock.has_value() ? static_cast<uint32_t>(sock.value())
+                          : ~uint32_t(0); // INVALID_SOCKET
+}
+
+uint32_t __wince_fd_detach_socket(int fd) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind != FdKind::SOCKET)
+    return ~uint32_t(0);
+  FdEntry &e = fd_table[fd];
+  if (e.refcount != nullptr && *e.refcount > 1)
+    // dup'd socket descriptors share the SOCKET and the device
+    // has no WSADuplicateSocket (api.h), so there is no second
+    // native object to transfer.  Fail with the descriptor
+    // untouched rather than double-owning the socket; closing
+    // the duplicates first makes detach succeed.
+    return ~uint32_t(0);
+  uint32_t sock = static_cast<uint32_t>(e.sock);
+  drop_rec_locks(e.path);
+  drop_flocks(e.refcount);
+  heap_free(e.path);
+  heap_free(e.refcount);
+  clear_entry(e);
+  if (__wince_ext_fd_closed != nullptr)
+    __wince_ext_fd_closed(fd);
+  return sock;
+}
+
+int __wince_socket_to_fd(uint32_t socket) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (socket == ~uint32_t(0)) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return -1;
+  }
+  for (int i = 0; i < MAX_FDS; ++i)
+    if (fd_table[i].kind == FdKind::SOCKET &&
+        fd_table[i].sock == static_cast<uintptr_t>(socket)) {
+      LIBC_NAMESPACE::libc_errno = EINVAL;
+      return -1;
+    }
+  auto fd = fd_alloc_socket(static_cast<uintptr_t>(socket), false);
+  if (!fd.has_value()) {
+    LIBC_NAMESPACE::libc_errno = fd.error();
+    return -1;
+  }
+  return fd.value();
+}
+
+// open() with native share mode and creation attributes.
+// share_mode is the FILE_SHARE_* mask (only READ/WRITE exist on
+// CE; -1 = the POSIX layer default READ|WRITE, 0 = exclusive).
+// attributes is the FILE_ATTRIBUTE_* mask applied at creation
+// (0 = NORMAL).  Unknown bits are EINVAL, never silently dropped
+// (FILE_SHARE_DELETE makes every CE open fail; design/posix.md 9).
+// mode follows POSIX creation semantics for the one bit the
+// filesystem can represent: no owner-write bit creates the file
+// read-only.  Path resolution, link markers, trash emulation and
+// synthetic devices are exactly open()'s.
+int __wince_open(const char *path, int flags, int mode, int share_mode,
+                 uint32_t attributes) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (path == nullptr) {
+    LIBC_NAMESPACE::libc_errno = EFAULT;
+    return -1;
+  }
+  if (share_mode < -1 ||
+      (share_mode >= 0 &&
+       (static_cast<uint32_t>(share_mode) &
+        ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) != 0)) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return -1;
+  }
+  // FILE_ATTRIBUTE_* values the CE filesystem represents:
+  // READONLY/HIDDEN/SYSTEM/ARCHIVE/NORMAL.  Anything else
+  // (DIRECTORY, TEMPORARY, OFFLINE, encryption/compression
+  // desktop bits, ...) is refused instead of ignored.
+  constexpr uint32_t KNOWN_ATTRS = 0x00000001u /* READONLY */ |
+                                   0x00000002u /* HIDDEN */ |
+                                   0x00000004u /* SYSTEM */ |
+                                   0x00000020u /* ARCHIVE */ |
+                                   0x00000080u /* NORMAL */;
+  if ((attributes & ~KNOWN_ATTRS) != 0) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return -1;
+  }
+  uint32_t attrs = attributes;
+  if ((flags & O_CREAT_V) != 0 && (mode & 0200) == 0)
+    attrs |= 0x00000001u; // read-only creation
+  if ((attrs & 0x00000080u) != 0 && (attrs & ~0x00000080u) != 0)
+    attrs &= ~0x00000080u; // NORMAL only stands alone
+  int error = 0;
+  char *resolved = resolve_at(AT_FDCWD_VALUE, path, &error);
+  if (resolved == nullptr) {
+    LIBC_NAMESPACE::libc_errno = error;
+    return -1;
+  }
+  auto fd = open_resolved(resolved, flags, share_mode, attrs);
+  if (!fd.has_value()) {
+    heap_free(resolved);
+    LIBC_NAMESPACE::libc_errno = fd.error();
+    return -1;
+  }
+  return fd.value();
+}
+
+} // extern "C"
