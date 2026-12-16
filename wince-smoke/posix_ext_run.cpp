@@ -1,0 +1,635 @@
+//===-- posix_ext_run.cpp - POSIX extension surface self-check ----*- C++ -*-===//
+//
+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//
+// epoll/eventfd/timerfd/signalfd/inotify, AF_UNIX + SCM_RIGHTS,
+// mkfifo, chroot, semaphores, pty/termios, dladdr, statx
+// birthtime, system/popen, process groups, uid/grp/pwd, uname,
+// sigwait, scandir, shm/memfd, ifaddrs, pthread cancellation.
+// Each check uses the API the way real code does (proper
+// initialisation, prerequisites and call context).
+//
+// Verdict in \Storage Card\RESULT-POSIX-EXT.TXT, last line:
+//   POSIX-EXT DONE pass=<0|1> fail_mask=0x<hex>
+//
+//===----------------------------------------------------------------------===//
+
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <grp.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <poll.h>
+#include <pthread.h>
+#include <pwd.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static const char result_path[] = "\\Storage Card\\RESULT-POSIX-EXT.TXT";
+static const char work_dir[] = "/Storage Card/POSIXEXT";
+static FILE *out;
+static unsigned fail_mask;
+
+enum {
+  CHK_EPOLL = 1u << 0,
+  CHK_TIMERFD = 1u << 1,
+  CHK_SIGNALFD = 1u << 2,
+  CHK_INOTIFY = 1u << 3,
+  CHK_AFUNIX = 1u << 4,
+  CHK_SCM = 1u << 5,
+  CHK_FIFO = 1u << 6,
+  CHK_CHROOT = 1u << 7,
+  CHK_SEM = 1u << 8,
+  CHK_PTY = 1u << 9,
+  CHK_DLADDR = 1u << 10,
+  CHK_STATX = 1u << 11,
+  CHK_SYSTEM = 1u << 12,
+  CHK_PGRP = 1u << 13,
+  CHK_IDENTITY = 1u << 14,
+  CHK_UNAME = 1u << 15,
+  CHK_SIGWAIT = 1u << 16,
+  CHK_MISC = 1u << 17,
+  CHK_CANCEL = 1u << 18,
+  CHK_FORK = 1u << 19,
+};
+
+static void check(unsigned bit, bool ok, const char *what) {
+  std::fprintf(out, "%s %s errno=%d\n", ok ? "ok  " : "FAIL", what, errno);
+  if (!ok)
+    fail_mask |= bit;
+}
+
+static void write_file(const char *path, const char *text) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd >= 0) {
+    write(fd, text, std::strlen(text));
+    close(fd);
+  }
+}
+
+static bool read_equals(int fd, const char *want) {
+  char buf[128] = {};
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  return n == static_cast<ssize_t>(std::strlen(want)) &&
+         std::strcmp(buf, want) == 0;
+}
+
+static void *cancel_target(void *) {
+  for (;;) {
+    pthread_testcancel();
+    usleep(1000);
+  }
+  return nullptr;
+}
+
+static volatile sig_atomic_t kill_seen;
+static void on_usr1(int) { kill_seen = 1; }
+static void *kill_target(void *) {
+  for (int i = 0; i < 200 && !kill_seen; ++i) {
+    pthread_testcancel();
+    usleep(5000);
+  }
+  return nullptr;
+}
+
+int main(int argc, char **argv) {
+  // Child modes for system/popen/spawn checks.
+  if (argc > 1 && std::strcmp(argv[1], "child-echo") == 0) {
+    std::printf("child-echo-output\n");
+    std::fflush(stdout);
+    return 7;
+  }
+  if (argc > 1 && std::strcmp(argv[1], "child-sleep") == 0) {
+    sleep(30);
+    return 0;
+  }
+  if (argc > 2 && std::strcmp(argv[1], "child-chroot") == 0) {
+    // argv[2] is the root (relative to the inherited cwd).
+    if (chroot(argv[2]) != 0)
+      return 2;
+    int fd = open("/inside.txt", O_RDONLY);
+    if (fd < 0)
+      return 3;
+    char buf[16] = {};
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n != 6 || std::strcmp(buf, "inside") != 0)
+      return 4;
+    int escape = open("/../inside.txt", O_RDONLY);
+    if (escape < 0)
+      return 5;
+    close(escape);
+    return 0;
+  }
+
+  out = std::fopen(result_path, "w");
+  if (out == nullptr)
+    return 1;
+  mkdir("/Storage Card", 0755);
+  mkdir(work_dir, 0755);
+  chdir(work_dir);
+
+  char self_path[512] = {};
+  ssize_t self_len = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
+  if (self_len > 0)
+    self_path[self_len] = '\0';
+
+  // --- epoll + eventfd ---
+  {
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    struct epoll_event ev {};
+    ev.events = EPOLLIN;
+    ev.data.fd = efd;
+    bool ok = efd >= 0 && ep >= 0 &&
+              epoll_ctl(ep, EPOLL_CTL_ADD, efd, &ev) == 0;
+    struct epoll_event events[4];
+    ok = ok && epoll_wait(ep, events, 4, 0) == 0;
+    uint64_t one = 5;
+    ok = ok && write(efd, &one, 8) == 8;
+    int n = epoll_wait(ep, events, 4, 1000);
+    ok = ok && n == 1 && events[0].data.fd == efd &&
+         (events[0].events & EPOLLIN);
+    uint64_t value = 0;
+    ok = ok && read(efd, &value, 8) == 8 && value == 5;
+    // select() over the same fd kind.
+    write(efd, &one, 8);
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(efd, &rfds);
+    struct timeval tv {1, 0};
+    ok = ok && select(efd + 1, &rfds, nullptr, nullptr, &tv) == 1 &&
+         FD_ISSET(efd, &rfds);
+    read(efd, &value, 8);
+    close(ep);
+    close(efd);
+    check(CHK_EPOLL, ok, "epoll+eventfd+select");
+  }
+
+  // --- timerfd ---
+  {
+    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK);
+    struct itimerspec its {};
+    its.it_value.tv_nsec = 50 * 1000 * 1000;
+    bool ok = tfd >= 0 && timerfd_settime(tfd, 0, &its, nullptr) == 0;
+    struct pollfd pfd {tfd, POLLIN, 0};
+    ok = ok && poll(&pfd, 1, 2000) == 1 && (pfd.revents & POLLIN);
+    uint64_t expirations = 0;
+    ok = ok && read(tfd, &expirations, 8) == 8 && expirations >= 1;
+    close(tfd);
+    check(CHK_TIMERFD, ok, "timerfd");
+  }
+
+  // --- signalfd + alarm ---
+  {
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGALRM);
+    int sfd = signalfd(-1, &mask, SFD_NONBLOCK);
+    alarm(1);
+    struct pollfd pfd {sfd, POLLIN, 0};
+    bool ok = sfd >= 0 && poll(&pfd, 1, 3000) == 1;
+    struct signalfd_siginfo info {};
+    ok = ok && read(sfd, &info, sizeof(info)) ==
+                   static_cast<ssize_t>(sizeof(info)) &&
+         info.ssi_signo == SIGALRM;
+    close(sfd);
+    check(CHK_SIGNALFD, ok, "signalfd+alarm");
+  }
+
+  // --- inotify ---
+  {
+    int ifd = inotify_init1(IN_NONBLOCK);
+    int wd = inotify_add_watch(ifd, work_dir, IN_CREATE | IN_MODIFY |
+                                                  IN_DELETE);
+    bool ok = ifd >= 0 && wd >= 0;
+    write_file("watched.txt", "hello");
+    bool saw_create = false;
+    for (int i = 0; i < 40 && !saw_create; ++i) {
+      char buf[1024];
+      ssize_t n = read(ifd, buf, sizeof(buf));
+      if (n > 0) {
+        for (char *p = buf; p < buf + n;) {
+          auto *event = reinterpret_cast<struct inotify_event *>(p);
+          if ((event->mask & IN_CREATE) &&
+              std::strcmp(event->name, "watched.txt") == 0)
+            saw_create = true;
+          p += sizeof(struct inotify_event) + event->len;
+        }
+      } else {
+        usleep(50000);
+      }
+    }
+    ok = ok && saw_create;
+    inotify_rm_watch(ifd, wd);
+    close(ifd);
+    unlink("watched.txt");
+    check(CHK_INOTIFY, ok, "inotify");
+  }
+
+  // --- AF_UNIX stream + abstract + dgram ---
+  {
+    unlink("sock1");
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    std::strcpy(addr.sun_path, "sock1");
+    bool ok = listener >= 0 &&
+              bind(listener, reinterpret_cast<struct sockaddr *>(&addr),
+                   sizeof(addr)) == 0 &&
+              listen(listener, 1) == 0;
+    struct stat st {};
+    ok = ok && stat("sock1", &st) == 0 && S_ISSOCK(st.st_mode);
+    int client = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok = ok && client >= 0 &&
+         connect(client, reinterpret_cast<struct sockaddr *>(&addr),
+                 sizeof(addr)) == 0;
+    int accepted = accept(listener, nullptr, nullptr);
+    ok = ok && accepted >= 0;
+    ok = ok && write(client, "ping", 4) == 4 && read_equals(accepted, "ping");
+    struct sockaddr_un bound {};
+    socklen_t bound_len = sizeof(bound);
+    ok = ok && getsockname(listener,
+                           reinterpret_cast<struct sockaddr *>(&bound),
+                           &bound_len) == 0 &&
+         std::strcmp(bound.sun_path, "sock1") == 0;
+    close(client);
+    close(accepted);
+    close(listener);
+    unlink("sock1");
+
+    // Abstract name.
+    int alistener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un aaddr {};
+    aaddr.sun_family = AF_UNIX;
+    std::strcpy(aaddr.sun_path + 1, "posix-ext-abstract");
+    socklen_t alen = sizeof(aaddr.sun_family) + 1 +
+                     std::strlen("posix-ext-abstract");
+    ok = ok && alistener >= 0 &&
+         bind(alistener, reinterpret_cast<struct sockaddr *>(&aaddr),
+              alen) == 0 &&
+         listen(alistener, 1) == 0;
+    int aclient = socket(AF_UNIX, SOCK_STREAM, 0);
+    ok = ok && aclient >= 0 &&
+         connect(aclient, reinterpret_cast<struct sockaddr *>(&aaddr),
+                 alen) == 0;
+    int aaccepted = accept(alistener, nullptr, nullptr);
+    ok = ok && aaccepted >= 0 && write(aclient, "abs", 3) == 3 &&
+         read_equals(aaccepted, "abs");
+    close(aclient);
+    close(aaccepted);
+    close(alistener);
+    check(CHK_AFUNIX, ok, "af_unix stream+abstract");
+  }
+
+  // --- SCM_RIGHTS + credentials over socketpair ---
+  {
+    int pair[2];
+    bool ok = socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0;
+    write_file("scm.txt", "via-fd");
+    int file_fd = open("scm.txt", O_RDONLY);
+    ok = ok && file_fd >= 0;
+    char control[CMSG_SPACE(sizeof(int))];
+    struct iovec iov {const_cast<char *>("x"), 1};
+    struct msghdr msg {};
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control;
+    msg.msg_controllen = sizeof(control);
+    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    std::memcpy(CMSG_DATA(cmsg), &file_fd, sizeof(int));
+    ok = ok && sendmsg(pair[0], &msg, 0) == 1;
+    char recv_control[CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct ucred))];
+    char byte = 0;
+    struct iovec riov {&byte, 1};
+    struct msghdr rmsg {};
+    rmsg.msg_iov = &riov;
+    rmsg.msg_iovlen = 1;
+    rmsg.msg_control = recv_control;
+    rmsg.msg_controllen = sizeof(recv_control);
+    int passcred = 1;
+    setsockopt(pair[1], SOL_SOCKET, SO_PASSCRED, &passcred, sizeof(passcred));
+    ok = ok && recvmsg(pair[1], &rmsg, 0) == 1 && byte == 'x';
+    int received_fd = -1;
+    bool saw_cred = false;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&rmsg); c != nullptr;
+         c = CMSG_NXTHDR(&rmsg, c)) {
+      if (c->cmsg_type == SCM_RIGHTS)
+        std::memcpy(&received_fd, CMSG_DATA(c), sizeof(int));
+      if (c->cmsg_type == SCM_CREDENTIALS)
+        saw_cred = true;
+    }
+    ok = ok && received_fd >= 0 && read_equals(received_fd, "via-fd");
+    std::fprintf(out, "info scm cred=%d\n", saw_cred ? 1 : 0);
+    if (received_fd >= 0)
+      close(received_fd);
+    close(file_fd);
+    close(pair[0]);
+    close(pair[1]);
+    unlink("scm.txt");
+    check(CHK_SCM, ok, "scm_rights+credentials");
+  }
+
+  // --- mkfifo ---
+  {
+    unlink("fifo1");
+    bool ok = mkfifo("fifo1", 0644) == 0;
+    struct stat st {};
+    ok = ok && stat("fifo1", &st) == 0 && S_ISFIFO(st.st_mode);
+    int reader = open("fifo1", O_RDONLY | O_NONBLOCK);
+    int writer = open("fifo1", O_WRONLY | O_NONBLOCK);
+    ok = ok && reader >= 0 && writer >= 0;
+    ok = ok && write(writer, "fifo-data", 9) == 9 &&
+         read_equals(reader, "fifo-data");
+    close(reader);
+    close(writer);
+    unlink("fifo1");
+    check(CHK_FIFO, ok, "mkfifo");
+  }
+
+  // --- chroot (in a child: chroot is one-way) ---
+  {
+    mkdir("root", 0755);
+    write_file("root/inside.txt", "inside");
+    char *child_argv[] = {self_path, const_cast<char *>("child-chroot"),
+                          const_cast<char *>("root"), nullptr};
+    pid_t child = 0;
+    int rc = posix_spawn(&child, self_path, nullptr, nullptr, child_argv,
+                         environ);
+    int status = 0;
+    bool ok = rc == 0 && waitpid(child, &status, 0) == child &&
+              WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    check(CHK_CHROOT, ok, "chroot");
+  }
+
+  // --- semaphores ---
+  {
+    sem_t sem;
+    bool ok = sem_init(&sem, 0, 1) == 0 && sem_trywait(&sem) == 0 &&
+              sem_trywait(&sem) == -1 && errno == EAGAIN &&
+              sem_post(&sem) == 0 && sem_wait(&sem) == 0;
+    int value = -1;
+    sem_post(&sem);
+    ok = ok && sem_getvalue(&sem, &value) == 0 && value == 1;
+    sem_destroy(&sem);
+    sem_unlink("/posix-ext-sem");
+    sem_t *named = sem_open("/posix-ext-sem", O_CREAT | O_EXCL, 0644, 2);
+    ok = ok && named != SEM_FAILED && sem_trywait(named) == 0 &&
+         sem_post(named) == 0 && sem_close(named) == 0 &&
+         sem_unlink("/posix-ext-sem") == 0;
+    check(CHK_SEM, ok, "semaphore unnamed+named");
+  }
+
+  // --- pty + termios ---
+  {
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    bool ok = master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0;
+    char *slave_name = ptsname(master);
+    ok = ok && slave_name != nullptr;
+    int slave = slave_name != nullptr ? open(slave_name, O_RDWR) : -1;
+    ok = ok && slave >= 0 && isatty(slave) == 1 && isatty(master) == 1;
+    struct termios tio {};
+    ok = ok && tcgetattr(slave, &tio) == 0;
+    tio.c_lflag &= ~ECHO;
+    ok = ok && tcsetattr(slave, TCSANOW, &tio) == 0;
+    struct termios tio2 {};
+    ok = ok && tcgetattr(master, &tio2) == 0 && (tio2.c_lflag & ECHO) == 0;
+    ok = ok && write(master, "hello-pty", 9) == 9 &&
+         read_equals(slave, "hello-pty");
+    ok = ok && write(slave, "reply", 5) == 5 && read_equals(master, "reply");
+    close(slave);
+    close(master);
+    check(CHK_PTY, ok, "pty+termios");
+  }
+
+  // --- dladdr ---
+  {
+    Dl_info info {};
+    int rc = dladdr(reinterpret_cast<void *>(&main), &info);
+    bool ok = rc != 0 && info.dli_fbase != nullptr &&
+              info.dli_fname != nullptr;
+    std::fprintf(out, "info dladdr fname=%s sname=%s\n",
+                 info.dli_fname != nullptr ? info.dli_fname : "(null)",
+                 info.dli_sname != nullptr ? info.dli_sname : "(null)");
+    check(CHK_DLADDR, ok, "dladdr");
+  }
+
+  // --- statx birthtime ---
+  {
+    write_file("btime.txt", "x");
+    struct statx stx {};
+    bool ok = statx(AT_FDCWD, "btime.txt", 0, STATX_BASIC_STATS | STATX_BTIME,
+                    &stx) == 0 &&
+              (stx.stx_mask & STATX_BTIME) != 0 && stx.stx_btime.tv_sec > 0;
+    std::fprintf(out, "info statx mask=0x%x btime=%lld\n", stx.stx_mask,
+                 static_cast<long long>(stx.stx_btime.tv_sec));
+    unlink("btime.txt");
+    check(CHK_STATX, ok, "statx birthtime");
+  }
+
+  // --- system / popen (self as the command) ---
+  {
+    bool ok = self_path[0] != '\0';
+    char command[640];
+    std::snprintf(command, sizeof(command), "%s child-echo", self_path);
+    int status = system(command);
+    ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 7;
+    FILE *pipe = popen(command, "r");
+    char buf[128] = {};
+    ok = ok && pipe != nullptr &&
+         std::fgets(buf, sizeof(buf), pipe) != nullptr &&
+         std::strstr(buf, "child-echo-output") != nullptr;
+    int pstatus = pipe != nullptr ? pclose(pipe) : -1;
+    ok = ok && WIFEXITED(pstatus) && WEXITSTATUS(pstatus) == 7;
+    check(CHK_SYSTEM, ok, "system+popen");
+  }
+
+  // --- process groups: spawn SETSID + killpg + waitid ---
+  {
+    bool ok = getpid() > 0 && getpgrp() == getpgid(0);
+    posix_spawnattr_t attr;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID);
+    char *child_argv[] = {self_path, const_cast<char *>("child-sleep"),
+                          nullptr};
+    pid_t child = 0;
+    int rc = posix_spawn(&child, self_path, nullptr, &attr, child_argv,
+                         environ);
+    ok = ok && rc == 0 && child > 0;
+    if (rc == 0) {
+      ok = ok && getpgid(child) == child && getsid(child) == child;
+      ok = ok && killpg(child, SIGTERM) == 0;
+      siginfo_t info {};
+      ok = ok && waitid(P_PID, child, &info, WEXITED) == 0 &&
+           info.si_pid == child;
+    }
+    posix_spawnattr_destroy(&attr);
+    check(CHK_PGRP, ok, "spawn setsid+killpg+waitid");
+  }
+
+  // --- identity ---
+  {
+    bool ok = getuid() == 0 && geteuid() == 0 && getgid() == 0 &&
+              setuid(0) == 0 && setuid(1000) == -1 && errno == EPERM;
+    gid_t groups[4];
+    ok = ok && getgroups(4, groups) == 1 && groups[0] == 0;
+    struct passwd *pw = getpwuid(0);
+    ok = ok && pw != nullptr && pw->pw_uid == 0;
+    struct group *gr = getgrgid(0);
+    ok = ok && gr != nullptr && gr->gr_gid == 0;
+    char login[64] = {};
+    ok = ok && getlogin_r(login, sizeof(login)) == 0 && login[0] != '\0';
+    ok = ok && gettid() != 0;
+    check(CHK_IDENTITY, ok, "uid/gid/pwd/grp/login/tid");
+  }
+
+  // --- uname / rlimit / rusage ---
+  {
+    struct utsname uts {};
+    bool ok = uname(&uts) == 0 && uts.sysname[0] != '\0' &&
+              uts.machine[0] != '\0';
+    struct rlimit rl {};
+    ok = ok && getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur > 0;
+    struct rusage ru {};
+    ok = ok && getrusage(RUSAGE_SELF, &ru) == 0;
+    check(CHK_UNAME, ok, "uname+rlimit+rusage");
+  }
+
+  // --- sigwait with alarm ---
+  {
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGALRM);
+    alarm(1);
+    int sig = 0;
+    bool ok = sigwait(&set, &sig) == 0 && sig == SIGALRM;
+    check(CHK_SIGWAIT, ok, "sigwait+alarm");
+  }
+
+  // --- misc: clearenv/scandir/memalign/arc4/copy/shm/memfd/ifaddrs ---
+  {
+    setenv("POSIX_EXT_MARKER", "1", 1);
+    bool ok = getenv("POSIX_EXT_MARKER") != nullptr && clearenv() == 0 &&
+              getenv("POSIX_EXT_MARKER") == nullptr;
+    write_file("a.txt", "a");
+    write_file("b.txt", "bb");
+    struct dirent **list = nullptr;
+    int n = scandir(".", &list, nullptr, alphasort);
+    ok = ok && n >= 2;
+    if (n >= 0) {
+      for (int i = 0; i < n; ++i)
+        std::free(list[i]);
+      std::free(list);
+    }
+    void *aligned = memalign(256, 100);
+    ok = ok && aligned != nullptr &&
+         (reinterpret_cast<uintptr_t>(aligned) % 256) == 0;
+    std::free(aligned);
+    ok = ok && arc4random_uniform(10) < 10;
+    int in = open("b.txt", O_RDONLY);
+    int out_fd = open("copy.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    ssize_t copied = copy_file_range(in, nullptr, out_fd, nullptr, 16, 0);
+    ok = ok && copied == 2;
+    close(in);
+    close(out_fd);
+    int shm = shm_open("/posix-ext-shm", O_RDWR | O_CREAT, 0644);
+    ok = ok && shm >= 0 && ftruncate(shm, 4096) == 0 &&
+         write(shm, "shm", 3) == 3;
+    if (shm >= 0)
+      close(shm);
+    shm_unlink("/posix-ext-shm");
+    int memfd = memfd_create("posix-ext", 0);
+    ok = ok && memfd >= 0 && write(memfd, "mem", 3) == 3;
+    if (memfd >= 0)
+      close(memfd);
+    struct ifaddrs *ifaddr = nullptr;
+    ok = ok && getifaddrs(&ifaddr) == 0 && ifaddr != nullptr &&
+         if_nametoindex("lo") == 1;
+    if (ifaddr != nullptr)
+      freeifaddrs(ifaddr);
+    write_file("link-target.txt", "linked");
+    ok = ok && symlink("link-target.txt", "link1") == 0;
+    char link_buf[128] = {};
+    ok = ok && readlink("link1", link_buf, sizeof(link_buf) - 1) == 15 &&
+         std::strcmp(link_buf, "link-target.txt") == 0;
+    struct stat lst {};
+    ok = ok && lstat("link1", &lst) == 0 && S_ISLNK(lst.st_mode);
+    int link_fd = open("link1", O_RDONLY);
+    ok = ok && link_fd >= 0 && read_equals(link_fd, "linked");
+    if (link_fd >= 0)
+      close(link_fd);
+    ok = ok && link("link-target.txt", "hard1") == 0;
+    int hard_fd = open("hard1", O_RDONLY);
+    ok = ok && hard_fd >= 0 && read_equals(hard_fd, "linked");
+    if (hard_fd >= 0)
+      close(hard_fd);
+    unlink("link1");
+    unlink("hard1");
+    unlink("link-target.txt");
+    unlink("a.txt");
+    unlink("b.txt");
+    unlink("copy.txt");
+    check(CHK_MISC, ok, "clearenv/scandir/memalign/copy/shm/memfd/ifaddrs");
+  }
+
+  // --- pthread cancel + kill ---
+  {
+    pthread_t thread;
+    bool ok = pthread_create(&thread, nullptr, cancel_target, nullptr) == 0;
+    usleep(50000);
+    ok = ok && pthread_cancel(thread) == 0;
+    void *result = nullptr;
+    ok = ok && pthread_join(thread, &result) == 0 &&
+         result == PTHREAD_CANCELED;
+    struct sigaction action {};
+    action.sa_handler = on_usr1;
+    sigaction(SIGUSR1, &action, nullptr);
+    kill_seen = 0;
+    ok = ok && pthread_create(&thread, nullptr, kill_target, nullptr) == 0;
+    usleep(50000);
+    ok = ok && pthread_kill(thread, SIGUSR1) == 0;
+    ok = ok && pthread_join(thread, nullptr) == 0 && kill_seen == 1;
+    check(CHK_CANCEL, ok, "pthread_cancel+kill");
+  }
+
+  // --- fork is honestly unsupported ---
+  {
+    errno = 0;
+    pid_t pid = fork();
+    check(CHK_FORK, pid == -1 && errno == ENOSYS, "fork ENOSYS");
+  }
+
+  std::fprintf(out, "POSIX-EXT DONE pass=%d fail_mask=0x%x\n",
+               fail_mask == 0 ? 1 : 0, fail_mask);
+  std::fclose(out);
+  return fail_mask == 0 ? 0 : 1;
+}

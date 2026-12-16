@@ -1061,6 +1061,7 @@ jobs:
                       "socket-run wince-smoke/socket_run.cpp" \
                       "cxx-run wince-smoke/cxx_run.cpp" \
                       "posix-run wince-smoke/posix_run.cpp" \
+                      "posix-ext-run wince-smoke/posix_ext_run.cpp" \
                       "locale-run wince-smoke/locale_run.cpp" \
                       "msvc-run wince-smoke/msvc_run.cpp"; do
             set -- $pair
@@ -1457,6 +1458,7 @@ jobs:
             build-sysroot/socket-run-llvm.exe
             build-sysroot/cxx-run-llvm.exe
             build-sysroot/posix-run-llvm.exe
+            build-sysroot/posix-ext-run-llvm.exe
             build-sysroot/locale-run-llvm.exe
             llvm-libm-nm.txt
             libunwind-nm.txt
