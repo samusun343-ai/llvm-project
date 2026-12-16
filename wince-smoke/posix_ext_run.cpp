@@ -180,7 +180,9 @@ int main(int argc, char **argv) {
     stage("stage marker ");
     stage(marker != nullptr ? marker : "(null)");
     stage("\n");
+    stage("stage before-pid\n");
     int my_pid = static_cast<int>(getpid());
+    stage("stage after-pid\n");
     char line[1024];
     std::snprintf(line, sizeof(line), "stage pid %d\n", my_pid);
     stage(line);

@@ -204,8 +204,17 @@ int32_t allocate_synthetic_pid() {
   static const WCHAR mutex_name[] = {'w','i','n','c','e','-','p','i','d',
                                      '-','r','e','g','i','s','t','r','y',0};
   HANDLE mutex = ::CreateMutexW(nullptr, 0, mutex_name);
-  if (mutex != nullptr)
-    ::WaitForSingleObject(mutex, 0xFFFFFFFFu);
+  bool mutex_held = false;
+  if (mutex != nullptr) {
+    // Bounded wait: a wedged or abandoned registry mutex must
+    // not wedge getpid() forever (measured on device: a spawned
+    // child calling getpid never returned).  On timeout proceed
+    // without the lock; the counter race can then only burn or
+    // duplicate a number in the worst case, which is strictly
+    // better than hanging the caller.
+    DWORD wait_rc = ::WaitForSingleObject(mutex, 3000);
+    mutex_held = wait_rc == WAIT_OBJECT_0 || wait_rc == 0x80u; // WAIT_ABANDONED
+  }
   int32_t pid = 0;
   WCHAR wide_temp[256];
   DWORD got = ::GetTempPathW(256, wide_temp);
@@ -261,7 +270,8 @@ int32_t allocate_synthetic_pid() {
     }
   }
   if (mutex != nullptr) {
-    ::ReleaseMutex(mutex);
+    if (mutex_held)
+      ::ReleaseMutex(mutex);
     ::CloseHandle(mutex);
   }
   if (pid == 0) {
