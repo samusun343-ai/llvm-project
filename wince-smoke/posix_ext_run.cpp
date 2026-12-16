@@ -645,7 +645,6 @@ int main(int argc, char **argv) {
                  lst.st_mode, errno);
     ok = ok && lst_rc == 0 && S_ISLNK(lst.st_mode);
     int link_fd = open("link1", O_RDONLY);
-    std::fprintf(out, "info link open fd=%d errno=%d\n", link_fd, errno);
     ok = ok && link_fd >= 0 && read_equals(link_fd, "linked");
     if (link_fd >= 0)
       close(link_fd);
