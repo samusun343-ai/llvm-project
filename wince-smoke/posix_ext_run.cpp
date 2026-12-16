@@ -143,17 +143,30 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (argc > 2 && std::strcmp(argv[1], "child-identity") == 0) {
-    char cwd_buf[512] = {};
-    getcwd(cwd_buf, sizeof(cwd_buf));
-    const char *marker = std::getenv("STUB_MARKER");
+    // Stage markers with fflush: on device this child wedges
+    // somewhere after fopen, and the file is the only trail.
     FILE *f = std::fopen(argv[2], "w");
     if (f == nullptr)
       return 2;
+    std::fprintf(f, "stage open\n");
+    std::fflush(f);
+    char cwd_buf[512] = {};
+    getcwd(cwd_buf, sizeof(cwd_buf));
+    std::fprintf(f, "stage cwd %s\n", cwd_buf);
+    std::fflush(f);
+    const char *marker = std::getenv("STUB_MARKER");
+    std::fprintf(f, "stage marker %s\n",
+                 marker != nullptr ? marker : "(null)");
+    std::fflush(f);
+    int my_pid = static_cast<int>(getpid());
+    std::fprintf(f, "stage pid %d\n", my_pid);
+    std::fflush(f);
     std::fprintf(f, "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
-                 static_cast<int>(getpid()), static_cast<int>(getppid()),
+                 my_pid, static_cast<int>(getppid()),
                  static_cast<int>(getpgid(0)),
                  static_cast<int>(getsid(0)), cwd_buf,
                  marker != nullptr ? marker : "(null)");
+    std::fflush(f);
     std::fclose(f);
     return 0;
   }
@@ -733,7 +746,15 @@ int main(int argc, char **argv) {
       std::fprintf(out, "info stub identity child wedged, killing\n");
       std::fflush(out);
       kill(child, SIGKILL);
-      waited = waitpid(child, &status, 0);
+      for (int i = 0; i < 300; ++i) {
+        waited = waitpid(child, &status, WNOHANG);
+        if (waited != 0)
+          break;
+        usleep(100000);
+      }
+      std::fprintf(out, "info stub after kill waited=%d status=%d\n",
+                   static_cast<int>(waited), status);
+      std::fflush(out);
       ok = false;
     }
     ok = ok && waited == child && WIFEXITED(status) &&
