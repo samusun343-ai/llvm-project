@@ -20,8 +20,7 @@
 
 namespace LIBC_NAMESPACE_DECL {
 
-LLVM_LIBC_FUNCTION(int, getcpu, (unsigned int *cpu, unsigned int *node, void *tcache)) {
-(void)tcache;
+LLVM_LIBC_FUNCTION(int, getcpu, (unsigned int *cpu, unsigned int *node)) {
   return wince::ext::getcpu_impl(cpu, node);
 }
 
