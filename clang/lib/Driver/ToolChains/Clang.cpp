@@ -5815,6 +5815,12 @@ void Clang::ConstructJob(Compilation &C, const JobAction &JA,
   if (Args.hasArg(options::OPT_municode))
     CmdArgs.push_back("-DUNICODE");
 
+  // CeGCC -mwin32: the Win32 surface is always on for WinCE and
+  // _WIN32 is predefined, but CeGCC code tests plain WIN32 before
+  // including any header, so define it here.  No-op elsewhere.
+  if (Triple.isOSWinCE() && Args.hasArg(options::OPT_mwin32))
+    CmdArgs.push_back("-DWIN32");
+
   if (isa<AnalyzeJobAction>(JA))
     RenderAnalyzerOptions(Args, CmdArgs, Triple, Input);
 

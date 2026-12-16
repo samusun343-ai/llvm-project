@@ -56,6 +56,20 @@
 #   DEVICE_INCLUDE  generated device SDK headers dir (optional; copied
 #               to <OUT>/device/include.  Device-specific, never part
 #               of the public package -- see README.md.)
+#   DEVICE_LIB_DIR  generated device import-library dir (optional;
+#               every <module>.lib there is aliased into
+#               device/lib as lib<module>.a, the CeGCC/GNU name
+#               form, so Makefiles that name the file directly
+#               work.  The ordinal binding is unchanged.)
+#   W32API_DIR  w32api checkout (optional; its include/ is copied
+#               to <OUT>/w32api/include, minus the desktop-only
+#               GL/ddk/directx/gdiplus subtrees, with README.w32api
+#               and NOTICE.  Public-domain CeGCC-compat headers;
+#               deliberately NOT merged into include/, where
+#               windows.h would shadow the minimal sysroot one.
+#               Use via -I<OUT>/w32api/include or the
+#               arm-mingw32ce-gcc wrapper, and only together with
+#               generated-kit libraries, never kit headers.)
 #
 # The public part (include/, lib/) contains no device data.  The
 # device/ subtree (import libraries generated from the .def files
@@ -194,6 +208,7 @@ fi
 # was removed); their declarations describe the OS-layer ABI,
 # which must be kept or replaced together with the header.
 for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
+           tchar.h cegcc-compat.h \
            pwd.h grp.h sys/sysmacros.h uuid/uuid.h; do
   mkdir -p "$OUT/include/$(dirname "$hdr")"
   cp "$SCRIPT_DIR/ext-include/$hdr" "$OUT/include/$hdr"
@@ -246,6 +261,46 @@ cp "$SCRIPT_DIR/coredll.def" "$SCRIPT_DIR/ws2.def" "$OUT/device/def/"
 if [ -n "${DEVICE_INCLUDE:-}" ]; then
   cp -R "$DEVICE_INCLUDE"/. "$OUT/device/include/"
 fi
+# CeGCC/GNU import-library name aliases (lib<name>.a).  -l<name>
+# already resolves <name>.lib through LLD; these copies are for
+# build systems that name the file, and for the desktop spellings
+# CeGCC-era code should not use but often does (-lws2_32,
+# -luser32/-lgdi32/-lkernel32 all live in coredll on WinCE).
+cp "$OUT/device/lib/coredll.lib" "$OUT/device/lib/libcoredll.a"
+cp "$OUT/device/lib/ws2.lib"     "$OUT/device/lib/libws2.a"
+cp "$OUT/device/lib/ws2.lib"     "$OUT/device/lib/libws2_32.a"
+for alias in user32 gdi32 kernel32 advapi32; do
+  cp "$OUT/device/lib/coredll.lib" "$OUT/device/lib/lib$alias.a"
+done
+if [ -n "${DEVICE_LIB_DIR:-}" ]; then
+  [ -d "$DEVICE_LIB_DIR" ] || {
+    echo "package-sysroot: no such DEVICE_LIB_DIR: $DEVICE_LIB_DIR" >&2
+    exit 1
+  }
+  for lib in "$DEVICE_LIB_DIR"/*.lib; do
+    [ -e "$lib" ] || continue
+    base=$(basename "$lib" .lib)
+    cp "$lib" "$OUT/device/lib/lib$base.a"
+  done
+fi
+# Optional w32api (CeGCC-compat) headers, kept in their own
+# subtree so they never shadow the sysroot windows.h by default.
+rm -rf "$OUT/w32api"
+if [ -n "${W32API_DIR:-}" ]; then
+  [ -d "$W32API_DIR/include" ] || {
+    echo "package-sysroot: no such W32API_DIR/include: $W32API_DIR" >&2
+    exit 1
+  }
+  mkdir -p "$OUT/w32api/include"
+  cp -R "$W32API_DIR/include"/. "$OUT/w32api/include/"
+  # Desktop-only subtrees; GL also carries the Mesa/SGI license
+  # exceptions, which stay out of the bundle entirely.
+  rm -rf "$OUT/w32api/include/GL" "$OUT/w32api/include/ddk" \
+         "$OUT/w32api/include/directx" "$OUT/w32api/include/gdiplus"
+  for f in README.w32api NOTICE README.md; do
+    [ -f "$W32API_DIR/$f" ] && cp "$W32API_DIR/$f" "$OUT/w32api/"
+  done
+fi
 
 cat > "$OUT/device/README.txt" <<'EOF'
 This subtree is device-specific: generated SDK headers (include/)
@@ -271,6 +326,8 @@ for f in include/stdio.h include/c++/v1/vector \
          "lib/$TRIPLE/libunwind.a" \
          "lib/$TRIPLE/libclang_rt.builtins.a" \
          device/lib/coredll.lib device/lib/ws2.lib \
+         device/lib/libcoredll.a device/lib/libws2_32.a \
+         include/tchar.h include/cegcc-compat.h \
          device/def/coredll.def device/def/ws2.def; do
   [ -f "$OUT/$f" ] || {
     echo "package-sysroot: assembled sysroot is missing $f" >&2

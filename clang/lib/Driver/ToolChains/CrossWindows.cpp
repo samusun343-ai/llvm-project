@@ -340,6 +340,15 @@ void tools::CrossWindows::Linker::ConstructJob(
       // the two options wins, as in the MinGW driver.
       Args.ClaimAllArgs(options::OPT_mwindows);
       Args.ClaimAllArgs(options::OPT_mconsole);
+      // CeGCC compatibility: -mwin32 (define WIN32, drop the Unix
+      // surface) and -mthreads (select the threaded crt) are
+      // already the only behaviour on WinCE -- there is no Unix
+      // surface to drop and pthread is merged into libc -- so
+      // both are accepted and claimed here and in
+      // addClangTargetOptions.  -mwin32 additionally defines
+      // WIN32 at compile time (Clang.cpp).
+      Args.ClaimAllArgs(options::OPT_mwin32);
+      Args.ClaimAllArgs(options::OPT_mthreads);
       const llvm::opt::Arg *EntryArg =
           Args.getLastArg(options::OPT_mwindows, options::OPT_mconsole);
       EntryPoint.append(EntryArg && EntryArg->getOption().matches(
@@ -661,7 +670,8 @@ void CrossWindowsToolChain::addClangTargetOptions(
     // -mwindows/-mconsole select the crt entry point at link time;
     // they have no cc1 effect and must not warn as unused when
     // compiling.
-    for (auto Opt : {options::OPT_mwindows, options::OPT_mconsole})
+    for (auto Opt : {options::OPT_mwindows, options::OPT_mconsole,
+                      options::OPT_mwin32, options::OPT_mthreads})
       if (llvm::opt::Arg *A = DriverArgs.getLastArgNoClaim(Opt))
         A->ignoreTargetSpecific();
   }

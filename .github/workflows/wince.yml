@@ -113,7 +113,7 @@ jobs:
       - name: Build clang + lld
         run: |
           echo "nproc=$(nproc)"; free -h; mold --version; ccache --version | head -1
-          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy llvm-config llvm-libraries -j "$(nproc)"
+          cmake --build build --target clang lld llvm-dlltool llvm-readobj llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy llvm-strip llvm-rc llvm-cvtres llvm-config llvm-libraries -j "$(nproc)"
       # Save right after the build (before the smoke test) so entries
       # survive any later failure, including a smoke failure.
       - name: ccache stats (after)
@@ -1084,6 +1084,76 @@ jobs:
           cat cxx-demand.txt
           ! grep -q "Name: ws2.dll" hello-default-readobj.txt
           grep -Eq "Symbol: +\([0-9]+\)" hello-default-readobj.txt
+      # CeGCC migration compatibility: -mwin32/-mthreads accepted,
+      # tchar.h + cegcc-compat.h shim in the sysroot, GNU-name
+      # import-library aliases, arm-mingw32ce-* tool names, and
+      # windres (llvm-rc) producing a THUMB resource object that
+      # links into a WinCE image.
+      - name: CeGCC compat smoke (flags, shim, aliases, windres)
+        run: |
+          set -x
+          SYSROOT="$GITHUB_WORKSPACE/build-sysroot-llvm"
+          test -f "$SYSROOT/include/tchar.h"
+          test -f "$SYSROOT/include/cegcc-compat.h"
+          test -f "$SYSROOT/device/lib/libcoredll.a"
+          test -f "$SYSROOT/device/lib/libws2_32.a"
+          cat > build-sysroot/cegcc-compat-smoke.c <<'EOF'
+          #include <windows.h>
+          #include <tchar.h>
+          #ifndef WIN32
+          #error "-mwin32 must define WIN32"
+          #endif
+          int main(void) {
+            _TCHAR buf[16];
+            _tcscpy(buf, _T("cegcc"));
+            return _tcslen(buf) == 5 && MessageBoxW ? 0 : 1;
+          }
+          EOF
+          build/bin/clang --target=armv5te-unknown-wince \
+            --sysroot="$SYSROOT" -mwin32 -mthreads \
+            -include cegcc-compat.h -fuse-ld=lld \
+            -o build-sysroot/cegcc-compat-smoke.exe \
+            build-sysroot/cegcc-compat-smoke.c -lws2_32 -luser32
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/cegcc-compat-smoke.exe
+          # Tool-name dispatch (sysroot override for the build tree).
+          cp wince-sysroot/tools/arm-mingw32ce-dispatch build/bin/
+          chmod +x build/bin/arm-mingw32ce-dispatch
+          for t in gcc g++ ar nm dlltool windres; do
+            ln -sf arm-mingw32ce-dispatch "build/bin/arm-mingw32ce-$t"
+          done
+          WINCE_SYSROOT="$SYSROOT" build/bin/arm-mingw32ce-gcc \
+            -mwin32 -mthreads -o build-sysroot/cegcc-gcc-smoke.exe \
+            wince-sysroot/hello.c
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/cegcc-gcc-smoke.exe
+          build/bin/arm-mingw32ce-ar --version
+          build/bin/arm-mingw32ce-nm --version
+          # windres: .rc -> COFF resource object -> linked .rsrc.
+          cat > build-sysroot/cegcc-smoke.rc <<'EOF'
+          #define IDS_HELLO 101
+          STRINGTABLE
+          BEGIN
+            IDS_HELLO "hello wince"
+          END
+          200 RCDATA { "cegcc-compat" }
+          EOF
+          build/bin/arm-mingw32ce-windres \
+            build-sysroot/cegcc-smoke.rc \
+            -o build-sysroot/cegcc-smoke-res.o
+          build/bin/llvm-readobj --file-headers \
+            build-sysroot/cegcc-smoke-res.o | tee cegcc-res-readobj.txt
+          grep -q "Machine: IMAGE_FILE_MACHINE_THUMB" \
+            cegcc-res-readobj.txt
+          build/bin/clang --target=armv5te-unknown-wince \
+            --sysroot="$SYSROOT" -fuse-ld=lld \
+            -o build-sysroot/cegcc-res-smoke.exe \
+            wince-sysroot/hello.c build-sysroot/cegcc-smoke-res.o
+          build/bin/llvm-readobj --sections \
+            build-sysroot/cegcc-res-smoke.exe | tee cegcc-res-exe.txt
+          grep -q "\.rsrc" cegcc-res-exe.txt
+          python3 wince-smoke/check_pe.py \
+            build-sysroot/cegcc-res-smoke.exe
       # OSS real-build check: unmodified zlib/Lua/SQLite release
       # archives, fetched and hash-pinned here (not in the repo).
       - name: Fetch OSS sources (zlib/Lua/SQLite, SHA-256 pinned)
@@ -1374,8 +1444,16 @@ jobs:
         run: |
           set -x
           mkdir -p toolchain/bin toolchain/lib toolchain/include
-          for b in clang clang++ lld ld.lld llvm-dlltool llvm-ar llvm-nm llvm-readobj llvm-objdump llvm-lib llvm-config; do
+          for b in clang clang++ lld ld.lld llvm-dlltool llvm-ar llvm-ranlib llvm-nm llvm-readobj llvm-objdump llvm-objcopy llvm-strip llvm-rc llvm-cvtres llvm-lib llvm-config; do
             [ -e "build/bin/$b" ] && cp -L "build/bin/$b" toolchain/bin/ || true
+          done
+          # CeGCC tool-name compatibility (arm-mingw32ce-* ->
+          # clang/LLD/llvm-* dispatch; see the script header).
+          cp wince-sysroot/tools/arm-mingw32ce-dispatch toolchain/bin/
+          chmod +x toolchain/bin/arm-mingw32ce-dispatch
+          for t in gcc g++ c++ cpp ld ar ranlib nm objdump objcopy strip dlltool windres; do
+            ln -sf arm-mingw32ce-dispatch "toolchain/bin/arm-mingw32ce-$t"
+            ln -sf arm-mingw32ce-dispatch "toolchain/bin/arm-wince-mingw32ce-$t"
           done
           cp -r build/lib/clang toolchain/lib/ 2>/dev/null || true
           # Development files for building rustc against this LLVM as an

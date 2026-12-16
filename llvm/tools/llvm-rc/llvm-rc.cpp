@@ -714,7 +714,11 @@ void doCvtres(std::string Src, std::string Dest, std::string TargetTriple) {
     break;
   case Triple::arm:
   case Triple::thumb:
-    MachineType = COFF::IMAGE_FILE_MACHINE_ARMNT;
+    // WinCE images carry IMAGE_FILE_MACHINE_THUMB (the loader's
+    // ARM/Thumb interworking marker), not the desktop ARMNT;
+    // the resource object must match the image it links into.
+    MachineType = T.isOSWinCE() ? COFF::IMAGE_FILE_MACHINE_THUMB
+                                : COFF::IMAGE_FILE_MACHINE_ARMNT;
     break;
   case Triple::aarch64:
     if (T.isWindowsArm64EC())

@@ -1,0 +1,74 @@
+#!/bin/bash
+# CeGCC tool-name compatibility dispatch.
+#
+# Installed into <toolchain>/bin under the CeGCC names
+# (arm-mingw32ce-gcc, -g++, -c++, -cpp, -ld, -ar, -ranlib, -nm,
+# -objdump, -objcopy, -strip, -dlltool, -windres, and the old
+# arm-wince-mingw32ce- spellings) as symlinks to this script, so
+# a CeGCC Makefile needs only CC=arm-mingw32ce-gcc.  This is a
+# name-compatibility layer, not a claim of GCC/binutils
+# behaviour: the compiler is clang with the WinCE target and
+# sysroot preset, the linker is LLD, and the binutils names map
+# to their llvm-* counterparts.  gdb/gcov/gprof have no
+# counterpart and are deliberately not provided.
+#
+# The gcc/g++ forms also put <sysroot>/w32api/include first when
+# the sysroot carries it (package-sysroot.sh W32API_DIR), which
+# is the CeGCC header surface; plain clang keeps the minimal
+# sysroot windows.h.  Convention: w32api headers + generated-kit
+# import libraries only, never generated-kit headers in the
+# same compile.  Set WINCE_SYSROOT to override the sysroot
+# location (default: ../armv5te-unknown-wince next to bin/).
+set -u
+prog=$(basename "$0")
+tool=${prog##*-}
+# arm-mingw32ce-c++ -> c++, arm-mingw32ce-g++ -> g++
+case "$prog" in
+  *-c++) tool=c++ ;;
+  *-g++) tool=g++ ;;
+esac
+bindir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+sysroot=${WINCE_SYSROOT:-"$bindir/../armv5te-unknown-wince"}
+case "$tool" in
+  gcc)
+    extra=()
+    [ -d "$sysroot/w32api/include" ] && extra=(-I"$sysroot/w32api/include")
+    exec "$bindir/clang" --target=armv5te-unknown-wince \
+      --sysroot="$sysroot" -fuse-ld=lld "${extra[@]}" "$@"
+    ;;
+  g++|c++)
+    extra=()
+    [ -d "$sysroot/w32api/include" ] && extra=(-I"$sysroot/w32api/include")
+    exec "$bindir/clang++" --target=armv5te-unknown-wince \
+      --sysroot="$sysroot" -fuse-ld=lld "${extra[@]}" "$@"
+    ;;
+  cpp)
+    extra=()
+    [ -d "$sysroot/w32api/include" ] && extra=(-I"$sysroot/w32api/include")
+    exec "$bindir/clang" --target=armv5te-unknown-wince \
+      --sysroot="$sysroot" -E "${extra[@]}" "$@"
+    ;;
+  ld)
+    exec "$bindir/ld.lld" "$@"
+    ;;
+  ar|ranlib|nm|objdump|objcopy|strip)
+    exec "$bindir/llvm-$tool" "$@"
+    ;;
+  dlltool)
+    # GNU dlltool defaults to the target machine; llvm-dlltool
+    # needs it stated.  A user -m later on the line wins.
+    exec "$bindir/llvm-dlltool" -m arm "$@"
+    ;;
+  windres)
+    # llvm-rc enters GNU windres mode from argv[0] and accepts a
+    # full triple as --target; WinCE resource objects carry
+    # IMAGE_FILE_MACHINE_THUMB (see llvm-rc doCvtres).  A user
+    # --target/-F later on the line wins.
+    exec -a arm-mingw32ce-windres "$bindir/llvm-rc" \
+      --target=armv5te-unknown-wince "$@"
+    ;;
+  *)
+    echo "$prog: no CeGCC-compat mapping for '$tool'" >&2
+    exit 1
+    ;;
+esac

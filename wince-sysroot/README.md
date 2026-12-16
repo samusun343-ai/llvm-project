@@ -161,6 +161,33 @@ between them, and std types do not match the device's
 Microsoft-ABI C++ exports either (the boundary is the C ABI
 and the device export classes used directly).
 
+CeGCC migration compatibility: `-mwin32` (defines `WIN32`; the
+Win32 surface is always on and there is no Unix surface to drop)
+and `-mthreads` (pthread is merged into libc) are accepted as
+no-ops beyond that define. The sysroot carries `tchar.h` and a
+`cegcc-compat.h` preinclude shim (`UNICODE`/`_UNICODE`/
+`_WIN32_IE=0x0600`) for building CeGCC-era code against w32api
+headers, GNU-name import-library aliases in `device/lib/`
+(`libcoredll.a`, `libws2.a`, `libws2_32.a`, `libuser32.a` /
+`libgdi32.a` / `libkernel32.a` / `libadvapi32.a` -> coredll, and
+`lib<module>.a` for every generated-kit library when packaged
+with `DEVICE_LIB_DIR`), and optional w32api headers under
+`<sysroot>/w32api/include` when packaged with `W32API_DIR`
+(desktop-only GL/ddk/directx/gdiplus subtrees excluded; never
+merged into `include/`, where `windows.h` would shadow the
+minimal sysroot one). The convention is **w32api headers +
+generated-kit import libraries only** -- generated-kit headers
+must not enter the same compile. Tool-name aliases
+(`arm-mingw32ce-gcc`/`-g++`/`-cpp`/`-ld`/`-ar`/`-ranlib`/`-nm`/
+`-objdump`/`-objcopy`/`-strip`/`-dlltool`/`-windres`, plus the
+old `arm-wince-mingw32ce-` spellings) dispatch to clang/LLD/
+llvm-* with the WinCE target and sysroot preset
+(`tools/arm-mingw32ce-dispatch`); the gcc forms also put
+`w32api/include` first when present. `windres` is llvm-rc in GNU
+windres mode with the WinCE triple preset, producing
+`IMAGE_FILE_MACHINE_THUMB` resource objects. gdb/gcov/gprof have
+no counterpart and are not provided.
+
 DLLs: `-shared` names `DllMainCRTStartup` as the entry, provided
 by `crt/crt0_dll.c` in libwince-crt.a (libc init, `.CRT$XI/XC`
 initialisers, weak user `DllMain`, atexit/`__cxa_atexit` on
@@ -169,8 +196,8 @@ exceptions unwind across images built with this crt via the
 exe-hosted unwind hub, but malloc/free, fd/`FILE*` state,
 `uncaught_exceptions()` and `typeid` pointer identity stay
 per-image (design/dll.md, stage D2).  Delay-load is supported
-(`-Wl,--delayload=<dll>`, design/delayload.md).  Not yet
-supported: resources.
+(`-Wl,--delayload=<dll>`, design/delayload.md).  Resources are supported via
+the `windres` alias above (`.rc` -> resource object -> `.rsrc`).
 
 ARM/Thumb: the packaged archives are ARM mode (the default).
 `-mthumb` user translation units form a mixed build against
