@@ -688,8 +688,125 @@ int dl_addr(const void *addr, DlAddrResult *out) {
           break;
         }
       }
-      if (base == nullptr)
-        return ENOENT;
+      if (base == nullptr) {
+        // Headers are not mapped at the slot base on this device
+        // (measured: main at 0x11000, no MZ at 0x10000).  Fall
+        // back to parsing the main module file: fname from
+        // GetModuleFileNameW, fbase the 64KiB slot base, sname
+        // from the file export table.  Main module only; other
+        // modules still need the in-memory path above.
+        WCHAR wide[512];
+        DWORD got = ::GetModuleFileNameW(nullptr, wide, 512);
+        if (got == 0 || got >= 512)
+          return ENOENT;
+        uintptr_t slot = reinterpret_cast<uintptr_t>(addr) & ~uintptr_t(0xffff);
+        if (slot == 0)
+          return ENOENT;
+        __wince_utf16_to_utf8(dl_addr_fname, sizeof(dl_addr_fname), wide);
+        for (char *q = dl_addr_fname; *q != '\0'; ++q)
+          if (*q == '\\')
+            *q = '/';
+        out->fname = dl_addr_fname;
+        out->fbase = reinterpret_cast<void *>(slot);
+        HANDLE h = ::CreateFileW(wide, GENERIC_READ, FILE_SHARE_RW,
+                                 nullptr, OPEN_EXISTING,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+          constexpr DWORD CAP = 4u * 1024u * 1024u;
+          auto *img = static_cast<unsigned char *>(heap_alloc(CAP));
+          DWORD read_got = 0;
+          if (img != nullptr &&
+              ::ReadFile(h, img, CAP, &read_got, nullptr) &&
+              read_got > 0x40 && img[0] == 'M' && img[1] == 'Z') {
+            uint32_t pe_off = read_u32(img + 0x3c);
+            if (pe_off + 24 + 96 <= read_got && img[pe_off] == 'P' &&
+                img[pe_off + 1] == 'E') {
+              const unsigned char *opt = img + pe_off + 24;
+              uint32_t num_dirs = read_u32(opt + 92);
+              uint32_t export_rva = num_dirs > 0 ? read_u32(opt + 96) : 0;
+              uint16_t num_sec = read_u16(img + pe_off + 6);
+              uint16_t opt_size = read_u16(img + pe_off + 20);
+              const unsigned char *sec = opt + opt_size;
+              auto rva_off = [&](uint32_t rva) -> int64_t {
+                for (uint16_t i = 0; i < num_sec; ++i) {
+                  const unsigned char *sh = sec + i * 40;
+                  if (sh + 40 > img + read_got)
+                    break;
+                  uint32_t vsize = read_u32(sh + 8);
+                  uint32_t va = read_u32(sh + 12);
+                  uint32_t raw = read_u32(sh + 20);
+                  if (rva >= va && rva < va + vsize)
+                    return static_cast<int64_t>(raw + (rva - va));
+                }
+                return rva < read_got ? static_cast<int64_t>(rva) : -1;
+              };
+              int64_t exp_off = export_rva != 0 ? rva_off(export_rva) : -1;
+              if (exp_off >= 0 && exp_off + 40 <= read_got) {
+                const unsigned char *exp = img + exp_off;
+                uint32_t num_funcs = read_u32(exp + 20);
+                uint32_t num_names = read_u32(exp + 24);
+                uint32_t funcs_rva = read_u32(exp + 28);
+                uint32_t names_rva = read_u32(exp + 32);
+                uint32_t ords_rva = read_u32(exp + 36);
+                uint32_t target_rva = static_cast<uint32_t>(
+                    reinterpret_cast<uintptr_t>(addr) - slot);
+                uint32_t best = 0;
+                int32_t best_idx = -1;
+                int64_t funcs_off = rva_off(funcs_rva);
+                if (funcs_off >= 0 && num_funcs <= 65536) {
+                  for (uint32_t i = 0; i < num_funcs; ++i) {
+                    int64_t o = funcs_off + i * 4;
+                    if (o + 4 > read_got)
+                      break;
+                    uint32_t rva = read_u32(img + o);
+                    if (rva != 0 && rva <= target_rva && rva >= best) {
+                      best = rva;
+                      best_idx = static_cast<int32_t>(i);
+                    }
+                  }
+                }
+                if (best_idx >= 0) {
+                  out->saddr = reinterpret_cast<void *>(slot + best);
+                  int64_t names_off = rva_off(names_rva);
+                  int64_t ords_off = rva_off(ords_rva);
+                  if (names_off >= 0 && ords_off >= 0) {
+                    for (uint32_t i = 0; i < num_names; ++i) {
+                      if (ords_off + i * 2 + 2 > read_got ||
+                          names_off + i * 4 + 4 > read_got)
+                        break;
+                      if (read_u16(img + ords_off + i * 2) !=
+                          static_cast<uint16_t>(best_idx))
+                        continue;
+                      uint32_t name_rva =
+                          read_u32(img + names_off + i * 4);
+                      int64_t name_off = rva_off(name_rva);
+                      if (name_off < 0 || name_off >= read_got)
+                        break;
+                      size_t n = 0;
+                      while (name_off + static_cast<int64_t>(n) <
+                                 read_got &&
+                             img[name_off + n] != 0 &&
+                             n + 1 < sizeof(dl_addr_sname)) {
+                        dl_addr_sname[n] =
+                            static_cast<char>(img[name_off + n]);
+                        ++n;
+                      }
+                      dl_addr_sname[n] = '\0';
+                      if (n > 0)
+                        out->sname = dl_addr_sname;
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (img != nullptr)
+            heap_free(img);
+          ::CloseHandle(h);
+        }
+        return 0;
+      }
     }
   }
   if (static_cast<const unsigned char *>(addr) < base)
