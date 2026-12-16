@@ -14,7 +14,9 @@
 #ifndef LLVM_LIBC_MACROS_NET_IF_MACROS_H
 #define LLVM_LIBC_MACROS_NET_IF_MACROS_H
 
-#ifdef __linux__
+#ifdef __WINCE__
+#include "wince/net-if-macros.h"
+#elif defined(__linux__)
 #include "linux/net-if-macros.h"
 #endif
 
