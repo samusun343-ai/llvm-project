@@ -86,6 +86,7 @@ extern "C" int _getpid();
 
 static void check(unsigned bit, bool ok, const char *what) {
   std::fprintf(out, "%s %s errno=%d\n", ok ? "ok  " : "FAIL", what, errno);
+  std::fflush(out);
   if (!ok)
     fail_mask |= bit;
 }
@@ -176,6 +177,8 @@ int main(int argc, char **argv) {
   }
 
   out = std::fopen(result_path, "w");
+  if (out != nullptr)
+    std::setvbuf(out, nullptr, _IOLBF, 0);
   if (out == nullptr)
     return 1;
   mkdir("/Storage Card", 0755);
