@@ -21,7 +21,14 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, isatty, (int fd)) {
-  return wince::ext::isatty_impl(fd);
+  int rc = wince::ext::isatty_impl(fd);
+  if (rc < 0) {
+    libc_errno = -rc;
+    return 0;
+  }
+  if (rc == 0)
+    libc_errno = ENOTTY;
+  return rc;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

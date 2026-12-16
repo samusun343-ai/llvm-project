@@ -46,9 +46,11 @@ struct StatResult {
   int64_t ctime_sec = 0;
   int32_t ctime_nsec = 0;
   // Birth (creation) time: the filesystem records it
-  // (creation_time) and it is also what ctime reports, since CE
-  // has no separate change time.  struct stat has no birthtime
-  // field in this ABI; statx exposes it as stx_btime.
+  // (creation_time); statx exposes it as stx_btime.  ctime
+  // above is a different meaning (status change) and reports
+  // max(mtime, creation) -- see fill_stat in posix.cpp for the
+  // policy and its stated limit.  has_btime is false when the
+  // filesystem recorded no creation time.
   int64_t btime_sec = 0;
   int32_t btime_nsec = 0;
   bool has_btime = false;

@@ -32,9 +32,13 @@
 //                   handles cannot be inherited into the child's
 //                   fd table.  Only our own toolchain's children
 //                   apply the descriptor; spawning a foreign exe
-//                   with env/cwd/stdio redirection therefore shows
-//                   it one extra argument (documented, and only
-//                   when redirection was actually requested).
+//                   therefore shows it one extra argument.  The
+//                   descriptor is written for every spawn, not
+//                   only redirected ones: identity, inherited
+//                   cwd and inherited environment are spawn
+//                   semantics, and a child that skipped the
+//                   descriptor reported pid/ppid 1 in "/" with
+//                   an empty environment.
 //   spawnattr       RESETIDS/USEVFORK/SETSIGDEF/SETSIGMASK are
 //                   accepted (single user, fresh signal state, no
 //                   async delivery).  SETPGROUP/SETSID are
@@ -54,14 +58,30 @@
 //                   raise() semantics.
 //   getppid         The spawning parent's synthetic pid when this
 //                   process was itself spawned through the
-//                   descriptor, else 1 (the launcher is unknown;
-//                   getpid() is also 1 on this device).
+//                   descriptor, else 1 (the launcher).
+//   getpid          This process's synthetic pid (below).
+//   pgid/sid        Logical process groups/sessions kept in the
+//                   compat layer: a launcher-started process is
+//                   in the launcher's group/session (1), so
+//                   setsid() is legal for it; children inherit
+//                   unless SETPGROUP/SETSID says otherwise, and
+//                   the descriptor carries the values so parent
+//                   registry and child agree.  killpg and
+//                   waitpid(-pgid) address the logical group.
+//                   Groups are only visible inside the spawning
+//                   subtree that registered them.
 //
-// Pids are synthetic (allocated from 1000 up, never reused while
-// registered): the device has no GetCurrentProcessId and a child's
-// getpid() is 1 regardless, so the registry pid is the only stable
-// handle waitpid/kill can address.  PROCESS_INFORMATION's
-// dwProcessId is recorded nowhere and not exposed.
+// Pids are synthetic: the device has no GetCurrentProcessId
+// (verified against the generated coredll.def), so there is no
+// native value to return.  Allocation goes through a
+// device-wide registry (named mutex + counter file in the temp
+// directory, from 1000 up, never reused while registered), so
+// root processes and spawned children all hold distinct,
+// lifetime-stable pids -- the observable pid semantics.  The
+// value is not a kernel pid and means nothing to foreign
+// processes.  PROCESS_INFORMATION's dwProcessId is not exposed:
+// the child cannot learn it (no GetCurrentProcessId), so it
+// cannot be the value getpid() reports.
 //
 // CreateProcessW is a direct ordinal import (@493 in
 // wince-sysroot/coredll.def, declared in api.h) like every other
@@ -167,13 +187,14 @@ int proc_killpg(int32_t pgrp, int sig);
 // Parent pid as described above; never fails.
 int32_t proc_getppid();
 
-// Own synthetic pid (1 for a launcher-started process, the
-// registry pid for a spawned child).  getpid() reports this, so
-// spawned children are distinguishable.
+// Own synthetic pid from the device-wide registry (allocated
+// on first use for a launcher-started process, supplied by the
+// descriptor for a spawned child).  getpid() reports this.
 int32_t proc_self_pid();
 
-// Process groups / sessions.  Own pgid/sid start as the own pid;
-// children inherit unless spawnattr says otherwise.  All return
+// Process groups / sessions.  Own pgid/sid start as the
+// launcher's (1) or the descriptor's; children inherit unless
+// spawnattr says otherwise.  All return
 // 0 (or the id) or an errno value as noted.
 int32_t proc_getpgid(int32_t pid, int *error); // pid 0 = self
 int32_t proc_getsid(int32_t pid, int *error);

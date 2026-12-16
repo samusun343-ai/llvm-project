@@ -77,7 +77,11 @@ enum {
   CHK_MISC = 1u << 17,
   CHK_CANCEL = 1u << 18,
   CHK_FORK = 1u << 19,
+  CHK_STUB = 1u << 20,
 };
+
+extern "C" int _isatty(int fd);
+extern "C" int _getpid();
 
 static void check(unsigned bit, bool ok, const char *what) {
   std::fprintf(out, "%s %s errno=%d\n", ok ? "ok  " : "FAIL", what, errno);
@@ -127,6 +131,28 @@ int main(int argc, char **argv) {
   }
   if (argc > 1 && std::strcmp(argv[1], "child-sleep") == 0) {
     sleep(30);
+    return 0;
+  }
+  if (argc > 1 && std::strcmp(argv[1], "child-cat") == 0) {
+    char buf[256];
+    ssize_t n;
+    while ((n = read(0, buf, sizeof(buf))) > 0)
+      write(1, buf, static_cast<size_t>(n));
+    return 0;
+  }
+  if (argc > 2 && std::strcmp(argv[1], "child-identity") == 0) {
+    char cwd_buf[512] = {};
+    getcwd(cwd_buf, sizeof(cwd_buf));
+    const char *marker = std::getenv("STUB_MARKER");
+    FILE *f = std::fopen(argv[2], "w");
+    if (f == nullptr)
+      return 2;
+    std::fprintf(f, "pid=%d ppid=%d pgid=%d sid=%d cwd=%s marker=%s\n",
+                 static_cast<int>(getpid()), static_cast<int>(getppid()),
+                 static_cast<int>(getpgid(0)),
+                 static_cast<int>(getsid(0)), cwd_buf,
+                 marker != nullptr ? marker : "(null)");
+    std::fclose(f);
     return 0;
   }
   if (argc > 2 && std::strcmp(argv[1], "child-chroot") == 0) {
@@ -619,6 +645,216 @@ int main(int argc, char **argv) {
     ok = ok && pthread_kill(thread, SIGUSR1) == 0;
     ok = ok && pthread_join(thread, nullptr) == 0 && kill_seen == 1;
     check(CHK_CANCEL, ok, "pthread_cancel+kill");
+  }
+
+  // --- stub implementations (execution team L) ---
+  {
+    bool ok = getpid() >= 1000 && _getpid() == getpid() &&
+              getppid() == 1 && getpgid(0) != getpid();
+    std::fprintf(out, "info stub pid=%d ppid=%d pgid=%d sid=%d\n",
+                 static_cast<int>(getpid()), static_cast<int>(getppid()),
+                 static_cast<int>(getpgid(0)),
+                 static_cast<int>(getsid(0)));
+    // Plain spawn (no file actions, envp == nullptr) must still
+    // carry identity, inherited cwd and inherited environment.
+    setenv("STUB_MARKER", "present", 1);
+    unlink("identity.txt");
+    char *id_argv[] = {self_path, const_cast<char *>("child-identity"),
+                       const_cast<char *>("identity.txt"), nullptr};
+    pid_t child = 0;
+    int rc = posix_spawn(&child, self_path, nullptr, nullptr, id_argv,
+                         nullptr);
+    ok = ok && rc == 0 && child >= 1000 && child != getpid();
+    int status = 0;
+    ok = ok && waitpid(child, &status, 0) == child &&
+         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    char id_buf[1024] = {};
+    int id_fd = open("identity.txt", O_RDONLY);
+    if (id_fd >= 0) {
+      read(id_fd, id_buf, sizeof(id_buf) - 1);
+      close(id_fd);
+    }
+    char expect[128];
+    std::snprintf(expect, sizeof(expect), "pid=%d ppid=%d pgid=%d",
+                  static_cast<int>(child), static_cast<int>(getpid()),
+                  static_cast<int>(getpgid(0)));
+    ok = ok && std::strstr(id_buf, expect) != nullptr &&
+         std::strstr(id_buf, "POSIXEXT") != nullptr &&
+         std::strstr(id_buf, "marker=present") != nullptr;
+    std::fprintf(out, "info identity %s", id_buf);
+    // getpgid/getsid of the parent, killpg of a nonexistent
+    // group (ESRCH for any signal), zombie kill.
+    ok = ok && getpgid(getppid()) == 1 && getsid(getppid()) == 1;
+    errno = 0;
+    ok = ok && killpg(999999, SIGTERM) == -1 && errno == ESRCH;
+    errno = 0;
+    ok = ok && killpg(999999, SIGUSR1) == -1 && errno == ESRCH;
+    // SETSID|SETPGROUP together is EINVAL.
+    {
+      posix_spawnattr_t attr;
+      posix_spawnattr_init(&attr);
+      posix_spawnattr_setflags(&attr,
+                               POSIX_SPAWN_SETSID | POSIX_SPAWN_SETPGROUP);
+      pid_t dummy = 0;
+      ok = ok && posix_spawn(&dummy, self_path, nullptr, &attr, id_argv,
+                             environ) == EINVAL;
+      posix_spawnattr_destroy(&attr);
+    }
+    // system(): shell available, pipeline, redirection, &&/||,
+    // command-not-found status.
+    ok = ok && system(nullptr) != 0;
+    char command[1400];
+    std::snprintf(command, sizeof(command),
+                  "%s child-echo | %s child-cat > shell-out.txt", self_path,
+                  self_path);
+    status = system(command);
+    ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    char shell_buf[256] = {};
+    int shell_fd = open("shell-out.txt", O_RDONLY);
+    if (shell_fd >= 0) {
+      read(shell_fd, shell_buf, sizeof(shell_buf) - 1);
+      close(shell_fd);
+    }
+    ok = ok && std::strstr(shell_buf, "child-echo-output") != nullptr;
+    status = system("false && echo no > shell-or.txt || "
+                    "echo yes > shell-or.txt");
+    ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    std::memset(shell_buf, 0, sizeof(shell_buf));
+    shell_fd = open("shell-or.txt", O_RDONLY);
+    if (shell_fd >= 0) {
+      read(shell_fd, shell_buf, sizeof(shell_buf) - 1);
+      close(shell_fd);
+    }
+    ok = ok && std::strcmp(shell_buf, "yes\n") == 0;
+    status = system("no-such-program-xyz");
+    ok = ok && WIFEXITED(status) && WEXITSTATUS(status) == 127;
+    // popen() pipeline.
+    std::snprintf(command, sizeof(command), "echo hello | %s child-cat",
+                  self_path);
+    FILE *pipe = popen(command, "r");
+    char pipe_buf[128] = {};
+    ok = ok && pipe != nullptr &&
+         std::fgets(pipe_buf, sizeof(pipe_buf), pipe) != nullptr &&
+         std::strcmp(pipe_buf, "hello\n") == 0;
+    ok = ok && pclose(pipe) == 0;
+    // isatty: real handle judgement + errno meanings.
+    errno = 0;
+    ok = ok && isatty(0) == 0 && errno == ENOTTY && _isatty(0) == 0;
+    errno = 0;
+    ok = ok && isatty(9999) == 0 && errno == EBADF;
+    int tty_fd = open("/dev/tty", O_RDWR);
+    ok = ok && tty_fd >= 0 && isatty(tty_fd) == 0;
+    if (tty_fd >= 0)
+      close(tty_fd);
+    // Hard link into a subdirectory resolves against the
+    // caller's cwd, not the link's directory.
+    write_file("link-target2.txt", "linked2");
+    mkdir("sub2", 0755);
+    unlink("sub2/hard2");
+    ok = ok && link("link-target2.txt", "sub2/hard2") == 0;
+    int hard_fd = open("sub2/hard2", O_RDONLY);
+    ok = ok && hard_fd >= 0 && read_equals(hard_fd, "linked2");
+    if (hard_fd >= 0)
+      close(hard_fd);
+    unlink("sub2/hard2");
+    unlink("link-target2.txt");
+    // stat timestamps: btime is creation, ctim is not creation
+    // once mtime moves past it.
+    write_file("times.txt", "x");
+    struct stat st {};
+    ok = ok && stat("times.txt", &st) == 0 && st.st_ctim.tv_sec > 0;
+    struct timespec times[2] {};
+    times[0].tv_sec = st.st_atim.tv_sec;
+    times[1].tv_sec = st.st_mtim.tv_sec + 3600;
+    ok = ok && utimensat(AT_FDCWD, "times.txt", times, 0) == 0;
+    struct stat st2 {};
+    struct statx stx2 {};
+    ok = ok && stat("times.txt", &st2) == 0 &&
+         st2.st_ctim.tv_sec == st2.st_mtim.tv_sec;
+    ok = ok && statx(AT_FDCWD, "times.txt", 0,
+                     STATX_BASIC_STATS | STATX_BTIME, &stx2) == 0 &&
+         (stx2.stx_mask & STATX_BTIME) != 0 &&
+         stx2.stx_btime.tv_sec < stx2.stx_ctime.tv_sec &&
+         stx2.stx_ctime.tv_sec == st2.st_ctim.tv_sec;
+    std::fprintf(out, "info times btime=%lld ctime=%lld mtime=%lld\n",
+                 static_cast<long long>(stx2.stx_btime.tv_sec),
+                 static_cast<long long>(stx2.stx_ctime.tv_sec),
+                 static_cast<long long>(st2.st_mtim.tv_sec));
+    unlink("times.txt");
+    // Ancillary error meanings are distinct.
+    {
+      int sv[2];
+      ok = ok && socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0;
+      char data = 'x';
+      struct iovec iov {&data, 1};
+      char control[CMSG_SPACE(sizeof(int))];
+      auto send_cmsg = [&](int level, int type, const void *payload,
+                           size_t payload_len) {
+        struct msghdr msg {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = control;
+        msg.msg_controllen = sizeof(control);
+        struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = level;
+        cmsg->cmsg_type = type;
+        cmsg->cmsg_len = CMSG_LEN(payload_len);
+        std::memcpy(CMSG_DATA(cmsg), payload, payload_len);
+        msg.msg_controllen = cmsg->cmsg_len;
+        errno = 0;
+        ssize_t sent = sendmsg(sv[0], &msg, 0);
+        return sent < 0 ? errno : 0;
+      };
+      int bad_fd = 9999;
+      ok = ok && send_cmsg(SOL_SOCKET, SCM_RIGHTS, &bad_fd,
+                           sizeof(bad_fd)) == EBADF;
+      int payload = 0;
+      ok = ok && send_cmsg(SOL_SOCKET, 99, &payload, sizeof(payload)) ==
+                     ENOTSUP;
+      struct {
+        int pid;
+        unsigned uid;
+        unsigned gid;
+      } cred {0, 1000, 0};
+      ok = ok && send_cmsg(SOL_SOCKET, SCM_CREDENTIALS, &cred,
+                           sizeof(cred)) == EPERM;
+      close(sv[0]);
+      close(sv[1]);
+    }
+    // AF_UNIX error meanings.
+    {
+      unlink("no-such-sock");
+      int s = socket(AF_UNIX, SOCK_STREAM, 0);
+      struct sockaddr_un addr {};
+      addr.sun_family = AF_UNIX;
+      std::strcpy(addr.sun_path, "no-such-sock");
+      errno = 0;
+      ok = ok && s >= 0 &&
+           connect(s, reinterpret_cast<struct sockaddr *>(&addr),
+                   sizeof(addr)) == -1 &&
+           errno == ENOENT;
+      std::memset(addr.sun_path, 0, sizeof(addr.sun_path));
+      std::strcpy(addr.sun_path + 1, "stub-abstract-missing");
+      errno = 0;
+      ok = ok && connect(s, reinterpret_cast<struct sockaddr *>(&addr),
+                         sizeof(addr)) == -1 &&
+           errno == ECONNREFUSED;
+      std::strcpy(addr.sun_path, "no-such-dir/sock");
+      errno = 0;
+      ok = ok && bind(s, reinterpret_cast<struct sockaddr *>(&addr),
+                      sizeof(addr)) == -1 &&
+           errno == ENOENT;
+      close(s);
+    }
+    // setsid is legal for a launcher-started process (it is not
+    // already a group leader).  Done last: it changes our own
+    // session.
+    ok = ok && setsid() == getpid() && getpgid(0) == getpid() &&
+         getsid(0) == getpid();
+    errno = 0;
+    ok = ok && setsid() == -1 && errno == EPERM;
+    check(CHK_STUB, ok, "stub implementations (pid/shell/isatty/link/"
+                        "times/ancillary/af-unix/setsid)");
   }
 
   // --- fork is honestly unsupported ---

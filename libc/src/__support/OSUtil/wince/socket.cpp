@@ -609,7 +609,10 @@ static char *unix_marker_path(const char *name, bool abstract) {
   return out;
 }
 
-static bool unix_write_marker(const char *marker, int port, int type) {
+// 0 on success, else an errno value (EEXIST when the name is
+// already bound, which the caller reports as EADDRINUSE; a
+// missing parent directory stays ENOENT, not EADDRINUSE).
+static int unix_write_marker(const char *marker, int port, int type) {
   char text[64];
   size_t pos = 0;
   auto append = [&](const char *s) {
@@ -635,10 +638,10 @@ static bool unix_write_marker(const char *marker, int port, int type) {
   auto fd = fd_open_flags(AT_FDCWD_VALUE, marker,
                           O_WRONLY_V | O_CREAT_V | O_EXCL_V);
   if (!fd.has_value())
-    return false;
+    return fd.error();
   IoResult r = fd_write(fd.value(), text, pos);
   fd_close(fd.value());
-  return r.error == 0 && r.value == pos;
+  return r.error == 0 && r.value == pos ? 0 : EIO;
 }
 
 // Read a marker's loopback port/type.  0 or an errno value.
@@ -828,9 +831,10 @@ int sock_bind(int fd, const struct sockaddr *addr, socklen_t len) {
     if (st != nullptr && st->type != 0)
       type = st->type;
     sock_states_release();
-    if (port < 0 || !unix_write_marker(marker, port, type)) {
+    int marker_rc = port < 0 ? EIO : unix_write_marker(marker, port, type);
+    if (marker_rc != 0) {
       heap_free(marker);
-      libc_errno = EADDRINUSE;
+      libc_errno = marker_rc == EEXIST ? EADDRINUSE : marker_rc;
       return -1;
     }
     sock_states_acquire();
@@ -957,8 +961,22 @@ int sock_connect(int fd, const struct sockaddr *addr, socklen_t len) {
     int rc = unix_read_marker(marker, &port, &marker_type);
     heap_free(marker);
     if (rc != 0) {
-      libc_errno = rc;
+      // A missing pathname socket is ENOENT; a missing abstract
+      // name is ECONNREFUSED (there is no file to be absent).
+      libc_errno = abstract && rc == ENOENT ? ECONNREFUSED : rc;
       return -1;
+    }
+    {
+      int own_type = 0;
+      sock_states_acquire();
+      struct sock_state *st = sock_state_of(s, 0);
+      if (st != nullptr)
+        own_type = st->type;
+      sock_states_release();
+      if (own_type != 0 && marker_type != 0 && own_type != marker_type) {
+        libc_errno = EPROTOTYPE;
+        return -1;
+      }
     }
     struct sockaddr_in loop{};
     loop.sin_family = AF_INET;
@@ -1514,27 +1532,42 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
   int send_fds[16];
   int send_count = 0;
   bool send_cred = false;
+  // Validate the iovec before queueing anything: a malformed
+  // message must not leave an fd batch queued for a later recv.
+  ssize_t iov_check = iov_total(msg->msg_iov, msg->msg_iovlen);
+  if (iov_check < 0)
+    return -1;
   if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
+    if (msg->msg_controllen < sizeof(struct cmsghdr)) {
+      libc_errno = EINVAL; // truncated control buffer
+      return -1;
+    }
     size_t offset = 0;
     while (offset + sizeof(struct cmsghdr) <= msg->msg_controllen) {
       const auto *cmsg = reinterpret_cast<const struct cmsghdr *>(
           static_cast<const char *>(msg->msg_control) + offset);
-      if (cmsg->cmsg_len < sizeof(struct cmsghdr) ||
+      if (cmsg->cmsg_len < CMSG_ALIGN_V(sizeof(struct cmsghdr)) ||
           offset + cmsg->cmsg_len > msg->msg_controllen) {
-        libc_errno = EINVAL;
+        libc_errno = EINVAL; // malformed length
         return -1;
       }
       if (cmsg->cmsg_level != SOL_SOCKET && cmsg->cmsg_level != 1) {
-        libc_errno = EINVAL;
+        // Well-formed, but no protocol here takes ancillary
+        // data at that level (IP_TOS-style cmsgs included).
+        libc_errno = ENOTSUP;
         return -1;
       }
       const char *data =
           reinterpret_cast<const char *>(cmsg) + CMSG_ALIGN_V(sizeof(*cmsg));
       size_t data_len = cmsg->cmsg_len - CMSG_ALIGN_V(sizeof(*cmsg));
       if (cmsg->cmsg_type == SCM_RIGHTS_V) {
-        size_t count = data_len / sizeof(int);
-        if (count == 0 || send_count + static_cast<int>(count) > 16) {
+        if (data_len == 0 || data_len % sizeof(int) != 0) {
           libc_errno = EINVAL;
+          return -1;
+        }
+        size_t count = data_len / sizeof(int);
+        if (send_count + static_cast<int>(count) > 16) {
+          libc_errno = EMSGSIZE;
           return -1;
         }
         for (size_t i = 0; i < count; ++i) {
@@ -1547,12 +1580,36 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
           send_fds[send_count++] = one;
         }
       } else if (cmsg->cmsg_type == SCM_CREDENTIALS_V) {
+        struct {
+          int pid;
+          unsigned int uid;
+          unsigned int gid;
+        } cred;
+        if (data_len != sizeof(cred)) {
+          libc_errno = EINVAL;
+          return -1;
+        }
+        inline_memcpy(&cred, data, sizeof(cred));
+        // Single-user model: only this process's own synthetic
+        // pid (or 0, meaning "fill it in") and uid/gid 0 are
+        // truthful.  Anything else would deliver credentials
+        // that do not describe the sender.
+        if ((cred.pid != 0 && cred.pid != proc_self_pid()) ||
+            cred.uid != 0 || cred.gid != 0) {
+          libc_errno = EPERM;
+          return -1;
+        }
         send_cred = true;
       } else {
-        libc_errno = EINVAL;
+        libc_errno = ENOTSUP; // unsupported SOL_SOCKET cmsg type
         return -1;
       }
       offset += CMSG_ALIGN_V(cmsg->cmsg_len);
+    }
+    if (offset != 0 && offset < msg->msg_controllen &&
+        msg->msg_controllen - offset >= sizeof(struct cmsghdr)) {
+      libc_errno = EINVAL;
+      return -1;
     }
   }
   ScmBatch *batch = nullptr;
@@ -1622,6 +1679,31 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
                       (const struct sockaddr *)msg->msg_name,
                       msg->msg_namelen);
   heap_free(buf);
+  if (rc < 0 && batch != nullptr) {
+    // The message did not go out; take the fd batch back off
+    // the peer's queue so it is not delivered on its own.
+    sock_states_acquire();
+    struct sock_state *peer_state = sock_state_of(peer, 0);
+    if (peer_state != nullptr) {
+      ScmBatch **link = &peer_state->scm_head;
+      while (*link != nullptr && *link != batch)
+        link = &(*link)->next;
+      if (*link == batch) {
+        *link = batch->next;
+        if (peer_state->scm_tail == batch)
+          peer_state->scm_tail = nullptr;
+        batch->next = nullptr;
+      } else {
+        batch = nullptr; // already received; nothing to roll back
+      }
+    }
+    sock_states_release();
+    if (batch != nullptr) {
+      for (int i = 0; i < batch->count; ++i)
+        fd_close(batch->fds[i]);
+      heap_free(batch);
+    }
+  }
   return rc;
 }
 
@@ -1714,6 +1796,26 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
       heap_free(batch);
     } else {
       msg->msg_controllen = 0;
+      // No control buffer: ancillary data is discarded and
+      // MSG_CTRUNC says so, instead of the batch (and its fds)
+      // staying queued for an unrelated later recvmsg.
+      ScmBatch *batch = nullptr;
+      sock_states_acquire();
+      struct sock_state *st = sock_state_of(s, 0);
+      if (st != nullptr && st->scm_head != nullptr) {
+        batch = st->scm_head;
+        st->scm_head = batch->next;
+        if (st->scm_head == nullptr)
+          st->scm_tail = nullptr;
+        batch->next = nullptr;
+      }
+      sock_states_release();
+      if (batch != nullptr) {
+        msg->msg_flags |= MSG_CTRUNC;
+        for (int i = 0; i < batch->count; ++i)
+          fd_close(batch->fds[i]);
+        heap_free(batch);
+      }
     }
   }
   heap_free(buf);

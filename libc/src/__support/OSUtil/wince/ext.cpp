@@ -2320,13 +2320,11 @@ int ttyname_r_impl(int fd, char *buf, size_t len) {
     str_copy(buf, text, len);
     return 0;
   }
-  const char *path = fd_path(fd);
-  if (path != nullptr && str_eq(path, "/dev/tty")) {
-    if (len < 9)
-      return ERANGE;
-    str_copy(buf, "/dev/tty", len);
-    return 0;
-  }
+  // /dev/tty here is a debug-output sink with no terminal
+  // behind it (fd.cpp): naming it as a tty would claim line
+  // discipline and termios semantics that do not exist, and
+  // tcgetattr on it already fails ENOTTY.  Only pty ends are
+  // ttys in this layer.
   return fd_is_open(fd) ? ENOTTY : EBADF;
 }
 
@@ -2335,13 +2333,14 @@ const char *ttyname_impl(int fd) {
   return ttyname_r_impl(fd, buf, sizeof(buf)) == 0 ? buf : nullptr;
 }
 
+// 1 = tty (a pty end), 0 = open but not a tty, -EBADF = not
+// open.  The entrypoint turns the last two into errno
+// ENOTTY/EBADF, as POSIX isatty requires; stdio fds, files,
+// sockets, pipes and the /dev/tty debug sink are not ttys.
 int isatty_impl(int fd) {
   if (!fd_is_open(fd))
-    return 0;
-  if (pty_of_fd(fd) != nullptr)
-    return 1;
-  const char *path = fd_path(fd);
-  return path != nullptr && str_eq(path, "/dev/tty") ? 1 : 0;
+    return -EBADF;
+  return pty_of_fd(fd) != nullptr ? 1 : 0;
 }
 
 // --- /dev/ptmx and /dev/pts/N (weak hook from fd.cpp) ----------------------
@@ -2424,99 +2423,612 @@ __attribute__((weak)) int sock_socketpair(int domain, int type,
 namespace ext {
 
 // --- system / popen / exec --------------------------------------------------
-// There is no shell on the device.  system()/popen() split a
-// simple command line (words, single/double quotes, backslash)
-// and posix_spawn it directly; shell metacharacters are EINVAL
-// rather than silently misinterpreted.  execve spawns the new
-// program with inherited stdio and exits with its status: the
-// pid changes and only stdio fds are inherited (stated limits).
+// There is no shell on the device, so system()/popen() run a
+// small shell implemented here over posix_spawn: pipelines,
+// redirection (>, >>, <, 2>, 2>&1, &>), sequencing (; && ||),
+// quoting, $VAR/${VAR}/$?/$$ expansion, ~ expansion, comments,
+// assignment prefixes, and the builtins cd/export/unset/exit/
+// true/false/:/echo/pwd.  Exit statuses follow shell convention
+// (127 command not found, 126 cannot execute, 2 syntax error,
+// 1 redirection failure), encoded as a wait status.
+//
+// Stated limits (Partial, not silent): no pathname expansion
+// (unquoted * ? [ stay literal), no command substitution
+// ($(...) and backquotes are a syntax error), no subshells, no
+// background jobs (& is a syntax error), no job control, no
+// here-documents, no functions/aliases.  A pipeline stage that
+// is a builtin runs in this process (output written to the
+// pipe), so cd/export in a pipeline do not affect the parent
+// shell state, matching subshell semantics.
 
 namespace {
 
-bool is_shell_meta(char c) {
-  return c == '|' || c == '&' || c == ';' || c == '<' || c == '>' ||
-         c == '$' || c == '`' || c == '(' || c == ')' || c == '\n';
+struct ShellRedir {
+  int fd = 1;
+  int kind = 0; // 0=read 1=write-trunc 2=write-append 3=dup
+  char *path = nullptr; // raw word, expanded at execution
+  int dup_from = -1;
+};
+
+struct ShellStage {
+  char **argv = nullptr; // raw words
+  int argc = 0;
+  int cap = 0;
+  char **assign = nullptr; // raw NAME=value words
+  int nassign = 0;
+  ShellRedir redirs[8];
+  int nredir = 0;
+};
+
+struct ShellPipeline {
+  ShellStage stages[8];
+  int nstage = 0;
+  int connector = 0; // after this pipeline: 0=end 1=';' 2='&&' 3='||'
+};
+
+struct Shell {
+  ShellPipeline pipes[16];
+  int npipes = 0;
+  char **vars = nullptr; // shell-local NAME=value
+  int nvars = 0;
+  int varcap = 0;
+  int last_status = 0; // plain exit code, for $?
+  bool parse_error = false;
+};
+
+bool shell_is_name_start(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
+}
+bool shell_is_name_char(char c) {
+  return shell_is_name_start(c) || (c >= '0' && c <= '9');
 }
 
-// Split into argv (heap strings, caller frees each + array).
-int split_command(const char *command, char ***argv_out, int *argc_out) {
-  int cap = 8, argc = 0;
-  auto **argv = static_cast<char **>(heap_alloc(sizeof(char *) * cap));
-  if (argv == nullptr)
-    return ENOMEM;
-  const char *p = command;
-  for (;;) {
-    while (*p == ' ' || *p == '\t')
+// Growable byte buffer for expansion.
+struct ShellBuf {
+  char *data = nullptr;
+  size_t len = 0;
+  size_t cap = 0;
+  bool oom = false;
+  void put(const char *s, size_t n) {
+    if (oom)
+      return;
+    if (len + n + 1 > cap) {
+      size_t next = cap == 0 ? 128 : cap * 2;
+      while (next < len + n + 1)
+        next *= 2;
+      auto *grown = static_cast<char *>(heap_realloc(data, next));
+      if (grown == nullptr) {
+        oom = true;
+        return;
+      }
+      data = grown;
+      cap = next;
+    }
+    inline_memcpy(data + len, s, n);
+    len += n;
+    data[len] = '\0';
+  }
+  void putc(char c) { put(&c, 1); }
+  void puts(const char *s) { put(s, str_len(s)); }
+  void put_int(int v) {
+    char digits[16];
+    size_t nd = 0;
+    bool neg = v < 0;
+    uint32_t u = neg ? static_cast<uint32_t>(-(v + 1)) + 1
+                     : static_cast<uint32_t>(v);
+    do {
+      digits[nd++] = static_cast<char>('0' + u % 10);
+      u /= 10;
+    } while (u != 0);
+    if (neg)
+      putc('-');
+    while (nd > 0)
+      putc(digits[--nd]);
+  }
+  char *finish() {
+    if (oom) {
+      heap_free(data);
+      return nullptr;
+    }
+    if (data == nullptr)
+      return str_dup("");
+    return data;
+  }
+};
+
+const char *shell_var(Shell *sh, const char *name, size_t name_len) {
+  for (int i = sh->nvars - 1; i >= 0; --i) {
+    const char *v = sh->vars[i];
+    size_t j = 0;
+    while (j < name_len && v[j] == name[j])
+      ++j;
+    if (j == name_len && v[j] == '=')
+      return v + j + 1;
+  }
+  // Fall back to the process environment.
+  auto &manager = internal::EnvironmentManager::get_instance();
+  for (char **it = manager.begin(); it != manager.end(); ++it) {
+    const char *v = *it;
+    size_t j = 0;
+    while (j < name_len && v[j] == name[j])
+      ++j;
+    if (j == name_len && v[j] == '=')
+      return v + j + 1;
+  }
+  return nullptr;
+}
+
+void shell_set_var(Shell *sh, const char *name_value) {
+  size_t name_len = 0;
+  while (name_value[name_len] != '\0' && name_value[name_len] != '=')
+    ++name_len;
+  for (int i = 0; i < sh->nvars; ++i) {
+    const char *v = sh->vars[i];
+    size_t j = 0;
+    while (j < name_len && v[j] == name_value[j])
+      ++j;
+    if (j == name_len && v[j] == '=') {
+      char *copy = str_dup(name_value);
+      if (copy != nullptr) {
+        heap_free(sh->vars[i]);
+        sh->vars[i] = copy;
+      }
+      return;
+    }
+  }
+  if (sh->nvars == sh->varcap) {
+    int next = sh->varcap == 0 ? 8 : sh->varcap * 2;
+    auto **grown = static_cast<char **>(
+        heap_realloc(sh->vars, sizeof(char *) * next));
+    if (grown == nullptr)
+      return;
+    sh->vars = grown;
+    sh->varcap = next;
+  }
+  char *copy = str_dup(name_value);
+  if (copy != nullptr)
+    sh->vars[sh->nvars++] = copy;
+}
+
+void shell_unset_var(Shell *sh, const char *name) {
+  size_t name_len = str_len(name);
+  for (int i = 0; i < sh->nvars; ++i) {
+    const char *v = sh->vars[i];
+    size_t j = 0;
+    while (j < name_len && v[j] == name[j])
+      ++j;
+    if (j == name_len && v[j] == '=') {
+      heap_free(sh->vars[i]);
+      for (int k = i + 1; k < sh->nvars; ++k)
+        sh->vars[k - 1] = sh->vars[k];
+      --sh->nvars;
+      return;
+    }
+  }
+}
+
+// Expand one raw word (quotes retained by the parser).  Returns
+// a fresh string, or nullptr on unsupported expansion / OOM.
+char *shell_expand(Shell *sh, const char *raw) {
+  ShellBuf buf;
+  const char *p = raw;
+  if (p[0] == '~' && (p[1] == '\0' || p[1] == '/')) {
+    const char *home = shell_var(sh, "HOME", 4);
+    buf.puts(home != nullptr ? home : "/");
+    ++p;
+  }
+  auto expand_dollar = [&](const char *&q) -> bool {
+    // q points just past '$'.
+    if (*q == '?') {
+      buf.put_int(sh->last_status);
+      ++q;
+      return true;
+    }
+    if (*q == '$') {
+      buf.put_int(proc_self_pid());
+      ++q;
+      return true;
+    }
+    if (*q == '{') {
+      ++q;
+      const char *start = q;
+      while (*q != '\0' && *q != '}')
+        ++q;
+      if (*q != '}' || q == start)
+        return false;
+      const char *value = shell_var(sh, start, static_cast<size_t>(q - start));
+      if (value != nullptr)
+        buf.puts(value);
+      ++q;
+      return true;
+    }
+    if (shell_is_name_start(*q)) {
+      const char *start = q;
+      while (shell_is_name_char(*q))
+        ++q;
+      const char *value = shell_var(sh, start, static_cast<size_t>(q - start));
+      if (value != nullptr)
+        buf.puts(value);
+      return true;
+    }
+    return false; // $(...), $*, $@, $1, ...: unsupported
+  };
+  while (*p != '\0') {
+    if (*p == '\'') {
       ++p;
-    if (*p == '\0')
-      break;
-    char word[1024];
-    size_t pos = 0;
-    while (*p != '\0' && *p != ' ' && *p != '\t') {
+      while (*p != '\0' && *p != '\'')
+        buf.putc(*p++);
+      if (*p == '\'')
+        ++p;
+    } else if (*p == '"') {
+      ++p;
+      while (*p != '\0' && *p != '"') {
+        if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$' ||
+                           p[1] == '`')) {
+          buf.putc(p[1]);
+          p += 2;
+        } else if (*p == '$') {
+          ++p;
+          if (!expand_dollar(p)) {
+            heap_free(buf.data);
+            return nullptr;
+          }
+        } else if (*p == '`') {
+          heap_free(buf.data);
+          return nullptr;
+        } else {
+          buf.putc(*p++);
+        }
+      }
+      if (*p == '"')
+        ++p;
+    } else if (*p == '\\' && p[1] != '\0') {
+      buf.putc(p[1]);
+      p += 2;
+    } else if (*p == '$') {
+      ++p;
+      if (!expand_dollar(p)) {
+        heap_free(buf.data);
+        return nullptr;
+      }
+    } else if (*p == '`') {
+      heap_free(buf.data);
+      return nullptr;
+    } else {
+      buf.putc(*p++);
+    }
+  }
+  return buf.finish();
+}
+
+// --- parser ---------------------------------------------------------------
+
+struct ShellParser {
+  const char *p;
+  Shell *sh;
+};
+
+void shell_skip_space(ShellParser *parser) {
+  for (;;) {
+    while (*parser->p == ' ' || *parser->p == '\t')
+      ++parser->p;
+    if (*parser->p == '#') {
+      while (*parser->p != '\0' && *parser->p != '\n')
+        ++parser->p;
+      continue;
+    }
+    break;
+  }
+}
+
+bool shell_stage_add_word(ShellStage *stage, const char *start, size_t len) {
+  if (stage->argc + 2 > stage->cap) {
+    int next = stage->cap == 0 ? 8 : stage->cap * 2;
+    auto **grown = static_cast<char **>(
+        heap_realloc(stage->argv, sizeof(char *) * next));
+    if (grown == nullptr)
+      return false;
+    stage->argv = grown;
+    stage->cap = next;
+  }
+  auto *word = static_cast<char *>(heap_alloc(len + 1));
+  if (word == nullptr)
+    return false;
+  inline_memcpy(word, start, len);
+  word[len] = '\0';
+  stage->argv[stage->argc++] = word;
+  stage->argv[stage->argc] = nullptr;
+  return true;
+}
+
+bool shell_is_assign(const char *word) {
+  if (!shell_is_name_start(word[0]))
+    return false;
+  size_t i = 1;
+  while (shell_is_name_char(word[i]))
+    ++i;
+  return word[i] == '=';
+}
+
+// Parse one simple command into `stage`.  Stops at | ; && ||
+// newline or end.  Returns false on a syntax error.
+bool shell_parse_stage(ShellParser *parser, ShellStage *stage) {
+  for (;;) {
+    shell_skip_space(parser);
+    const char *p = parser->p;
+    if (*p == '\0' || *p == '|' || *p == ';' || *p == '\n' ||
+        (p[0] == '&' && p[1] == '&'))
+      return true;
+    if (*p == '&' && p[1] == '>') {
+      // &>file / &>>file: both streams to the file.
+      if (stage->nredir + 2 > 8)
+        return false;
+      parser->p += 2;
+      int kind = 1;
+      if (*parser->p == '>') {
+        kind = 2;
+        ++parser->p;
+      }
+      shell_skip_space(parser);
+      const char *start = parser->p;
+      while (*parser->p != '\0' && *parser->p != ' ' && *parser->p != '\t' &&
+             *parser->p != '|' && *parser->p != ';' && *parser->p != '&' &&
+             *parser->p != '<' && *parser->p != '>' && *parser->p != '\n')
+        ++parser->p;
+      if (parser->p == start)
+        return false;
+      ShellRedir &r = stage->redirs[stage->nredir++];
+      r.fd = 1;
+      r.kind = kind;
+      r.path = nullptr;
+      auto *path = static_cast<char *>(
+          heap_alloc(static_cast<size_t>(parser->p - start) + 1));
+      if (path == nullptr)
+        return false;
+      inline_memcpy(path, start, static_cast<size_t>(parser->p - start));
+      path[parser->p - start] = '\0';
+      r.path = path;
+      ShellRedir &r2 = stage->redirs[stage->nredir++];
+      r2.fd = 2;
+      r2.kind = 3;
+      r2.path = nullptr;
+      r2.dup_from = 1;
+      continue;
+    }
+    if (*p == '&' || *p == '(' || *p == ')')
+      return false; // background / subshell: unsupported
+    // Redirection, optionally fd-prefixed: [n]< [n]> [n]>> [n]>&m
+    {
+      const char *q = p;
+      int fd = -1;
+      if (*q >= '0' && *q <= '9') {
+        fd = 0;
+        while (*q >= '0' && *q <= '9')
+          fd = fd * 10 + (*q++ - '0');
+      }
+      if (*q == '<' || *q == '>') {
+        if (stage->nredir >= 8)
+          return false;
+        bool out = *q == '>';
+        ++q;
+        int kind = out ? 1 : 0;
+        if (out && *q == '>') {
+          kind = 2;
+          ++q;
+        }
+        if (!out && *q == '<')
+          return false; // here-document: unsupported
+        ShellRedir &r = stage->redirs[stage->nredir];
+        r.fd = fd >= 0 ? fd : (out ? 1 : 0);
+        r.path = nullptr;
+        r.dup_from = -1;
+        if (*q == '&') {
+          ++q;
+          if (*q == '-') {
+            r.kind = 3;
+            r.dup_from = -2; // close
+            ++q;
+          } else if (*q >= '0' && *q <= '9') {
+            int from = 0;
+            while (*q >= '0' && *q <= '9')
+              from = from * 10 + (*q++ - '0');
+            r.kind = 3;
+            r.dup_from = from;
+          } else if (out) {
+            // >&file means >file 2>&1 in this shell.
+            if (stage->nredir + 2 > 8)
+              return false;
+            r.kind = kind;
+            parser->p = q;
+            shell_skip_space(parser);
+            const char *start = parser->p;
+            while (*parser->p != '\0' && *parser->p != ' ' &&
+                   *parser->p != '\t' && *parser->p != '|' &&
+                   *parser->p != ';' && *parser->p != '&' &&
+                   *parser->p != '<' && *parser->p != '>' &&
+                   *parser->p != '\n')
+              ++parser->p;
+            if (parser->p == start)
+              return false;
+            auto *path = static_cast<char *>(
+                heap_alloc(static_cast<size_t>(parser->p - start) + 1));
+            if (path == nullptr)
+              return false;
+            inline_memcpy(path, start,
+                          static_cast<size_t>(parser->p - start));
+            path[parser->p - start] = '\0';
+            r.path = path;
+            ++stage->nredir;
+            ShellRedir &r2 = stage->redirs[stage->nredir++];
+            r2.fd = 2;
+            r2.kind = 3;
+            r2.path = nullptr;
+            r2.dup_from = 1;
+            continue;
+          } else {
+            return false;
+          }
+          parser->p = q;
+          ++stage->nredir;
+          continue;
+        }
+        r.kind = kind;
+        parser->p = q;
+        shell_skip_space(parser);
+        // The target is one word (quotes retained).
+        const char *start = parser->p;
+        while (*parser->p != '\0' && *parser->p != ' ' &&
+               *parser->p != '\t' && *parser->p != '|' &&
+               *parser->p != ';' && *parser->p != '&' &&
+               *parser->p != '<' && *parser->p != '>' &&
+               *parser->p != '\n') {
+          if (*parser->p == '\'' || *parser->p == '"') {
+            char quote = *parser->p++;
+            while (*parser->p != '\0' && *parser->p != quote)
+              ++parser->p;
+            if (*parser->p == quote)
+              ++parser->p;
+          } else if (*parser->p == '\\' && parser->p[1] != '\0') {
+            parser->p += 2;
+          } else {
+            ++parser->p;
+          }
+        }
+        if (parser->p == start)
+          return false;
+        auto *path = static_cast<char *>(
+            heap_alloc(static_cast<size_t>(parser->p - start) + 1));
+        if (path == nullptr)
+          return false;
+        inline_memcpy(path, start, static_cast<size_t>(parser->p - start));
+        path[parser->p - start] = '\0';
+        r.path = path;
+        ++stage->nredir;
+        continue;
+      }
+    }
+    // A plain word: quotes and backslash retained for expansion.
+    const char *start = p;
+    while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '|' &&
+           *p != ';' && *p != '&' && *p != '<' && *p != '>' &&
+           *p != '\n') {
       if (*p == '\'' || *p == '"') {
         char quote = *p++;
-        while (*p != '\0' && *p != quote) {
-          if (pos + 1 >= sizeof(word))
-            goto too_long;
-          word[pos++] = *p++;
-        }
+        while (*p != '\0' && *p != quote)
+          ++p;
         if (*p == quote)
           ++p;
       } else if (*p == '\\' && p[1] != '\0') {
-        if (pos + 1 >= sizeof(word))
-          goto too_long;
-        word[pos++] = p[1];
         p += 2;
       } else {
-        if (is_shell_meta(*p)) {
-          for (int i = 0; i < argc; ++i)
-            heap_free(argv[i]);
-          heap_free(argv);
-          return EINVAL;
-        }
-        if (pos + 1 >= sizeof(word))
-          goto too_long;
-        word[pos++] = *p++;
+        ++p;
       }
     }
-    word[pos] = '\0';
-    if (argc + 2 > cap) {
-      cap *= 2;
-      auto **fresh =
-          static_cast<char **>(heap_realloc(argv, sizeof(char *) * cap));
-      if (fresh == nullptr)
-        goto oom;
-      argv = fresh;
+    if (p == start)
+      return false;
+    parser->p = p;
+    // Assignment prefix (only before the command word).
+    {
+      size_t len = static_cast<size_t>(p - start);
+      auto *probe = static_cast<char *>(heap_alloc(len + 1));
+      if (probe == nullptr)
+        return false;
+      inline_memcpy(probe, start, len);
+      probe[len] = '\0';
+      bool assign = stage->argc == 0 && shell_is_assign(probe);
+      if (assign) {
+        auto **grown = static_cast<char **>(heap_realloc(
+            stage->assign, sizeof(char *) * (stage->nassign + 1)));
+        if (grown == nullptr) {
+          heap_free(probe);
+          return false;
+        }
+        stage->assign = grown;
+        stage->assign[stage->nassign++] = probe;
+        continue;
+      }
+      heap_free(probe);
     }
-    argv[argc] = str_dup(word);
-    if (argv[argc] == nullptr)
-      goto oom;
-    ++argc;
+    if (!shell_stage_add_word(stage, start, static_cast<size_t>(p - start)))
+      return false;
   }
-  argv[argc] = nullptr;
-  *argv_out = argv;
-  *argc_out = argc;
-  return 0;
-too_long:
-  for (int i = 0; i < argc; ++i)
-    heap_free(argv[i]);
-  heap_free(argv);
-  return ENAMETOOLONG;
-oom:
-  for (int i = 0; i < argc; ++i)
-    heap_free(argv[i]);
-  heap_free(argv);
-  return ENOMEM;
 }
 
-void free_argv(char **argv, int argc) {
-  for (int i = 0; i < argc; ++i)
-    heap_free(argv[i]);
-  heap_free(argv);
+bool shell_parse(Shell *sh, const char *command) {
+  ShellParser parser{command, sh};
+  for (;;) {
+    shell_skip_space(&parser);
+    if (*parser.p == '\0')
+      return true;
+    if (*parser.p == ';' || *parser.p == '\n') {
+      ++parser.p;
+      continue;
+    }
+    if (sh->npipes >= 16)
+      return false;
+    ShellPipeline &pipe = sh->pipes[sh->npipes];
+    for (;;) {
+      if (pipe.nstage >= 8)
+        return false;
+      ShellStage &stage = pipe.stages[pipe.nstage];
+      if (!shell_parse_stage(&parser, &stage))
+        return false;
+      ++pipe.nstage;
+      shell_skip_space(&parser);
+      if (parser.p[0] == '|' && parser.p[1] != '|') {
+        ++parser.p;
+        continue;
+      }
+      break;
+    }
+    // An empty stage (e.g. "a | ; b") is a syntax error, except
+    // a lone empty pipeline from a stray separator, handled by
+    // the loop head.
+    for (int i = 0; i < pipe.nstage; ++i)
+      if (pipe.stages[i].argc == 0 && pipe.stages[i].nassign == 0 &&
+          pipe.stages[i].nredir == 0)
+        return false;
+    ++sh->npipes;
+    shell_skip_space(&parser);
+    if (parser.p[0] == '&' && parser.p[1] == '&') {
+      pipe.connector = 2;
+      parser.p += 2;
+    } else if (parser.p[0] == '|' && parser.p[1] == '|') {
+      pipe.connector = 3;
+      parser.p += 2;
+    } else if (*parser.p == ';' || *parser.p == '\n') {
+      pipe.connector = 1;
+      ++parser.p;
+    } else if (*parser.p == '\0') {
+      pipe.connector = 0;
+      return true;
+    } else {
+      return false;
+    }
+  }
+}
+
+void shell_free(Shell *sh) {
+  for (int i = 0; i < sh->npipes; ++i) {
+    ShellPipeline &pipe = sh->pipes[i];
+    for (int j = 0; j < pipe.nstage; ++j) {
+      ShellStage &stage = pipe.stages[j];
+      for (int k = 0; k < stage.argc; ++k)
+        heap_free(stage.argv[k]);
+      heap_free(stage.argv);
+      for (int k = 0; k < stage.nassign; ++k)
+        heap_free(stage.assign[k]);
+      heap_free(stage.assign);
+      for (int k = 0; k < stage.nredir; ++k)
+        heap_free(stage.redirs[k].path);
+    }
+  }
+  for (int i = 0; i < sh->nvars; ++i)
+    heap_free(sh->vars[i]);
+  heap_free(sh->vars);
 }
 
 char **current_envp() {
-  // environ through the manager's iterator.
   auto &manager = internal::EnvironmentManager::get_instance();
   size_t count = manager.size();
   auto **envp = static_cast<char **>(heap_alloc(sizeof(char *) * (count + 1)));
@@ -2529,110 +3041,550 @@ char **current_envp() {
   return envp;
 }
 
+void free_argv(char **argv, int argc) {
+  for (int i = 0; i < argc; ++i)
+    heap_free(argv[i]);
+  heap_free(argv);
+}
+
+// Environment for one stage: process env, overridden by
+// shell-local vars, overridden by assignment prefixes (already
+// expanded NAME=value strings in `assigns`).
+char **shell_stage_envp(Shell *sh, char **assigns, int nassign) {
+  char **base = current_envp();
+  if (base == nullptr)
+    return nullptr;
+  int count = 0;
+  while (base[count] != nullptr)
+    ++count;
+  int cap = count + sh->nvars + nassign + 1;
+  auto **envp = static_cast<char **>(heap_alloc(sizeof(char *) * cap));
+  if (envp == nullptr) {
+    heap_free(base);
+    return nullptr;
+  }
+  int n = 0;
+  auto put = [&](const char *entry) {
+    size_t name_len = 0;
+    while (entry[name_len] != '\0' && entry[name_len] != '=')
+      ++name_len;
+    for (int i = 0; i < n; ++i) {
+      const char *v = envp[i];
+      size_t j = 0;
+      while (j < name_len && v[j] == entry[j])
+        ++j;
+      if (j == name_len && v[j] == '=') {
+        envp[i] = const_cast<char *>(entry);
+        return;
+      }
+    }
+    envp[n++] = const_cast<char *>(entry);
+  };
+  for (int i = 0; i < count; ++i)
+    put(base[i]);
+  for (int i = 0; i < sh->nvars; ++i)
+    put(sh->vars[i]);
+  for (int i = 0; i < nassign; ++i)
+    put(assigns[i]);
+  envp[n] = nullptr;
+  heap_free(base);
+  return envp;
+}
+
+bool shell_is_builtin(const char *name) {
+  return str_eq(name, "cd") || str_eq(name, "export") ||
+         str_eq(name, "unset") || str_eq(name, "exit") ||
+         str_eq(name, "true") || str_eq(name, "false") ||
+         str_eq(name, ":") || str_eq(name, "echo") ||
+         str_eq(name, "pwd");
+}
+
+// Run a builtin stage.  `out_fd` receives echo/pwd output.
+// Returns the plain exit code; sets *want_exit for `exit`.
+int shell_run_builtin(Shell *sh, char **argv, int argc, int out_fd,
+                      bool in_pipeline, bool *want_exit) {
+  const char *name = argv[0];
+  if (str_eq(name, "true") || str_eq(name, ":"))
+    return 0;
+  if (str_eq(name, "false"))
+    return 1;
+  if (str_eq(name, "exit")) {
+    *want_exit = true;
+    if (argc < 2)
+      return sh->last_status;
+    int v = 0;
+    bool any = false;
+    for (const char *p = argv[1]; *p >= '0' && *p <= '9'; ++p) {
+      v = v * 10 + (*p - '0');
+      any = true;
+    }
+    return any ? (v & 0xff) : 2;
+  }
+  if (str_eq(name, "echo")) {
+    int i = 1;
+    bool newline = true;
+    if (i < argc && str_eq(argv[i], "-n")) {
+      newline = false;
+      ++i;
+    }
+    ShellBuf buf;
+    for (; i < argc; ++i) {
+      if (i > 1 && !(i == 2 && !newline))
+        buf.putc(' ');
+      buf.puts(argv[i]);
+    }
+    if (newline)
+      buf.putc('\n');
+    if (buf.data != nullptr && buf.len > 0)
+      fd_write(out_fd, buf.data, buf.len);
+    heap_free(buf.data);
+    return 0;
+  }
+  if (str_eq(name, "pwd")) {
+    char *visible = visible_path_dup(cwd());
+    ShellBuf buf;
+    buf.puts(visible != nullptr ? visible : cwd());
+    buf.putc('\n');
+    fd_write(out_fd, buf.data, buf.len);
+    heap_free(buf.data);
+    heap_free(visible);
+    return 0;
+  }
+  if (str_eq(name, "cd")) {
+    const char *target = argc >= 2 ? argv[1] : shell_var(sh, "HOME", 4);
+    if (target == nullptr)
+      target = "/";
+    if (in_pipeline) {
+      // Subshell: validate only, do not move the parent shell.
+      StatResult st;
+      if (stat_at(AT_FDCWD_VALUE, target, &st) != 0)
+        return 1;
+      return (st.mode & 0170000) == 0040000 ? 0 : 1;
+    }
+    return chdir_path(target) == 0 ? 0 : 1;
+  }
+  if (str_eq(name, "export")) {
+    if (in_pipeline)
+      return 0;
+    for (int i = 1; i < argc; ++i)
+      if (shell_is_assign(argv[i]))
+        shell_set_var(sh, argv[i]);
+    return 0;
+  }
+  if (str_eq(name, "unset")) {
+    if (!in_pipeline)
+      for (int i = 1; i < argc; ++i)
+        shell_unset_var(sh, argv[i]);
+    return 0;
+  }
+  return 127;
+}
+
+// Expand a stage's argv and assignments.  On success argv_out
+// is a fresh NULL-terminated array of fresh strings.
+bool shell_expand_stage(Shell *sh, ShellStage *stage, char ***argv_out,
+                        int *argc_out, char ***assign_out) {
+  auto **argv = static_cast<char **>(
+      heap_alloc(sizeof(char *) * (stage->argc + 1)));
+  if (argv == nullptr)
+    return false;
+  int n = 0;
+  for (int i = 0; i < stage->argc; ++i) {
+    char *expanded = shell_expand(sh, stage->argv[i]);
+    if (expanded == nullptr) {
+      free_argv(argv, n);
+      return false;
+    }
+    // An unquoted expansion that becomes empty drops the word
+    // only when the raw word was a bare $VAR; keeping the empty
+    // word is the safer approximation for other cases, and a
+    // quoted empty string must stay.
+    if (expanded[0] == '\0' && stage->argv[i][0] == '$') {
+      heap_free(expanded);
+      continue;
+    }
+    argv[n++] = expanded;
+  }
+  argv[n] = nullptr;
+  auto **assigns = static_cast<char **>(
+      heap_alloc(sizeof(char *) * (stage->nassign + 1)));
+  if (assigns == nullptr) {
+    free_argv(argv, n);
+    return false;
+  }
+  for (int i = 0; i < stage->nassign; ++i) {
+    // Expand only the value part.
+    const char *raw = stage->assign[i];
+    size_t name_len = 0;
+    while (raw[name_len] != '=')
+      ++name_len;
+    char *value = shell_expand(sh, raw + name_len + 1);
+    if (value == nullptr) {
+      free_argv(argv, n);
+      free_argv(assigns, i);
+      return false;
+    }
+    ShellBuf buf;
+    buf.put(raw, name_len + 1);
+    buf.puts(value);
+    heap_free(value);
+    assigns[i] = buf.finish();
+    if (assigns[i] == nullptr) {
+      free_argv(argv, n);
+      free_argv(assigns, i);
+      return false;
+    }
+  }
+  assigns[stage->nassign] = nullptr;
+  *argv_out = argv;
+  *argc_out = n;
+  *assign_out = assigns;
+  return true;
+}
+
+// Execute one pipeline.  `popen_fd`/`popen_reading` describe a
+// popen stream end attached to the last stage's stdout (reading)
+// or first stage's stdin (writing); -1 for system().
+// Returns the plain exit code of the last stage.
+int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int popen_fd,
+                       int popen_mode, bool *want_exit) {
+  int n = pipe->nstage;
+  // Pipe pairs between stages.
+  int pairs[7][2];
+  for (int i = 0; i < n - 1; ++i) {
+    pairs[i][0] = pairs[i][1] = -1;
+    if (sock_socketpair == nullptr ||
+        sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pairs[i]) != 0) {
+      for (int j = 0; j < i; ++j) {
+        fd_close(pairs[j][0]);
+        fd_close(pairs[j][1]);
+      }
+      return 1;
+    }
+  }
+  int32_t pids[8] = {};
+  int stage_status[8] = {};
+  bool stage_done[8] = {};
+  for (int i = 0; i < n; ++i) {
+    ShellStage *stage = &pipe->stages[i];
+    char **argv = nullptr;
+    char **assigns = nullptr;
+    int argc = 0;
+    if (!shell_expand_stage(sh, stage, &argv, &argc, &assigns)) {
+      stage_status[i] = 2;
+      stage_done[i] = true;
+      continue;
+    }
+    // Assignment-only command: sets shell variables.
+    if (argc == 0) {
+      if (n == 1)
+        for (int k = 0; k < stage->nassign; ++k)
+          shell_set_var(sh, assigns[k]);
+      stage_status[i] = 0;
+      stage_done[i] = true;
+      free_argv(argv, argc);
+      free_argv(assigns, stage->nassign);
+      continue;
+    }
+    bool builtin = shell_is_builtin(argv[0]);
+    // Pre-validate redirections in the parent: a failing
+    // redirection is status 1 and the command does not run
+    // (but output files are still created/truncated, as a
+    // shell does before exec).
+    bool redir_ok = true;
+    for (int r = 0; r < stage->nredir && redir_ok; ++r) {
+      ShellRedir &redir = stage->redirs[r];
+      if (redir.kind == 3)
+        continue;
+      char *path = shell_expand(sh, redir.path);
+      if (path == nullptr) {
+        redir_ok = false;
+        break;
+      }
+      int flags = redir.kind == 0
+                      ? O_RDONLY_V
+                      : (O_WRONLY_V | O_CREAT_V |
+                         (redir.kind == 2 ? O_APPEND_V : O_TRUNC_V));
+      auto probe = fd_open_flags(AT_FDCWD_VALUE, path, flags);
+      heap_free(path);
+      if (!probe.has_value())
+        redir_ok = false;
+      else
+        fd_close(probe.value());
+    }
+    if (!redir_ok) {
+      stage_status[i] = 1;
+      stage_done[i] = true;
+      free_argv(argv, argc);
+      free_argv(assigns, stage->nassign);
+      continue;
+    }
+    if (builtin) {
+      // Output target: explicit fd-1 redirection wins, then the
+      // pipeline/popen end, then our own stdout.
+      int out_fd = 1;
+      int owned_out = -1;
+      for (int r = 0; r < stage->nredir; ++r) {
+        ShellRedir &redir = stage->redirs[r];
+        if (redir.fd == 1 && redir.kind != 3) {
+          char *path = shell_expand(sh, redir.path);
+          if (path != nullptr) {
+            auto opened = fd_open_flags(
+                AT_FDCWD_VALUE, path,
+                O_WRONLY_V | O_CREAT_V |
+                    (redir.kind == 2 ? O_APPEND_V : O_TRUNC_V));
+            heap_free(path);
+            if (opened.has_value()) {
+              if (owned_out >= 0)
+                fd_close(owned_out);
+              owned_out = opened.value();
+              out_fd = owned_out;
+            }
+          }
+        } else if (redir.fd == 1 && redir.kind == 3 && redir.dup_from >= 0) {
+          out_fd = redir.dup_from;
+        }
+      }
+      if (owned_out < 0 && i < n - 1)
+        out_fd = pairs[i][1];
+      else if (owned_out < 0 && popen_fd >= 0 &&
+               (popen_mode == 1 || popen_mode == 3) && i == n - 1)
+        out_fd = popen_fd;
+      stage_status[i] = shell_run_builtin(sh, argv, argc, out_fd, n > 1,
+                                          want_exit);
+      stage_done[i] = true;
+      if (owned_out >= 0)
+        fd_close(owned_out);
+      free_argv(argv, argc);
+      free_argv(assigns, stage->nassign);
+      continue;
+    }
+    SpawnFileActions actions{};
+    spawn_actions_init(&actions);
+    if (i > 0)
+      spawn_actions_adddup2(&actions, pairs[i - 1][0], 0);
+    else if (popen_fd >= 0 && (popen_mode == 2 || popen_mode == 3))
+      spawn_actions_adddup2(&actions, popen_fd, 0);
+    if (i < n - 1)
+      spawn_actions_adddup2(&actions, pairs[i][1], 1);
+    else if (popen_fd >= 0 && (popen_mode == 1 || popen_mode == 3))
+      spawn_actions_adddup2(&actions, popen_fd, 1);
+    for (int r = 0; r < stage->nredir; ++r) {
+      ShellRedir &redir = stage->redirs[r];
+      if (redir.kind == 3) {
+        if (redir.dup_from == -2)
+          spawn_actions_addclose(&actions, redir.fd);
+        else
+          spawn_actions_adddup2(&actions, redir.dup_from, redir.fd);
+      } else {
+        char *path = shell_expand(sh, redir.path);
+        if (path == nullptr)
+          continue;
+        int flags = redir.kind == 0
+                        ? O_RDONLY_V
+                        : (O_WRONLY_V | O_CREAT_V |
+                           (redir.kind == 2 ? O_APPEND_V : O_TRUNC_V));
+        spawn_actions_addopen(&actions, redir.fd, path, flags, 0666);
+        heap_free(path);
+      }
+    }
+    // Close the pipe ends this stage does not use, in the child.
+    for (int j = 0; j < n - 1; ++j) {
+      if (j != i - 1)
+        spawn_actions_addclose(&actions, pairs[j][0]);
+      if (j != i)
+        spawn_actions_addclose(&actions, pairs[j][1]);
+    }
+    char **envp = shell_stage_envp(sh, assigns, stage->nassign);
+    int32_t pid = 0;
+    int rc = proc_spawn(&pid, argv[0], &actions, nullptr, argv, envp, true);
+    spawn_actions_destroy(&actions);
+    heap_free(envp);
+    free_argv(argv, argc);
+    free_argv(assigns, stage->nassign);
+    if (rc != 0) {
+      stage_status[i] = rc == ENOENT ? 127 : 126;
+      stage_done[i] = true;
+    } else {
+      pids[i] = pid;
+    }
+  }
+  // Parent closes every pipe end; children hold theirs through
+  // the descriptor proxy.  Closing the write ends is what gives
+  // downstream stages EOF.
+  for (int i = 0; i < n - 1; ++i) {
+    fd_close(pairs[i][0]);
+    fd_close(pairs[i][1]);
+  }
+  for (int i = 0; i < n; ++i) {
+    if (stage_done[i])
+      continue;
+    int status = 0;
+    int error = 0;
+    int32_t waited = proc_waitpid(pids[i], &status, 0, &error);
+    if (waited < 0)
+      stage_status[i] = 1;
+    else if ((status & 0x7f) == 0)
+      stage_status[i] = (status >> 8) & 0xff;
+    else
+      stage_status[i] = 128 + (status & 0x7f);
+  }
+  return stage_status[n - 1];
+}
+
+// Execute a whole command line; returns a wait-status encoding.
+int shell_execute(const char *command, int popen_fd, int popen_mode) {
+  Shell sh{};
+  if (!shell_parse(&sh, command)) {
+    shell_free(&sh);
+    return 2 << 8;
+  }
+  // A shell is a subshell: cd inside must not move the caller.
+  char *saved_cwd = str_dup(cwd());
+  bool want_exit = false;
+  int status = 0;
+  for (int i = 0; i < sh.npipes && !want_exit; ++i) {
+    status = shell_run_pipeline(&sh, &sh.pipes[i], popen_fd, popen_mode,
+                                &want_exit);
+    sh.last_status = status;
+    int connector = sh.pipes[i].connector;
+    if (connector == 2 && status != 0) {
+      // Skip until a ';' or '||' at this level (flat list: skip
+      // the next pipeline when it is &&-chained to a failure,
+      // and keep skipping while connectors are &&).
+      while (i + 1 < sh.npipes && sh.pipes[i].connector == 2)
+        ++i;
+    } else if (connector == 3 && status == 0) {
+      while (i + 1 < sh.npipes && sh.pipes[i].connector == 3)
+        ++i;
+    }
+  }
+  if (saved_cwd != nullptr) {
+    chdir_path(saved_cwd);
+    heap_free(saved_cwd);
+  }
+  shell_free(&sh);
+  return (status & 0xff) << 8;
+}
+
 } // namespace
 
 int system_impl(const char *command, int *status) {
   if (command == nullptr) {
-    *status = 0;
-    return 0; // a "shell" of sorts is available: simple commands
-  }
-  char **argv = nullptr;
-  int argc = 0;
-  int rc = split_command(command, &argv, &argc);
-  if (rc != 0)
-    return rc;
-  if (argc == 0) {
-    free_argv(argv, argc);
-    *status = 0;
+    *status = 1; // a shell (this one) is available
     return 0;
   }
-  char **envp = current_envp();
-  int32_t pid = 0;
-  rc = proc_spawn(&pid, argv[0], nullptr, nullptr, argv, envp, true);
-  heap_free(envp);
-  free_argv(argv, argc);
-  if (rc != 0)
-    return rc;
-  int error = 0;
-  int32_t waited = proc_waitpid(pid, status, 0, &error);
-  return waited < 0 ? error : 0;
+  *status = shell_execute(command, -1, 0);
+  return 0;
+}
+
+// popen runs the shell on a thread: the command may be a
+// sequence of pipelines whose output the caller drains through
+// the stream, so executing it synchronously inside popen()
+// would deadlock on a full pipe.  pclose joins the thread.
+struct PopenRun {
+  char *command = nullptr;
+  int child_fd = -1; // socketpair end handed to the shell
+  int mode = 1; // 1=reading 2=writing 3=both
+  int status = 0;
+  HANDLE thread = nullptr;
+};
+
+DWORD popen_thread(void *param) {
+  auto *run = static_cast<PopenRun *>(param);
+  run->status = shell_execute(run->command, run->child_fd, run->mode);
+  fd_close(run->child_fd);
+  return 0;
 }
 
 int popen_impl(const char *command, const char *type, int *fd_out,
-               int32_t *pid_out) {
+               void **run_out) {
   if (command == nullptr || type == nullptr)
     return EINVAL;
-  bool reading = type[0] == 'r';
-  if (!reading && type[0] != 'w')
+  bool reading;
+  bool both = false;
+  if (type[0] == 'r')
+    reading = true;
+  else if (type[0] == 'w')
+    reading = false;
+  else
     return EINVAL;
-  char **argv = nullptr;
-  int argc = 0;
-  int rc = split_command(command, &argv, &argc);
-  if (rc != 0)
-    return rc;
-  if (argc == 0) {
-    free_argv(argv, argc);
-    return EINVAL;
+  for (int i = 1; type[i] != '\0'; ++i) {
+    if (type[i] == '+')
+      both = true;
+    else if (type[i] != 'e' && type[i] != 'b')
+      return EINVAL;
   }
   int pair[2];
   if (sock_socketpair == nullptr ||
-      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0) {
-    free_argv(argv, argc);
+      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0)
     return EIO;
-  }
-  // Child stdio: the far end becomes stdout (r) or stdin (w).
-  SpawnFileActions file_actions{};
-  spawn_actions_init(&file_actions);
-  spawn_actions_adddup2(&file_actions, pair[1], reading ? 1 : 0);
-  spawn_actions_addclose(&file_actions, pair[0]);
-  char **envp = current_envp();
-  int32_t pid = 0;
-  rc = proc_spawn(&pid, argv[0], &file_actions, nullptr, argv, envp, true);
-  spawn_actions_destroy(&file_actions);
-  heap_free(envp);
-  free_argv(argv, argc);
-  fd_close(pair[1]);
-  if (rc != 0) {
+  auto *run = static_cast<PopenRun *>(heap_alloc(sizeof(PopenRun)));
+  if (run == nullptr) {
     fd_close(pair[0]);
-    return rc;
+    fd_close(pair[1]);
+    return ENOMEM;
+  }
+  *run = PopenRun{};
+  run->command = str_dup(command);
+  run->child_fd = pair[1];
+  // "r+"/"w+" attach the same socketpair end to the first
+  // stage's stdin and the last stage's stdout.
+  run->mode = both ? 3 : (reading ? 1 : 2);
+  DWORD tid = 0;
+  run->thread = ::CreateThread(nullptr, 256 * 1024, &popen_thread, run, 0,
+                               &tid);
+  if (run->thread == nullptr) {
+    heap_free(run->command);
+    heap_free(run);
+    fd_close(pair[0]);
+    fd_close(pair[1]);
+    return EAGAIN;
   }
   *fd_out = pair[0];
-  *pid_out = pid;
+  *run_out = run;
   return 0;
 }
 
 namespace {
 struct PopenStream {
   void *file = nullptr;
-  int32_t pid = 0;
+  void *run = nullptr;
 };
 PopenStream popen_streams[32];
 } // namespace
 
-void popen_stream_register(void *file, int32_t pid) {
+void popen_stream_register(void *file, void *run) {
   for (auto &slot : popen_streams)
     if (slot.file == nullptr) {
       slot.file = file;
-      slot.pid = pid;
+      slot.run = run;
       return;
     }
 }
-int32_t popen_stream_take(void *file) {
+void *popen_stream_take(void *file) {
   for (auto &slot : popen_streams)
     if (slot.file == file) {
-      int32_t pid = slot.pid;
+      void *run = slot.run;
       slot.file = nullptr;
-      slot.pid = 0;
-      return pid;
+      slot.run = nullptr;
+      return run;
     }
-  return -1;
+  return nullptr;
 }
 
-int pclose_impl(int32_t pid, int *status) {
-  int error = 0;
-  int32_t waited = proc_waitpid(pid, status, 0, &error);
-  return waited < 0 ? error : 0;
+int pclose_impl(void *run_ptr, int *status) {
+  auto *run = static_cast<PopenRun *>(run_ptr);
+  if (run == nullptr)
+    return EINVAL;
+  ::WaitForSingleObject(run->thread, 0xFFFFFFFFu);
+  ::CloseHandle(run->thread);
+  *status = run->status;
+  heap_free(run->command);
+  heap_free(run);
+  return 0;
 }
+
 
 int execve_impl(const char *path, char *const *argv, char *const *envp) {
   if (path == nullptr || argv == nullptr)
@@ -2740,9 +3692,13 @@ int symlink_impl(const char *target, const char *path) {
 }
 int linkat_impl(int olddirfd, const char *oldpath, int newdirfd,
                 const char *newpath, int flags) {
-  (void)flags;
+  // AT_SYMLINK_FOLLOW is the only defined flag.
+  if ((flags & ~0x400) != 0)
+    return EINVAL;
   if (oldpath == nullptr || newpath == nullptr)
     return EFAULT;
+  if (oldpath[0] == '\0' || newpath[0] == '\0')
+    return ENOENT;
   StatResult st;
   int rc = stat_at(olddirfd, oldpath, &st);
   if (rc != 0)
@@ -2750,12 +3706,42 @@ int linkat_impl(int olddirfd, const char *oldpath, int newdirfd,
   if ((st.mode & 0170000) == 0040000)
     return EPERM; // no directory hard links
   int error = 0;
-  char *resolved = resolve_at(newdirfd, newpath, &error);
-  if (resolved == nullptr)
+  char *old_resolved = resolve_at(olddirfd, oldpath, &error);
+  if (old_resolved == nullptr)
     return error;
-  // Target stored as given; resolution follows it like a symlink
+  // With AT_SYMLINK_FOLLOW, link to the symlink's target;
+  // without it, link to the symlink marker itself (opening the
+  // hard link then follows the symlink, as on Linux).
+  if ((flags & 0x400) != 0) {
+    for (int depth = 0; depth < 8; ++depth) {
+      char target[1024];
+      if (link_read_resolved(old_resolved, target, sizeof(target)) != 3)
+        break;
+      char *next = link_target_resolved(old_resolved, target, &error);
+      if (next == nullptr) {
+        heap_free(old_resolved);
+        return error;
+      }
+      heap_free(old_resolved);
+      old_resolved = next;
+    }
+  }
+  char *resolved = resolve_at(newdirfd, newpath, &error);
+  if (resolved == nullptr) {
+    heap_free(old_resolved);
+    return error;
+  }
+  // The marker stores the resolved absolute target.  Storing
+  // oldpath as given resolved it against the new link's
+  // directory, so link("a.txt", "sub/hard") pointed at
+  // sub/a.txt.  Resolution follows the marker like a symlink
   // but lstat reports the target (hard-link observable shape).
-  rc = hardlink_create_resolved(oldpath, resolved);
+  // Stated limits of the marker backend (Conditional on the
+  // filesystem having no links): nlink is not maintained,
+  // unlinking or renaming the original leaves the marker
+  // dangling, and foreign processes see the marker file.
+  rc = hardlink_create_resolved(old_resolved, resolved);
+  heap_free(old_resolved);
   heap_free(resolved);
   return rc;
 }

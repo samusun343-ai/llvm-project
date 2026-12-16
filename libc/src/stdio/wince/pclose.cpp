@@ -23,8 +23,8 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, pclose, (::FILE *stream)) {
-int32_t pid = wince::ext::popen_stream_take(stream);
-  if (pid < 0) {
+void *run = wince::ext::popen_stream_take(stream);
+  if (run == nullptr) {
     libc_errno = EINVAL;
     return -1;
   }
@@ -33,7 +33,7 @@ int32_t pid = wince::ext::popen_stream_take(stream);
   if (fd >= 0)
     wince::fd_close(fd);
   int status = 0;
-  int rc = wince::ext::pclose_impl(pid, &status);
+  int rc = wince::ext::pclose_impl(run, &status);
   if (rc != 0) {
     libc_errno = rc;
     return -1;

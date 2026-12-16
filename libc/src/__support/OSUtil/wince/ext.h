@@ -181,10 +181,10 @@ int isatty_impl(int fd);
 // --- process / shell ---------------------------------------------------
 int system_impl(const char *command, int *status);
 int popen_impl(const char *command, const char *type, int *fd_out,
-               int32_t *pid_out);
-int pclose_impl(int32_t pid, int *status);
-void popen_stream_register(void *file, int32_t pid);
-int32_t popen_stream_take(void *file); // pid or -1
+               void **run_out);
+int pclose_impl(void *run, int *status);
+void popen_stream_register(void *file, void *run);
+void *popen_stream_take(void *file); // run or nullptr
 int execve_impl(const char *path, char *const *argv, char *const *envp);
 int waitid_impl(int idtype, int32_t id, int options, int32_t *pid_out,
                 int *code_out, int *status_out);

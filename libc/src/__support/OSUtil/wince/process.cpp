@@ -30,6 +30,10 @@
 // during __wince_libc_init, before any user code, and the
 // EnvironmentManager behind setenv is safe to touch then.
 extern "C" int setenv(const char *name, const char *value, int overwrite);
+// Weak: posix_spawn with envp == nullptr inherits the caller's
+// environment; referencing environ weakly keeps programs that
+// never touch the environment from pulling the manager in.
+extern "C" __attribute__((weak)) char **environ;
 extern "C" char *getenv(const char *name);
 extern "C" int raise(int sig);
 
@@ -169,11 +173,123 @@ struct NativeExit {
 };
 NativeExit native_exits[64];
 int native_exit_next = 0;
-int32_t next_pid = 1000;
 int32_t parent_pid = 1; // set from the spawn descriptor, if any
-int32_t self_pgid_state = 0; // 0 = own pid (resolved lazily)
-int32_t self_sid_state = 0;
+// A launcher-started process belongs to the launcher's group and
+// session (id 1), not to a group of its own: that is what makes
+// setsid() legal for it, as for a shell-started program.  A
+// spawned child's descriptor overwrites both.
+int32_t parent_pgid_state = 1;
+int32_t parent_sid_state = 1;
+int32_t self_pgid_state = 1;
+int32_t self_sid_state = 1;
 bool self_session_leader = false;
+// Own synthetic pid: 0 until allocated from the device-wide
+// registry below or supplied by the spawn descriptor.
+int32_t self_pid_state = 0;
+
+// --- synthetic pid registry ---------------------------------------
+// The device has no GetCurrentProcessId (verified against the
+// generated coredll.def; see api.h), so pids are synthetic.  A
+// per-process counter is not enough: two launcher-started
+// processes would both be pid 1 and their children would collide
+// at 1000.  Allocation therefore goes through a device-wide
+// registry: a named mutex serialises a counter file in the temp
+// directory.  Every process built on this layer -- root or
+// spawned child -- draws a distinct pid from it, which is the
+// observable part of pid semantics (uniqueness among live
+// processes, stable for the process lifetime, parent/child
+// distinctness).  The value is not a kernel pid and means
+// nothing to foreign processes; that is the stated contract.
+int32_t allocate_synthetic_pid() {
+  static const WCHAR mutex_name[] = {'w','i','n','c','e','-','p','i','d',
+                                     '-','r','e','g','i','s','t','r','y',0};
+  HANDLE mutex = ::CreateMutexW(nullptr, 0, mutex_name);
+  if (mutex != nullptr)
+    ::WaitForSingleObject(mutex, 0xFFFFFFFFu);
+  int32_t pid = 0;
+  WCHAR wide_temp[256];
+  DWORD got = ::GetTempPathW(256, wide_temp);
+  if (got > 0 && got < 240) {
+    // <temp>\.wince-pid-registry
+    static const char leaf[] = "\\.wince-pid-registry";
+    size_t n = 0;
+    while (wide_temp[n] != 0)
+      ++n;
+    while (n > 0 && wide_temp[n - 1] == '\\')
+      --n;
+    for (size_t i = 0; leaf[i] != '\0'; ++i)
+      wide_temp[n++] = static_cast<WCHAR>(leaf[i]);
+    wide_temp[n] = 0;
+    HANDLE h = ::CreateFileW(wide_temp, GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_RW, nullptr, OPEN_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      char buf[32] = {};
+      DWORD read = 0;
+      uint32_t next = 1000;
+      if (::ReadFile(h, buf, sizeof(buf) - 1, &read, nullptr) && read > 0) {
+        uint32_t v = 0;
+        bool any = false;
+        for (DWORD i = 0; i < read && buf[i] >= '0' && buf[i] <= '9'; ++i) {
+          v = v * 10 + static_cast<uint32_t>(buf[i] - '0');
+          any = true;
+        }
+        if (any && v >= 1000 && v < 0x40000000u)
+          next = v;
+      }
+      pid = static_cast<int32_t>(next);
+      uint32_t following = next + 1;
+      if (following >= 0x40000000u)
+        following = 1000;
+      char out[32];
+      size_t pos = 0;
+      char digits[12];
+      size_t nd = 0;
+      uint32_t v = following;
+      do {
+        digits[nd++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      } while (v != 0);
+      while (nd > 0)
+        out[pos++] = digits[--nd];
+      out[pos++] = '\n';
+      ::SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+      DWORD written = 0;
+      ::WriteFile(h, out, static_cast<DWORD>(pos), &written, nullptr);
+      ::SetEndOfFile(h);
+      ::CloseHandle(h);
+    }
+  }
+  if (mutex != nullptr) {
+    ::ReleaseMutex(mutex);
+    ::CloseHandle(mutex);
+  }
+  if (pid == 0) {
+    // Registry unreachable (no temp directory): fall back to a
+    // tick/random value in the same range rather than pid 1,
+    // which would collide with every other root process.
+    unsigned int r = 0;
+    ::rand_s(&r);
+    pid = static_cast<int32_t>(100000u + ((::GetTickCount() ^ r) % 900000u));
+  }
+  return pid;
+}
+
+// Own pid, allocating on first use.  Callers must not hold the
+// registry lock (allocation takes a named mutex and does file
+// I/O, but never the child-registry lock).
+int32_t ensure_self_pid() {
+  if (self_pid_state == 0) {
+    int32_t pid = allocate_synthetic_pid();
+    // Two threads may race here; the loser adopts the winner's
+    // value so the process reports one pid.  The burned number
+    // is never reused, which preserves uniqueness.
+    int32_t prev = ::InterlockedCompareExchange(&self_pid_state, pid, 0);
+    if (prev != 0)
+      return prev;
+  }
+  return self_pid_state;
+}
 
 Child *find_child(int32_t pid) {
   for (int i = 0; i < MAX_CHILDREN; ++i)
@@ -620,7 +736,9 @@ int spawn_actions_addchdir(SpawnFileActions *actions, const char *path) {
 //     i32 target, u32 kind, i32 flags, i64 offset, u32 port, str path
 // kind: 0=close, 1=null (/dev/null), 2=debug out, 3=file (reopen
 // path with flags, seek to offset unless append), 4=tcp proxy port,
-// 5=directory (reopen path as dir fd)
+// 5=directory (reopen path as dir fd), 6=dup of an already
+// installed child fd (port = source target; shares the open
+// file description, which is what 2>&1 means)
 
 constexpr uint32_t DESC_CLOSE = 0;
 constexpr uint32_t DESC_NULL = 1;
@@ -628,6 +746,7 @@ constexpr uint32_t DESC_DEBUG = 2;
 constexpr uint32_t DESC_FILE = 3;
 constexpr uint32_t DESC_TCP = 4;
 constexpr uint32_t DESC_DIR = 5;
+constexpr uint32_t DESC_DUP_OF = 6;
 
 struct DescFd {
   int32_t target;
@@ -636,6 +755,7 @@ struct DescFd {
   int64_t offset;
   uint32_t port;
   char *path; // owned or nullptr
+  int32_t src_tag = 0; // parent source fd + 1, 0 = none; not serialised
 };
 
 struct ByteBuf {
@@ -756,9 +876,12 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
     buf.str(fds[i].path);
   }
   // Trailing fields (older readers stop after the fd entries):
-  // the child's process group and session.
+  // the child's process group and session, then the parent's,
+  // so getpgid(getppid()) / getsid(getppid()) can answer.
   buf.i32(child_pgid);
   buf.i32(child_sid);
+  buf.i32(proc_self_pgid());
+  buf.i32(proc_self_sid());
   if (buf.oom) {
     heap_free(buf.data);
     *error = ENOMEM;
@@ -848,11 +971,9 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
 }
 
 // The pid a spawned child should report as its parent: our own
-// synthetic identity.  getpid() is 1 on this device, but a child
-// spawned from a spawned child should still see a distinct parent,
-// so pass the pid this process was registered under when known.
-int32_t self_pid_for_child = 1;
-int32_t parent_pid_for_child() { return self_pid_for_child; }
+// synthetic identity, allocated from the device-wide registry
+// when this process was launcher-started.
+int32_t parent_pid_for_child() { return ensure_self_pid(); }
 
 // Describe one parent fd as a descriptor entry for `target`.
 // Returns 0 or an errno value.  Socket fds start their proxy here
@@ -1115,6 +1236,8 @@ int proc_spawn(int32_t *pid_out, const char *path,
     return ENOSYS; // no scheduler parameters
   if ((flags & SPAWN_SETPGROUP) != 0 && attr->pgroup < 0)
     return EINVAL;
+  if ((flags & SPAWN_SETSID) != 0 && (flags & SPAWN_SETPGROUP) != 0)
+    return EINVAL; // a new session already implies a new group
   // RESETIDS: uid/gid are 0 for everyone.  SETSIGDEF/SETSIGMASK:
   // the child starts with default dispositions and an empty mask
   // by construction.  USEVFORK: a hint, accepted.  SETSID and
@@ -1134,8 +1257,10 @@ int proc_spawn(int32_t *pid_out, const char *path,
     for (size_t i = 0; i < desc_count; ++i) {
       if (desc_fds[i].target == entry.target) {
         heap_free(desc_fds[i].path);
-        desc_fds[i] = entry;
-        return 0;
+        for (size_t j = i + 1; j < desc_count; ++j)
+          desc_fds[j - 1] = desc_fds[j];
+        --desc_count;
+        break;
       }
     }
     if (desc_count >= MAX_DESC_FDS) {
@@ -1241,30 +1366,46 @@ int proc_spawn(int32_t *pid_out, const char *path,
             result = EBADF;
             break;
           }
-          if (virtual_src->kind == DESC_TCP) {
-            // The proxy already splices one connection; a second
-            // target on the same pipe would need a second proxy
-            // over the same socket, which the fd table cannot
-            // describe twice.  Fail honestly.
-            result = ENOSYS;
-            break;
-          }
-          DescFd entry = *virtual_src;
+          // Share the child's open file description instead of
+          // describing the source twice: a second proxy over the
+          // same pipe (stdout+stderr on one pipe, 2>&1) or a
+          // second open of the same file would split data and
+          // offsets that POSIX keeps shared.
+          DescFd entry{};
           entry.target = node->newfd;
-          entry.path = virtual_src->path != nullptr
-                           ? str_dup(virtual_src->path)
-                           : nullptr;
-          if (virtual_src->path != nullptr && entry.path == nullptr) {
-            result = ENOMEM;
-            break;
-          }
+          entry.kind = DESC_DUP_OF;
+          entry.flags = 0;
+          entry.offset = 0;
+          entry.port = static_cast<uint32_t>(node->fd);
+          entry.path = nullptr;
+          result = desc_set(entry);
+          break;
+        }
+        DescFd *same_src = nullptr;
+        for (size_t i = 0; i < desc_count; ++i)
+          if (desc_fds[i].kind != DESC_CLOSE &&
+              desc_fds[i].kind != DESC_DUP_OF &&
+              desc_fds[i].src_tag == node->fd + 1)
+            same_src = &desc_fds[i];
+        if (same_src != nullptr) {
+          DescFd entry{};
+          entry.target = node->newfd;
+          entry.kind = DESC_DUP_OF;
+          entry.flags = 0;
+          entry.offset = 0;
+          entry.port = static_cast<uint32_t>(same_src->target);
+          entry.path = nullptr;
           result = desc_set(entry);
           break;
         }
         DescFd entry{};
         result = describe_fd(node->fd, node->newfd, &entry);
-        if (result == 0)
+        if (result == 0) {
+          // Tag the entry with its source fd (not serialised)
+          // so a second dup2 of the same source shares it.
+          entry.src_tag = node->fd + 1;
           result = desc_set(entry);
+        }
         break;
       }
       default:
@@ -1284,23 +1425,31 @@ int proc_spawn(int32_t *pid_out, const char *path,
       result = error; // ENOENT direct, per the std contract
   }
 
-  bool env_nonempty = envp != nullptr && envp[0] != nullptr;
-  bool need_descriptor = desc_count > 0 || spawn_cwd != nullptr ||
-                         env_nonempty ||
-                         (flags & (SPAWN_SETSID | SPAWN_SETPGROUP)) != 0;
-  // Pre-allocate the synthetic pid so the descriptor can tell the
-  // child its own identity (for getppid of grandchildren).  A
+  // The descriptor is always written.  Identity (own pid, pgid,
+  // sid, parent), the inherited cwd and the inherited
+  // environment are part of every spawn's semantics, not only of
+  // spawns that happen to carry file actions or a non-empty
+  // envp: without it a plain posix_spawn child reported
+  // getpid() == getppid() == 1 and started in "/" with an empty
+  // environment regardless of the parent.  A foreign executable
+  // sees the descriptor trailer argument; that was already true
+  // whenever env/cwd/fd actions were present (system/popen
+  // always), and consistent identity for our own children is
+  // the semantics being implemented here.
+  // envp == nullptr inherits the caller's environment (POSIX);
+  // an empty envp means an empty environment.
+  char *const *effective_envp = envp;
+  if (effective_envp == nullptr && environ != nullptr)
+    effective_envp = environ;
+  const char *descriptor_cwd =
+      spawn_cwd != nullptr ? spawn_cwd : cwd();
+  // Pre-allocate the synthetic pid from the device-wide registry
+  // so the descriptor can tell the child its own identity.  A
   // failed spawn burns the number; pids are never reused while
   // registered, and burning preserves that.
   int32_t child_pid = 0;
-  if (result == 0) {
-    lock_registry();
-    child_pid = next_pid;
-    while (find_child(child_pid) != nullptr)
-      ++child_pid;
-    next_pid = child_pid + 1;
-    unlock_registry();
-  }
+  if (result == 0)
+    child_pid = allocate_synthetic_pid();
   int32_t child_pgid = proc_self_pgid();
   int32_t child_sid = proc_self_sid();
   if ((flags & SPAWN_SETSID) != 0) {
@@ -1309,11 +1458,11 @@ int proc_spawn(int32_t *pid_out, const char *path,
   } else if ((flags & SPAWN_SETPGROUP) != 0) {
     child_pgid = attr->pgroup != 0 ? attr->pgroup : child_pid;
   }
-  if (result == 0 && need_descriptor) {
+  if (result == 0) {
     int error = 0;
-    descriptor_path =
-        write_descriptor(spawn_cwd, envp, desc_fds, desc_count, child_pid,
-                         child_pgid, child_sid, &error);
+    descriptor_path = write_descriptor(descriptor_cwd, effective_envp,
+                                       desc_fds, desc_count, child_pid,
+                                       child_pgid, child_sid, &error);
     if (descriptor_path == nullptr)
       result = error;
   }
@@ -1547,13 +1696,14 @@ constexpr int SIGTERM_V = 15;
 constexpr int NSIG_V = 32;
 
 int kill_child(Child *child, int sig) {
+  DWORD exit_code = 0;
+  if (child_exited(child, &exit_code))
+    return 0; // a zombie still exists until reaped; signalling
+              // it succeeds and changes nothing, as on POSIX
   if (sig == 0)
     return 0;
   if (sig != SIGKILL_V && sig != SIGTERM_V)
     return ENOSYS; // no asynchronous delivery mechanism
-  DWORD exit_code = 0;
-  if (child_exited(child, &exit_code))
-    return ESRCH;
   if (!::TerminateProcess(child->process,
                           static_cast<DWORD>(128 + sig)))
     return last_errno();
@@ -1566,7 +1716,7 @@ int kill_child(Child *child, int sig) {
 int proc_kill(int32_t pid, int sig) {
   if (sig < 0 || sig >= NSIG_V)
     return EINVAL;
-  if (pid == self_pid_for_child) {
+  if (pid == ensure_self_pid()) {
     // Self: synchronous raise() semantics.  SIGKILL/SIGTERM with
     // the default disposition terminate via raise's default action.
     if (sig == 0)
@@ -1608,10 +1758,18 @@ int proc_killpg(int32_t pgrp, int sig) {
     pgrp = proc_self_pgid();
   if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V) {
     // No asynchronous delivery to children; self delivery via
-    // raise() is possible when we are in the group.
+    // raise() is possible when we are in the group.  A group
+    // with no members at all is ESRCH whatever the signal:
+    // existence is checked before deliverability.
     if (proc_self_pgid() == pgrp)
       return raise(sig) == 0 ? 0 : EINVAL;
-    return ENOSYS;
+    lock_registry();
+    bool any = false;
+    for (int i = 0; i < MAX_CHILDREN; ++i)
+      if (children[i].pid != 0 && children[i].pgid == pgrp)
+        any = true;
+    unlock_registry();
+    return any ? ENOSYS : ESRCH;
   }
   lock_registry();
   int rc = ESRCH;
@@ -1630,17 +1788,15 @@ int proc_killpg(int32_t pgrp, int sig) {
   return rc;
 }
 
-int32_t proc_self_pid() { return self_pid_for_child; }
-int32_t proc_self_pgid() {
-  return self_pgid_state != 0 ? self_pgid_state : self_pid_for_child;
-}
-int32_t proc_self_sid() {
-  return self_sid_state != 0 ? self_sid_state : self_pid_for_child;
-}
+int32_t proc_self_pid() { return ensure_self_pid(); }
+int32_t proc_self_pgid() { return self_pgid_state; }
+int32_t proc_self_sid() { return self_sid_state; }
 
 int32_t proc_getpgid(int32_t pid, int *error) {
-  if (pid == 0 || pid == self_pid_for_child)
+  if (pid == 0 || (self_pid_state != 0 && pid == self_pid_state))
     return proc_self_pgid();
+  if (pid == parent_pid)
+    return parent_pgid_state;
   lock_registry();
   Child *child = find_child(pid);
   int32_t pgid = child != nullptr ? child->pgid : 0;
@@ -1653,8 +1809,10 @@ int32_t proc_getpgid(int32_t pid, int *error) {
 }
 
 int32_t proc_getsid(int32_t pid, int *error) {
-  if (pid == 0 || pid == self_pid_for_child)
+  if (pid == 0 || (self_pid_state != 0 && pid == self_pid_state))
     return proc_self_sid();
+  if (pid == parent_pid)
+    return parent_sid_state;
   lock_registry();
   Child *child = find_child(pid);
   int32_t sid = child != nullptr ? child->sid : 0;
@@ -1669,10 +1827,10 @@ int32_t proc_getsid(int32_t pid, int *error) {
 int proc_setpgid(int32_t pid, int32_t pgid) {
   if (pgid < 0)
     return EINVAL;
-  if (pid == 0 || pid == self_pid_for_child) {
+  if (pid == 0 || (self_pid_state != 0 && pid == self_pid_state)) {
     if (self_session_leader)
       return EPERM;
-    self_pgid_state = pgid != 0 ? pgid : self_pid_for_child;
+    self_pgid_state = pgid != 0 ? pgid : ensure_self_pid();
     return 0;
   }
   lock_registry();
@@ -1694,14 +1852,15 @@ int proc_setpgid(int32_t pid, int32_t pgid) {
 }
 
 int32_t proc_setsid(int *error) {
-  if (proc_self_pgid() == self_pid_for_child) {
+  int32_t self = ensure_self_pid();
+  if (proc_self_pgid() == self) {
     *error = EPERM; // already a process group leader
     return -1;
   }
-  self_pgid_state = self_pid_for_child;
-  self_sid_state = self_pid_for_child;
+  self_pgid_state = self;
+  self_sid_state = self;
   self_session_leader = true;
-  return self_pid_for_child;
+  return self;
 }
 
 int proc_exited_child_count() {
@@ -1808,7 +1967,7 @@ void proc_apply_spawn_descriptor(const char *path) {
   if (ppid != 0)
     parent_pid = static_cast<int32_t>(ppid);
   if (own_pid != 0)
-    self_pid_for_child = static_cast<int32_t>(own_pid);
+    self_pid_state = static_cast<int32_t>(own_pid);
 
   char *spawn_cwd = reader.str();
   if (spawn_cwd != nullptr && spawn_cwd[0] != '\0')
@@ -1901,12 +2060,20 @@ void proc_apply_spawn_descriptor(const char *path) {
     case DESC_TCP:
       connect_proxy_fd(static_cast<uint16_t>(port), target);
       break;
+    case DESC_DUP_OF:
+      // Share the already-installed source description (2>&1,
+      // stdout+stderr on one pipe).  Entries apply in
+      // file-action order, so the source is in place.
+      if (static_cast<int32_t>(port) != target)
+        fd_dup(static_cast<int32_t>(port), 0, target);
+      break;
     default:
       break;
     }
     heap_free(fd_path_str);
   }
-  // Trailing pgid/sid (absent in descriptors from older parents).
+  // Trailing pgid/sid (absent in descriptors from older parents),
+  // then the parent's pgid/sid.
   if (reader.ok && reader.pos + 8 <= reader.len) {
     int32_t pgid = reader.i32();
     int32_t sid = reader.i32();
@@ -1914,7 +2081,15 @@ void proc_apply_spawn_descriptor(const char *path) {
       self_pgid_state = pgid;
     if (sid != 0) {
       self_sid_state = sid;
-      self_session_leader = sid == self_pid_for_child;
+      self_session_leader = sid == self_pid_state;
+    }
+    if (reader.pos + 8 <= reader.len) {
+      int32_t ppgid = reader.i32();
+      int32_t psid = reader.i32();
+      if (ppgid != 0)
+        parent_pgid_state = ppgid;
+      if (psid != 0)
+        parent_sid_state = psid;
     }
   }
   heap_free(data);

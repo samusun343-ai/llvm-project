@@ -6,18 +6,20 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// Stage L7 (design/libc-migration.md): MSVC/POSIX name over the WinCE OS
-// layer, libc-min semantics.
+// MSVC/POSIX name over the WinCE OS layer; identical value to
+// getpid (the synthetic registry pid; the device has no
+// GetCurrentProcessId).
 
 #include "src/unistd/_getpid.h"
 
 #include "src/__support/common.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/process.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, _getpid, ()) {
-  return 1; // same stable value as getpid
+  return wince::proc_self_pid();
 }
 
 } // namespace LIBC_NAMESPACE_DECL

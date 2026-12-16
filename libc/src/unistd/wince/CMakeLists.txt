@@ -808,6 +808,7 @@ add_entrypoint_object(
   DEPENDS
     libc.hdr.errno_macros
     libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
     libc.src.__support.common

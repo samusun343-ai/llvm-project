@@ -23,8 +23,8 @@ namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(::FILE *, popen, (const char *command, const char *mode)) {
 int fd = -1;
-  int32_t pid = 0;
-  int rc = wince::ext::popen_impl(command, mode, &fd, &pid);
+  void *run = nullptr;
+  int rc = wince::ext::popen_impl(command, mode, &fd, &run);
   if (rc != 0) {
     libc_errno = rc;
     return nullptr;
@@ -34,7 +34,7 @@ int fd = -1;
     libc_errno = result.error();
     return nullptr;
   }
-  wince::ext::popen_stream_register(result.value(), pid);
+  wince::ext::popen_stream_register(result.value(), run);
   return reinterpret_cast<::FILE *>(result.value());
 }
 

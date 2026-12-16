@@ -101,8 +101,26 @@ uint32_t mode_from_attrs(DWORD attrs) {
   return S_IFREG_V | 0644;
 }
 
+// Timestamp policy.  The filesystem records creation, access
+// and write times; there is no inode-status-change time.
+//   btime (statx stx_btime, Metadata::created): the recorded
+//     creation time, exposed as itself.  Unrecorded (FILETIME
+//     0) means has_btime is false and statx clears the mask bit
+//     instead of inventing a value.
+//   ctim (st_ctim, statx stx_ctime): POSIX status-change time.
+//     Creation time is a different meaning and is not reported
+//     under this name.  The reported value is
+//     max(mtime, creation): every write changes both mtime and
+//     ctime on POSIX, and creation is the first status change,
+//     so this is the latest status-affecting change the
+//     filesystem actually recorded -- a lower bound on the true
+//     ctime.  Metadata-only changes (chmod/rename/link count)
+//     after the last write are not reflected; that is the
+//     stated Partial limit, not a silent substitution.
+//   atim/mtim: the recorded values; FILETIME 0 reports the
+//     epoch (unrecorded), as before.
 void fill_stat(StatResult *out, DWORD attrs, WINCE_FILETIME atime,
-               WINCE_FILETIME mtime, WINCE_FILETIME ctime, uint64_t size,
+               WINCE_FILETIME mtime, WINCE_FILETIME creation, uint64_t size,
                uint64_t dev, uint64_t ino, uint32_t nlink) {
   *out = StatResult{};
   out->dev = dev;
@@ -112,12 +130,17 @@ void fill_stat(StatResult *out, DWORD attrs, WINCE_FILETIME atime,
   out->size = static_cast<int64_t>(size);
   filetime_to_parts(atime, &out->atime_sec, &out->atime_nsec);
   filetime_to_parts(mtime, &out->mtime_sec, &out->mtime_nsec);
-  filetime_to_parts(ctime, &out->ctime_sec, &out->ctime_nsec);
-  // ctime here is the creation time (see StatResult): it is the
-  // birthtime too.
-  out->btime_sec = out->ctime_sec;
-  out->btime_nsec = out->ctime_nsec;
-  out->has_btime = ctime.low != 0 || ctime.high != 0;
+  filetime_to_parts(creation, &out->btime_sec, &out->btime_nsec);
+  out->has_btime = creation.low != 0 || creation.high != 0;
+  if (out->mtime_sec > out->btime_sec ||
+      (out->mtime_sec == out->btime_sec &&
+       out->mtime_nsec >= out->btime_nsec)) {
+    out->ctime_sec = out->mtime_sec;
+    out->ctime_nsec = out->mtime_nsec;
+  } else {
+    out->ctime_sec = out->btime_sec;
+    out->ctime_nsec = out->btime_nsec;
+  }
 }
 
 int stat_resolved_inner(const char *resolved, StatResult *out) {

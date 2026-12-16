@@ -7,18 +7,27 @@
 //===----------------------------------------------------------------------===//
 //
 // Stage L7 (design/libc-migration.md): MSVC/POSIX name over the WinCE OS
-// layer, libc-min semantics.
+// layer; identical semantics to isatty (pty ends are ttys).
 
 #include "src/unistd/_isatty.h"
 
+#include "hdr/errno_macros.h"
 #include "src/__support/common.h"
+#include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
+#include "src/__support/OSUtil/wince/ext.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, _isatty, (int fd)) {
-  (void)fd;
-  return 0; // no terminal
+  int rc = wince::ext::isatty_impl(fd);
+  if (rc < 0) {
+    libc_errno = -rc;
+    return 0;
+  }
+  if (rc == 0)
+    libc_errno = ENOTTY;
+  return rc; // same answer as isatty
 }
 
 } // namespace LIBC_NAMESPACE_DECL
