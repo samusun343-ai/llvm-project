@@ -701,12 +701,34 @@ int main(int argc, char **argv) {
     char *id_argv[] = {self_path, const_cast<char *>("child-identity"),
                        const_cast<char *>("identity.txt"), nullptr};
     pid_t child = 0;
+    std::fprintf(out, "info stub spawning identity child\n");
+    std::fflush(out);
     int rc = posix_spawn(&child, self_path, nullptr, nullptr, id_argv,
                          nullptr);
+    std::fprintf(out, "info stub spawn rc=%d child=%d errno=%d\n", rc,
+                 static_cast<int>(child), errno);
+    std::fflush(out);
     ok = ok && rc == 0 && child >= 1000 && child != getpid();
     int status = 0;
-    ok = ok && waitpid(child, &status, 0) == child &&
-         WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    // Bounded wait so a wedged child reports instead of hanging
+    // the whole smoke (the identity child exits immediately in
+    // correct operation).
+    pid_t waited = 0;
+    for (int i = 0; i < 600 && rc == 0; ++i) {
+      waited = waitpid(child, &status, WNOHANG);
+      if (waited != 0)
+        break;
+      usleep(100000);
+    }
+    if (rc == 0 && waited == 0) {
+      std::fprintf(out, "info stub identity child wedged, killing\n");
+      std::fflush(out);
+      kill(child, SIGKILL);
+      waited = waitpid(child, &status, 0);
+      ok = false;
+    }
+    ok = ok && waited == child && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0;
     char id_buf[1024] = {};
     int id_fd = open("identity.txt", O_RDONLY);
     if (id_fd >= 0) {
