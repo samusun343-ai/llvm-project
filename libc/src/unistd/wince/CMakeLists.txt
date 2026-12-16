@@ -140,6 +140,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -156,6 +157,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -268,6 +270,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -348,6 +351,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -364,6 +368,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -396,6 +401,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -508,6 +514,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
@@ -693,6 +700,7 @@ add_entrypoint_object(
     libc.src.__support.common
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
+    libc.src.__support.OSUtil.wince.ext_impl
 )
 
 add_entrypoint_object(
