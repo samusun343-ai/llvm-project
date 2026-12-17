@@ -1044,7 +1044,7 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   proxy->ws2 = ws2;
   proxy->recv_from_parent = !(target == 1 || target == 2);
   proxy->child_process = nullptr;
-  proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
+  proxy->start_event = nullptr; // DIAGNOSTIC no gate event
   wince_trace("proxy-event", pipe_fd,
               proxy->start_event != nullptr ? 1 : 0);
   proxy->pipe_fd = proxy_fd.value();

@@ -1723,8 +1723,7 @@ bool queue_deferred_socket(uintptr_t sock) {
   ++deferred_count;
   unlock_deferred();
   static volatile int32_t thread_state = 0;
-  // DIAGNOSTIC (班C2): never start the reaper thread.
-  if (false && ::InterlockedCompareExchange(&thread_state, 1, 0) == 0) {
+  if (::InterlockedCompareExchange(&thread_state, 1, 0) == 0) {
     HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
                                    &deferred_socket_thread, nullptr,
                                    0, nullptr);
