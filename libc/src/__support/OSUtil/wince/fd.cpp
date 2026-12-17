@@ -300,14 +300,12 @@ struct PipeHeartbeat {
 };
 DWORD pipe_heartbeat_thread(void *param) {
   auto *beat = static_cast<PipeHeartbeat *>(param);
-  while (beat->stop == 0) {
-    ::SetFilePointer(beat->alive, 0, nullptr, FILE_END);
-    DWORD written = 0;
-    if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
-        written == 0)
-      break;
-    ::Sleep(1000);
-  }
+  // No .alive writes: the parent watches the process
+  // handle.  Writing to the deleted-but-open .alive file
+  // after proxy exit is itself suspect (A wedge at
+  // wait-begin with heartbeat restored).
+  while (beat->stop == 0)
+    ::Sleep(100);
   trace_event("heartbeat-exit", 0, 0);
   ::CloseHandle(beat->alive);
   heap_free(beat);
