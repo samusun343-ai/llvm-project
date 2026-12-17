@@ -28,6 +28,9 @@ void *run = wince::ext::popen_stream_take(stream);
     libc_errno = EINVAL;
     return -1;
   }
+  // Flush first: a writing popen stream may hold buffered data
+  // that fd_close alone would drop before the shell reads it.
+  reinterpret_cast<LIBC_NAMESPACE::File *>(stream)->flush();
   int fd = LIBC_NAMESPACE::get_fileno(
       reinterpret_cast<LIBC_NAMESPACE::File *>(stream));
   if (fd >= 0)

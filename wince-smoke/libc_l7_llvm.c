@@ -22,8 +22,8 @@
  *   * _stat/_fstat use our struct stat layout, not MSVC's
  *   * case folding is ASCII-only (bytes >= 0x80 compare as
  *     themselves)
- *   * system(NULL) == 0, system(cmd) == -1/ENOSYS,
- *     popen == NULL/ENOSYS, pclose == -1/EINVAL (no shell)
+ *   * system(NULL) != 0 (mini-shell), system("echo hi") == 0,
+ *     popen("echo hi") reads "hi", pclose(non-pipe) == -1/EINVAL
  *   * uuid generation is version 4 from the device CSPRNG
  *   * _timezone/_daylight/_tzname mirror the POSIX variables
  *     after _tzset
@@ -288,11 +288,15 @@ static int check_setjmp(void) {
 static int check_judgement(void) {
   unsigned char rnd[32];
   void *aligned = NULL;
-  int ok = system(NULL) == 0;
-  errno = 0;
-  ok = ok && system("echo hi") == -1 && errno == ENOSYS;
-  errno = 0;
-  ok = ok && popen("echo hi", "r") == NULL && errno == ENOSYS;
+  int ok = system(NULL) != 0;
+  ok = ok && system("echo hi") == 0;
+  {
+    FILE *pipe = popen("echo hi", "r");
+    char pbuf[16] = {0};
+    ok = ok && pipe != NULL &&
+         fread(pbuf, 1, sizeof(pbuf) - 1, pipe) > 0 &&
+         strstr(pbuf, "hi") != NULL && pclose(pipe) == 0;
+  }
   errno = 0;
   ok = ok && pclose(out) == -1 && errno == EINVAL;
   ok = ok && getrandom(rnd, sizeof rnd, 0) == (ssize_t)sizeof rnd;

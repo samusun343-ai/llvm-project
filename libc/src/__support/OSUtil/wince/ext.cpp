@@ -3496,6 +3496,17 @@ struct PopenRun {
   int mode = 1; // 1=reading 2=writing 3=both
   int status = 0;
   HANDLE thread = nullptr;
+  // File-backed fallback (socket layer not linked): the stream
+  // is a temp file.  Reading runs the shell to completion inside
+  // popen and rewinds; writing defers the shell to pclose.  The
+  // data and the exit status are exact; only the timing differs
+  // from a pipe (no incremental delivery, and a command that
+  // never terminates blocks popen/pclose instead of the first
+  // read/write).  temp_fd is a dup of the stream fd so pclose
+  // can still reach the file after the stream fd is closed.
+  bool file_backed = false;
+  char *temp_path = nullptr;
+  int temp_fd = -1;
 };
 
 DWORD popen_thread(void *param) {
@@ -3525,8 +3536,82 @@ int popen_impl(const char *command, const char *type, int *fd_out,
   }
   int pair[2];
   if (sock_socketpair == nullptr ||
-      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0)
-    return EIO;
+      sock_socketpair(AF_UNIX_V, SOCK_STREAM_V, 0, pair) != 0) {
+    // No socket layer in this program (popen must not drag ws2
+    // into every binary that links the ext layer): fall back to
+    // a temp file.  "r+"/"w+" need a bidirectional channel and
+    // keep failing honestly in this configuration.
+    if (both)
+      return EIO;
+    char dir[512];
+    if (temp_dir_path(dir, sizeof(dir)) == nullptr)
+      return EIO;
+    static int popen_counter = 0;
+    char path[640];
+    int fd = -1;
+    for (int attempt = 0; attempt < 64 && fd < 0; ++attempt) {
+      int n = ++popen_counter;
+      // dir + "/.wince-popen-<tick>-<n>.tmp" without printf.
+      size_t len = str_len(dir);
+      inline_memcpy(path, dir, len);
+      const char *mid = "/.wince-popen-";
+      inline_memcpy(path + len, mid, str_len(mid));
+      len += str_len(mid);
+      unsigned tick = ::GetTickCount();
+      char digits[24];
+      int dlen = 0;
+      unsigned values[2] = {tick, static_cast<unsigned>(n)};
+      for (int part = 0; part < 2; ++part) {
+        if (part != 0)
+          digits[dlen++] = '-';
+        char rev[12];
+        int rlen = 0;
+        unsigned v = values[part];
+        do {
+          rev[rlen++] = static_cast<char>('0' + v % 10);
+          v /= 10;
+        } while (v != 0);
+        while (rlen > 0)
+          digits[dlen++] = rev[--rlen];
+      }
+      inline_memcpy(path + len, digits, static_cast<size_t>(dlen));
+      len += static_cast<size_t>(dlen);
+      const char *suffix = ".tmp";
+      inline_memcpy(path + len, suffix, str_len(suffix) + 1);
+      auto opened = fd_open_flags(AT_FDCWD_VALUE, path,
+                                  O_RDWR_V | O_CREAT_V | O_EXCL_V);
+      if (opened.has_value())
+        fd = opened.value();
+    }
+    if (fd < 0)
+      return EIO;
+    auto *run = static_cast<PopenRun *>(heap_alloc(sizeof(PopenRun)));
+    if (run == nullptr) {
+      fd_close(fd);
+      char *resolved = nullptr;
+      int error = 0;
+      resolved = resolve_path(path, &error);
+      if (resolved != nullptr) {
+        unlink_resolved(resolved);
+        heap_free(resolved);
+      }
+      return ENOMEM;
+    }
+    *run = PopenRun{};
+    run->command = str_dup(command);
+    run->mode = reading ? 1 : 2;
+    run->file_backed = true;
+    run->temp_path = str_dup(path);
+    auto dup = fd_dup(fd, 0, -1);
+    run->temp_fd = dup.has_value() ? dup.value() : -1;
+    if (reading) {
+      run->status = shell_execute(run->command, fd, 1);
+      fd_seek(fd, 0, 0);
+    }
+    *fd_out = fd;
+    *run_out = run;
+    return 0;
+  }
   auto *run = static_cast<PopenRun *>(heap_alloc(sizeof(PopenRun)));
   if (run == nullptr) {
     fd_close(pair[0]);
@@ -3585,6 +3670,29 @@ int pclose_impl(void *run_ptr, int *status) {
   auto *run = static_cast<PopenRun *>(run_ptr);
   if (run == nullptr)
     return EINVAL;
+  if (run->file_backed) {
+    if (run->mode == 2 && run->temp_fd >= 0) {
+      // Writing: the caller has finished feeding the stream;
+      // run the shell now with the temp file as its stdin.
+      fd_seek(run->temp_fd, 0, 0);
+      run->status = shell_execute(run->command, run->temp_fd, 2);
+    }
+    if (run->temp_fd >= 0)
+      fd_close(run->temp_fd);
+    if (run->temp_path != nullptr) {
+      int error = 0;
+      char *resolved = resolve_path(run->temp_path, &error);
+      if (resolved != nullptr) {
+        unlink_resolved(resolved);
+        heap_free(resolved);
+      }
+      heap_free(run->temp_path);
+    }
+    *status = run->status;
+    heap_free(run->command);
+    heap_free(run);
+    return 0;
+  }
   ::WaitForSingleObject(run->thread, 0xFFFFFFFFu);
   ::CloseHandle(run->thread);
   *status = run->status;
