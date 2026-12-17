@@ -87,6 +87,7 @@ struct FdEntry {
   bool shutdown_wr = false; // SOCKET only
   HANDLE pipe_in = nullptr; // PIPE_FILE only: <base>.in read handle
   int64_t pipe_offset = 0;  // PIPE_FILE only: .in read position
+  void *heartbeat = nullptr; // PIPE_FILE only: PipeHeartbeat*
 };
 
 FdEntry fd_table[MAX_FDS];
@@ -186,6 +187,7 @@ void clear_entry(FdEntry &e) {
   e.shutdown_wr = false;
   e.pipe_in = nullptr;
   e.pipe_offset = 0;
+  e.heartbeat = nullptr;
 }
 
 // Advisory locks, process-local.  Record locks are keyed by
@@ -285,21 +287,40 @@ void pipe_touch_marker(const char *base, const char *suffix) {
 // Heartbeat: the parent proxy declares the child gone when
 // <base>.alive stops growing for 10s (killed/crashed child).
 // One thread per PIPE_FILE fd; it only appends to its own
-// handle and exits when the write fails.  The base copy is
-// leaked on purpose: the thread may outlive the fd.
+// handle.  The thread must stop when the fd's last reference
+// closes: a child whose main returns while heartbeat threads
+// still beat does not terminate on this device (the loader
+// thread exits, the process lives until its last thread),
+// so the parent's waitpid never reaps it -- the output()
+// spawn wedge.  Writing to the .alive handle cannot be the
+// stop signal either: the parent deletes the file only after
+// its proxy closes, and a write to a deleted-but-open file
+// keeps succeeding.  dispose_detached therefore sets stop;
+// the thread then closes its handle and frees its block.
 struct PipeHeartbeat {
   HANDLE alive;
+  volatile int32_t stop = 0;
 };
 DWORD pipe_heartbeat_thread(void *param) {
   auto *beat = static_cast<PipeHeartbeat *>(param);
-  for (;;) {
+  while (beat->stop == 0) {
     ::SetFilePointer(beat->alive, 0, nullptr, FILE_END);
     DWORD written = 0;
     if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
         written == 0)
-      return 0;
+      break;
+    trace_event("heartbeat", 0, 0);
     ::Sleep(1000);
   }
+  trace_event("heartbeat-exit", 0, 0);
+  ::CloseHandle(beat->alive);
+  heap_free(beat);
+  return 0;
+}
+void pipe_heartbeat_stop(void *heartbeat) {
+  if (heartbeat != nullptr)
+    ::InterlockedExchange(
+        &static_cast<PipeHeartbeat *>(heartbeat)->stop, 1);
 }
 
 int dispose_detached(int fd, FdEntry &e);
@@ -336,8 +357,10 @@ int dispose_detached(int fd, FdEntry &e) {
       rc = last_errno();
     pending_delete_handle_closed(handle);
   } else if (e.kind == FdKind::SOCKET && __wince_socket_close != nullptr) {
+    trace_event("dispose-sock-begin", fd, 0);
     fifo_partner_closed(e.sock);
     rc = __wince_socket_close(e.sock);
+    trace_event("dispose-sock-end", fd, rc);
   } else if (e.kind == FdKind::EXT && __wince_ext_close != nullptr) {
     rc = __wince_ext_close(e.sock);
   } else if (e.kind == FdKind::PIPE_FILE) {
@@ -346,6 +369,7 @@ int dispose_detached(int fd, FdEntry &e) {
     // so the marker can go out immediately.
     if (e.path != nullptr)
       pipe_touch_marker(e.path, ".out.eof");
+    pipe_heartbeat_stop(e.heartbeat);
     if (e.pipe_in != nullptr)
       ::CloseHandle(e.pipe_in);
     if (e.handle != nullptr)
@@ -1953,14 +1977,22 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
         static_cast<PipeHeartbeat *>(heap_alloc(sizeof(PipeHeartbeat)));
     if (beat != nullptr) {
       beat->alive = alive_handle;
+      beat->stop = 0;
       HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
                                      &pipe_heartbeat_thread, beat, 0,
                                      nullptr);
-      if (thread != nullptr)
+      if (thread != nullptr) {
         ::CloseHandle(thread);
-      // On thread failure the heartbeat simply never beats;
-      // the parent's 10s death detection would then deliver
-      // EOF early -- only reachable under resource exhaustion.
+        fd_table[fd].heartbeat = beat;
+      } else {
+        // On thread failure the heartbeat simply never beats;
+        // the parent's 10s death detection would then deliver
+        // EOF early -- only reachable under resource exhaustion.
+        ::CloseHandle(alive_handle);
+        heap_free(beat);
+      }
+    } else {
+      ::CloseHandle(alive_handle);
     }
   }
   return fd;

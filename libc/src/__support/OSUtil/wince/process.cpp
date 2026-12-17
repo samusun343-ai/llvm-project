@@ -2018,6 +2018,7 @@ bool child_exited(Child *child, DWORD *exit_code) {
 
 int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
   wince_trace("wait-begin", pid, options);
+  int32_t wait_polls = 0;
   constexpr int WNOHANG_V = 1;
   constexpr int WUNTRACED_V = 2;
   constexpr int WCONTINUED_V = 8;
@@ -2098,6 +2099,8 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
     unlock_registry();
     if ((options & WNOHANG_V) != 0)
       return 0;
+    if ((++wait_polls % 200) == 0)
+      wince_trace("wait-poll", pid, wait_polls);
     ::Sleep(5);
   }
 }
