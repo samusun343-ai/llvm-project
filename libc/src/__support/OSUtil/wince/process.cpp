@@ -1102,16 +1102,6 @@ void install_pipe_proxy_fd(const char *base, int target_fd) {
     fd_dup(fd.value(), 0, target_fd);
     fd_close(fd.value());
   }
-  // Wait for the parent to finish CreateProcess and attach
-  // (it touches <base>.go).  Running to exit while the
-  // parent is still inside CreateProcessW wedges the
-  // device.  Bounded: a parent that never attaches (spawn
-  // failure path, older parent) must not hang the child.
-  // Fixed delay instead of polling .go: file polling from
-  // the child during the parent's CreateProcess is itself
-  // suspect.  2 s is far beyond CreateProcess return time
-  // measured (~90 ms).
-  ::Sleep(2000);
 }
 
 } // namespace

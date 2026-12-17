@@ -284,13 +284,40 @@ void pipe_touch_marker(const char *base, const char *suffix) {
     ::CloseHandle(handle);
 }
 
-// No child heartbeat thread any more: the parent proxy
-// watches the child process handle directly (process.cpp).
-// The old heartbeat thread was created inside child libc
-// init while the parent proxy polled the same proxy files
-// (intermittent child-startup wedge), and a heartbeat
-// thread outliving main kept the child process alive so
-// the parent never reaped it.
+// Heartbeat thread per PIPE_FILE fd.  The parent proxy
+// watches the child process handle for death; the
+// heartbeat's remaining role is timing: a child with no
+// heartbeat thread can terminate while the parent is
+// still inside CreateProcessW for the *next* spawn, which
+// wedges the device (measured: B spawn create-begin with
+// no create-end, deterministically, after heartbeat
+// removal; A/B/E passed with it).  The thread stops when
+// the fd's last reference closes so main-return children
+// still terminate (bounded by the 1 s beat sleep).
+struct PipeHeartbeat {
+  HANDLE alive;
+  volatile int32_t stop = 0;
+};
+DWORD pipe_heartbeat_thread(void *param) {
+  auto *beat = static_cast<PipeHeartbeat *>(param);
+  while (beat->stop == 0) {
+    ::SetFilePointer(beat->alive, 0, nullptr, FILE_END);
+    DWORD written = 0;
+    if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
+        written == 0)
+      break;
+    ::Sleep(1000);
+  }
+  trace_event("heartbeat-exit", 0, 0);
+  ::CloseHandle(beat->alive);
+  heap_free(beat);
+  return 0;
+}
+void pipe_heartbeat_stop(void *heartbeat) {
+  if (heartbeat != nullptr)
+    ::InterlockedExchange(
+        &static_cast<PipeHeartbeat *>(heartbeat)->stop, 1);
+}
 
 int dispose_detached(int fd, FdEntry &e);
 
@@ -338,6 +365,7 @@ int dispose_detached(int fd, FdEntry &e) {
     // so the marker can go out immediately.
     if (e.path != nullptr)
       pipe_touch_marker(e.path, ".out.eof");
+    pipe_heartbeat_stop(e.heartbeat);
     if (e.pipe_in != nullptr)
       ::CloseHandle(e.pipe_in);
     if (e.handle != nullptr)
@@ -2019,14 +2047,7 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   }
   HANDLE in_handle = pipe_open_raw(in_path, GENERIC_READ);
   HANDLE out_handle = pipe_open_raw(out_path, GENERIC_WRITE);
-  // No .alive heartbeat thread: creating a thread (and
-  // opening a third proxy file) inside libc init, while the
-  // parent proxy polls the same files, is part of the
-  // intermittent child-startup wedge; and a heartbeat thread
-  // that outlives main keeps the child process alive so the
-  // parent never reaps it.  The parent proxy now watches the
-  // child process handle directly (process.cpp).
-  HANDLE alive_handle = INVALID_HANDLE_VALUE;
+  HANDLE alive_handle = pipe_open_raw(alive_path, GENERIC_WRITE);
   char *copy = str_dup(base);
   if (in_handle == INVALID_HANDLE_VALUE ||
       out_handle == INVALID_HANDLE_VALUE || copy == nullptr) {
@@ -2049,6 +2070,26 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   fd_table[fd].flags = O_RDWR_V;
   fd_table[fd].readable = true;
   fd_table[fd].writable = true;
+  if (alive_handle != INVALID_HANDLE_VALUE) {
+    auto *beat =
+        static_cast<PipeHeartbeat *>(heap_alloc(sizeof(PipeHeartbeat)));
+    if (beat != nullptr) {
+      beat->alive = alive_handle;
+      beat->stop = 0;
+      HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
+                                     &pipe_heartbeat_thread, beat, 0,
+                                     nullptr);
+      if (thread != nullptr) {
+        ::CloseHandle(thread);
+        fd_table[fd].heartbeat = beat;
+      } else {
+        ::CloseHandle(alive_handle);
+        heap_free(beat);
+      }
+    } else {
+      ::CloseHandle(alive_handle);
+    }
+  }
   return fd;
 }
 
