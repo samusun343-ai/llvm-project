@@ -811,18 +811,6 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
       proxy->child_process = process;
       if (proxy->start_event != nullptr)
         ::EventModify(proxy->start_event, 3); // set
-      // Release the child: it waits in descriptor
-      // application for <base>.go so it cannot run to exit
-      // while the parent is still inside CreateProcessW
-      // (child termination during CreateProcess return
-      // wedges the device; the old heartbeat thread masked
-      // this by keeping the child alive ~1 s after main).
-      {
-        char go_path[1024];
-        if (proxy_path_into(go_path, sizeof(go_path), base,
-                            ".go"))
-          proxy_touch(go_path);
-      }
       break;
     }
   }
