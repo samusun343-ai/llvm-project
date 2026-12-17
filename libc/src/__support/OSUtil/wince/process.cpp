@@ -2091,6 +2091,8 @@ int proc_spawn(int32_t *pid_out, const char *path,
           ? static_cast<DWORD>(
                 reinterpret_cast<uintptr_t>(attr->reserved1[0]))
           : 0;
+  // DIAGNOSTIC (班C2): delay before CreateProcess.
+  ::Sleep(3000);
   wince_trace("create-begin", child_pid, 0);
   BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
                                 0, creation_flags, nullptr, nullptr,
