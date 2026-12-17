@@ -1085,33 +1085,54 @@ jobs:
           ! grep -q "Name: ws2.dll" hello-default-readobj.txt
           grep -Eq "Symbol: +\([0-9]+\)" hello-default-readobj.txt
       # CeGCC migration compatibility: -mwin32/-mthreads accepted,
-      # tchar.h + cegcc-compat.h shim in the sysroot, GNU-name
+      # w32api fork headers self-contained (tchar.h and the WinCE
+      # UNICODE/_WIN32_IE defaults live in w32api itself; no sysroot
+      # shim, no preinclude, no include-order requirement), GNU-name
       # import-library aliases, arm-mingw32ce-* tool names, and
       # windres (llvm-rc) producing an ARMNT resource object that
       # links into a WinCE image.
-      - name: CeGCC compat smoke (flags, shim, aliases, windres)
+      - uses: actions/checkout@v4
+        with:
+          repository: samusun343-ai/w32api
+          ref: wip
+          path: w32api-fork
+      - name: CeGCC compat smoke (flags, w32api, aliases, windres)
         run: |
           set -x
           SYSROOT="$GITHUB_WORKSPACE/build-sysroot-llvm"
-          test -f "$SYSROOT/include/tchar.h"
-          test -f "$SYSROOT/include/cegcc-compat.h"
+          test ! -e "$SYSROOT/include/tchar.h"
+          test ! -e "$SYSROOT/include/cegcc-compat.h"
           test -f "$SYSROOT/device/lib/libcoredll.a"
           test -f "$SYSROOT/device/lib/libws2_32.a"
           cat > build-sysroot/cegcc-compat-smoke.c <<'EOF'
-          #include <windows.h>
           #include <tchar.h>
+          #include <windows.h>
+          #include <commctrl.h>
           #ifndef WIN32
           #error "-mwin32 must define WIN32"
           #endif
+          #ifndef UNICODE
+          #error "w32api must default UNICODE on WinCE"
+          #endif
+          #ifndef _UNICODE
+          #error "w32api tchar.h must default _UNICODE on WinCE"
+          #endif
+          #ifndef _WIN32_IE
+          #error "w32api must default _WIN32_IE on WinCE 6"
+          #endif
           int main(void) {
             _TCHAR buf[16];
+            INITCOMMONCONTROLSEX icc;
+            icc.dwSize = sizeof(icc);
+            icc.dwICC = ICC_WIN95_CLASSES;
             _tcscpy(buf, _T("cegcc"));
-            return _tcslen(buf) == 5 && GetTickCount() >= 0 ? 0 : 1;
+            return _tcslen(buf) == 5 && sizeof(buf[0]) == 2 &&
+                   GetTickCount() >= 0 ? 0 : 1;
           }
           EOF
           build/bin/clang --target=armv5te-unknown-wince \
             --sysroot="$SYSROOT" -mwin32 -mthreads \
-            -include cegcc-compat.h -fuse-ld=lld \
+            -I"$GITHUB_WORKSPACE/w32api-fork/include" -fuse-ld=lld \
             -o build-sysroot/cegcc-compat-smoke.exe \
             build-sysroot/cegcc-compat-smoke.c -lws2_32 -luser32
           python3 wince-smoke/check_pe.py \

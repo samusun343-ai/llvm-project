@@ -164,10 +164,12 @@ and the device export classes used directly).
 CeGCC migration compatibility: `-mwin32` (defines `WIN32`; the
 Win32 surface is always on and there is no Unix surface to drop)
 and `-mthreads` (pthread is merged into libc) are accepted as
-no-ops beyond that define. The sysroot carries `tchar.h` and a
-`cegcc-compat.h` preinclude shim (`UNICODE`/`_UNICODE`/
-`_WIN32_IE=0x0600`) for building CeGCC-era code against w32api
-headers, GNU-name import-library aliases in `device/lib/`
+no-ops beyond that define. There is no sysroot shim for
+CeGCC-era code: the samusun343-ai/w32api fork headers are
+self-contained for this toolchain (`tchar.h` and the
+`UNICODE`/`_UNICODE`/`_WIN32_IE=0x0600` WinCE defaults live in
+w32api itself, with no preinclude or include-order requirement).
+The sysroot carries GNU-name import-library aliases in `device/lib/`
 (`libcoredll.a`, `libws2.a`, `libws2_32.a`, `libuser32.a` /
 `libgdi32.a` / `libkernel32.a` / `libadvapi32.a` -> coredll, and
 `lib<module>.a` for every generated-kit library when packaged

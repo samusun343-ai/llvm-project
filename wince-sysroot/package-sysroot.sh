@@ -208,7 +208,6 @@ fi
 # was removed); their declarations describe the OS-layer ABI,
 # which must be kept or replaced together with the header.
 for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-           tchar.h cegcc-compat.h \
            pwd.h grp.h sys/sysmacros.h uuid/uuid.h; do
   mkdir -p "$OUT/include/$(dirname "$hdr")"
   cp "$SCRIPT_DIR/ext-include/$hdr" "$OUT/include/$hdr"
@@ -327,7 +326,6 @@ for f in include/stdio.h include/c++/v1/vector \
          "lib/$TRIPLE/libclang_rt.builtins.a" \
          device/lib/coredll.lib device/lib/ws2.lib \
          device/lib/libcoredll.a device/lib/libws2_32.a \
-         include/tchar.h include/cegcc-compat.h \
          device/def/coredll.def device/def/ws2.def; do
   [ -f "$OUT/$f" ] || {
     echo "package-sysroot: assembled sysroot is missing $f" >&2
