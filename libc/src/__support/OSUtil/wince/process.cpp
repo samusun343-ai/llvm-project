@@ -267,7 +267,6 @@ struct Child {
 };
 
 Child children[MAX_CHILDREN];
-volatile DWORD __wince_last_reap_tick = 0;
 // Native (untruncated) exit codes, retained after reap so
 // os::wince::process::ExitStatusExt::native_code can read the
 // full u32 the POSIX wait status truncates to 8 bits (B5).
@@ -736,14 +735,6 @@ struct ParentProxy {
   // DuplicateHandle on the process handle wedged the device
   // during child startup (shapes probe B), so no dup.
   volatile HANDLE child_process;
-  // Set by attach_child_to_proxy after CreateProcess.  The
-  // proxy thread waits on it before polling: proxy file
-  // polling concurrent with CreateProcess / child libc init
-  // is part of the intermittent whole-device wedge (trace
-  // ends after proxy-thread, child at main, no
-  // spawn-created).  A 15 s timeout covers spawn failure
-  // after the proxy started.
-  HANDLE start_event;
 };
 
 // Registry of live proxies, keyed by base path, so
@@ -809,8 +800,6 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
     if (proxy != nullptr && proxy->child_process == nullptr &&
         proxy_base_eq(proxy->base, base)) {
       proxy->child_process = process;
-      if (proxy->start_event != nullptr)
-        ::EventModify(proxy->start_event, 3); // set
       break;
     }
   }
@@ -855,11 +844,6 @@ DWORD parent_proxy_thread(void *param) {
   bool pipe_open = proxy->recv_from_parent;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
-  DWORD gate_rc = 0xffffffff;
-  if (proxy->start_event != nullptr)
-    gate_rc = ::WaitForSingleObject(proxy->start_event, 15000);
-  wince_trace("proxy-go", proxy->pipe_fd,
-              static_cast<int32_t>(gate_rc));
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
   bool child_attached_once = false;
@@ -981,15 +965,9 @@ DWORD parent_proxy_thread(void *param) {
     proxy_delete(in_eof);
     proxy_delete(out_eof);
     proxy_delete(alive);
-    char go_path[1024];
-    if (proxy_path_into(go_path, sizeof(go_path), proxy->base,
-                        ".go"))
-      proxy_delete(go_path);
   }
   wince_trace("proxy-exit", proxy->pipe_fd, 0);
   unregister_parent_proxy(proxy);
-  if (proxy->start_event != nullptr)
-    ::CloseHandle(proxy->start_event);
   heap_free(proxy->base);
   heap_free(proxy);
   return 0;
@@ -1073,9 +1051,6 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   proxy->ws2 = ws2;
   proxy->recv_from_parent = !(target == 1 || target == 2);
   proxy->child_process = nullptr;
-  proxy->start_event = nullptr; // no gate: proxy polls immediately
-  wince_trace("proxy-event", pipe_fd,
-              proxy->start_event != nullptr ? 1 : 0);
   proxy->pipe_fd = proxy_fd.value();
   proxy->pipe_sock = sock.value();
   proxy->base = str_dup(base);
@@ -1084,8 +1059,6 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
                                  proxy, 0, nullptr);
   if (thread == nullptr) {
     unregister_parent_proxy(proxy);
-    if (proxy->start_event != nullptr)
-      ::CloseHandle(proxy->start_event);
     fd_close(proxy_fd.value());
     heap_free(proxy->base);
     heap_free(proxy);
@@ -2280,7 +2253,6 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       exited->pgid = 0;
       exited->sid = 0;
       unlock_registry();
-      __wince_last_reap_tick = ::GetTickCount();
       wince_trace("wait-reap", reaped_pid,
                   static_cast<int32_t>(exit_code));
       drain_proxy_fd_closes();

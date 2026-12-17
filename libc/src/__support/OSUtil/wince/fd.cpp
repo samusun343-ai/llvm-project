@@ -284,38 +284,8 @@ void pipe_touch_marker(const char *base, const char *suffix) {
     ::CloseHandle(handle);
 }
 
-// Heartbeat thread per PIPE_FILE fd.  The parent proxy
-// watches the child process handle for death; the
-// heartbeat's remaining role is timing: a child with no
-// heartbeat thread can terminate while the parent is
-// still inside CreateProcessW for the *next* spawn, which
-// wedges the device (measured: B spawn create-begin with
-// no create-end, deterministically, after heartbeat
-// removal; A/B/E passed with it).  The thread stops when
-// the fd's last reference closes so main-return children
-// still terminate (bounded by the 1 s beat sleep).
-struct PipeHeartbeat {
-  HANDLE alive;
-  volatile int32_t stop = 0;
-};
-DWORD pipe_heartbeat_thread(void *param) {
-  auto *beat = static_cast<PipeHeartbeat *>(param);
-  // No .alive writes: the parent watches the process
-  // handle.  Writing to the deleted-but-open .alive file
-  // after proxy exit is itself suspect (A wedge at
-  // wait-begin with heartbeat restored).
-  while (beat->stop == 0)
-    ::Sleep(100);
-  trace_event("heartbeat-exit", 0, 0);
-  ::CloseHandle(beat->alive);
-  heap_free(beat);
-  return 0;
-}
-void pipe_heartbeat_stop(void *heartbeat) {
-  if (heartbeat != nullptr)
-    ::InterlockedExchange(
-        &static_cast<PipeHeartbeat *>(heartbeat)->stop, 1);
-}
+// No child heartbeat thread: the parent proxy watches the
+// child process handle directly (process.cpp).
 
 int dispose_detached(int fd, FdEntry &e);
 
@@ -363,7 +333,6 @@ int dispose_detached(int fd, FdEntry &e) {
     // so the marker can go out immediately.
     if (e.path != nullptr)
       pipe_touch_marker(e.path, ".out.eof");
-    pipe_heartbeat_stop(e.heartbeat);
     if (e.pipe_in != nullptr)
       ::CloseHandle(e.pipe_in);
     if (e.handle != nullptr)
@@ -1687,108 +1656,6 @@ int fd_close(int fd) {
   return release_slot(fd);
 }
 
-// Deferred closesocket reaper: see fd.h.  One lazily created
-// thread closes queued sockets serially, at least 5 s after
-// they were queued, so the close is decoupled from child
-// exit / reader close concurrency.
-struct DeferredSocket {
-  uintptr_t sock;
-  DWORD due_tick;
-};
-constexpr int MAX_DEFERRED_SOCKETS = 256;
-DeferredSocket deferred_sockets[MAX_DEFERRED_SOCKETS];
-volatile int32_t deferred_count = 0;
-CRITICAL_SECTION deferred_lock;
-volatile int32_t deferred_state = 0; // 0=uninit 1=initing 2=ready
-void lock_deferred() {
-  if (deferred_state != 2) {
-    if (::InterlockedCompareExchange(&deferred_state, 1, 0) == 0) {
-      ::InitializeCriticalSection(&deferred_lock);
-      ::InterlockedExchange(&deferred_state, 2);
-    } else {
-      while (deferred_state != 2)
-        ::Sleep(0);
-    }
-  }
-  ::EnterCriticalSection(&deferred_lock);
-}
-void unlock_deferred() { ::LeaveCriticalSection(&deferred_lock); }
-DWORD deferred_socket_thread(void *) {
-  for (;;) {
-    ::Sleep(250);
-    for (;;) {
-      uintptr_t sock = ~uintptr_t(0);
-      lock_deferred();
-      DWORD now = ::GetTickCount();
-      for (int i = 0; i < deferred_count; ++i) {
-        if (static_cast<int32_t>(now - deferred_sockets[i].due_tick) >=
-            0) {
-          sock = deferred_sockets[i].sock;
-          deferred_sockets[i] = deferred_sockets[--deferred_count];
-          break;
-        }
-      }
-      unlock_deferred();
-      if (sock == ~uintptr_t(0))
-        break;
-      trace_event("reap-close-begin", 0, 0);
-      if (__wince_socket_close != nullptr)
-        __wince_socket_close(sock);
-      trace_event("reap-close-end", 0, 0);
-    }
-  }
-}
-bool queue_deferred_socket(uintptr_t sock) {
-  lock_deferred();
-  if (deferred_count >= MAX_DEFERRED_SOCKETS) {
-    unlock_deferred();
-    return false;
-  }
-  deferred_sockets[deferred_count].sock = sock;
-  deferred_sockets[deferred_count].due_tick = ::GetTickCount() + 60000;
-  ++deferred_count;
-  unlock_deferred();
-  static volatile int32_t thread_state = 0;
-  if (::InterlockedCompareExchange(&thread_state, 1, 0) == 0) {
-    HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
-                                   &deferred_socket_thread, nullptr,
-                                   0, nullptr);
-    if (thread != nullptr)
-      ::CloseHandle(thread);
-    else
-      ::InterlockedExchange(&thread_state, 0);
-  }
-  return true;
-}
-
-int fd_close_deferred_socket(int fd) {
-  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE ||
-      fd_table[fd].kind == FdKind::RESERVED)
-    return EBADF;
-  trace_event("fd-close-deferred", fd,
-              static_cast<int32_t>(fd_table[fd].kind));
-  lock_fd_table();
-  FdEntry detached = fd_table[fd];
-  clear_entry(fd_table[fd]);
-  unlock_fd_table();
-  if (detached.kind != FdKind::SOCKET)
-    return dispose_detached(fd, detached);
-  drop_rec_locks(detached.path);
-  if (detached.refcount != nullptr &&
-      refcount_dec(detached.refcount) > 0)
-    return 0;
-  fifo_partner_closed(detached.sock);
-  if (!queue_deferred_socket(detached.sock) &&
-      __wince_socket_close != nullptr)
-    __wince_socket_close(detached.sock);
-  if (__wince_ext_fd_closed != nullptr)
-    __wince_ext_fd_closed(fd);
-  drop_flocks(detached.refcount);
-  heap_free(detached.path);
-  heap_free(detached.refcount);
-  return 0;
-}
-
 bool fd_is_open(int fd) {
   return fd >= 0 && fd < MAX_FDS && fd_table[fd].kind != FdKind::FREE &&
          fd_table[fd].kind != FdKind::RESERVED;
@@ -2035,17 +1902,14 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   int fd = alloc_fd();
   if (fd < 0)
     return Error(EMFILE);
-  char in_path[MAX_PATH_UTF8], out_path[MAX_PATH_UTF8],
-      alive_path[MAX_PATH_UTF8];
+  char in_path[MAX_PATH_UTF8], out_path[MAX_PATH_UTF8];
   if (!pipe_path_into(in_path, sizeof(in_path), base, ".in") ||
-      !pipe_path_into(out_path, sizeof(out_path), base, ".out") ||
-      !pipe_path_into(alive_path, sizeof(alive_path), base, ".alive")) {
+      !pipe_path_into(out_path, sizeof(out_path), base, ".out")) {
     release_reservation(fd);
     return Error(ENAMETOOLONG);
   }
   HANDLE in_handle = pipe_open_raw(in_path, GENERIC_READ);
   HANDLE out_handle = pipe_open_raw(out_path, GENERIC_WRITE);
-  HANDLE alive_handle = pipe_open_raw(alive_path, GENERIC_WRITE);
   char *copy = str_dup(base);
   if (in_handle == INVALID_HANDLE_VALUE ||
       out_handle == INVALID_HANDLE_VALUE || copy == nullptr) {
@@ -2053,8 +1917,6 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
       ::CloseHandle(in_handle);
     if (out_handle != INVALID_HANDLE_VALUE)
       ::CloseHandle(out_handle);
-    if (alive_handle != INVALID_HANDLE_VALUE)
-      ::CloseHandle(alive_handle);
     heap_free(copy);
     release_reservation(fd);
     return Error(EIO);
@@ -2068,28 +1930,6 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   fd_table[fd].flags = O_RDWR_V;
   fd_table[fd].readable = true;
   fd_table[fd].writable = true;
-  if (false && alive_handle != INVALID_HANDLE_VALUE) {
-    auto *beat =
-        static_cast<PipeHeartbeat *>(heap_alloc(sizeof(PipeHeartbeat)));
-    if (beat != nullptr) {
-      beat->alive = alive_handle;
-      beat->stop = 0;
-      HANDLE thread = ::CreateThread(nullptr, 32 * 1024,
-                                     &pipe_heartbeat_thread, beat, 0,
-                                     nullptr);
-      if (thread != nullptr) {
-        ::CloseHandle(thread);
-        fd_table[fd].heartbeat = beat;
-      } else {
-        ::CloseHandle(alive_handle);
-        heap_free(beat);
-      }
-    } else {
-      ::CloseHandle(alive_handle);
-    }
-  } else if (alive_handle != INVALID_HANDLE_VALUE) {
-    ::CloseHandle(alive_handle);
-  }
   return fd;
 }
 
