@@ -2066,12 +2066,11 @@ int proc_spawn(int32_t *pid_out, const char *path,
     cmd.append("--wince-spawn-desc=", 19);
     append_quoted(&cmd, descriptor_path);
   }
-  // Measured on device: an even-length command line wedges
-  // the whole device during child startup (arg length 11
-  // passes, 12 wedges, swapped lengths swap the outcome;
-  // total 61 passes, 62 wedges).  Pad to odd length with a
-  // trailing space, which argv splitting ignores.
-  if ((cmd.len % 2) == 0)
+  // Measured on device: command-line length decides child
+  // startup wedge (total 61 passes, 62 wedges, 63 wedges,
+  // 64 passes).  Pad with trailing spaces, which argv
+  // splitting ignores, to a multiple of 4.
+  while ((cmd.len % 4) != 0)
     cmd.append(" ", 1);
   cmd.append("", 1); // NUL
   if (cmd.oom) {
