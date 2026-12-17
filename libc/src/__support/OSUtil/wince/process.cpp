@@ -799,6 +799,8 @@ void detach_child_from_proxies(HANDLE process) {
     if (proxy != nullptr && proxy->child_process == process)
       proxy->child_process = nullptr;
   proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
+  wince_trace("proxy-event", pipe_fd,
+              proxy->start_event != nullptr ? 1 : 0);
   }
   unlock_proxy_registry();
 }
@@ -837,9 +839,11 @@ DWORD parent_proxy_thread(void *param) {
   bool pipe_open = proxy->recv_from_parent;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
+  DWORD gate_rc = 0xffffffff;
   if (proxy->start_event != nullptr)
-    ::WaitForSingleObject(proxy->start_event, 15000);
-  wince_trace("proxy-go", proxy->pipe_fd, 0);
+    gate_rc = ::WaitForSingleObject(proxy->start_event, 15000);
+  wince_trace("proxy-go", proxy->pipe_fd,
+              static_cast<int32_t>(gate_rc));
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
   bool child_attached_once = false;
