@@ -2091,9 +2091,11 @@ int proc_spawn(int32_t *pid_out, const char *path,
           ? static_cast<DWORD>(
                 reinterpret_cast<uintptr_t>(attr->reserved1[0]))
           : 0;
+  wince_trace("create-begin", child_pid, 0);
   BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
                                 0, creation_flags, nullptr, nullptr,
                                 &startup, &info);
+  wince_trace("create-end", child_pid, created ? 1 : 0);
   DWORD create_error = created ? 0 : ::GetLastError();
   heap_free(program_wide);
   heap_free(cmd_wide);
@@ -2140,8 +2142,10 @@ int proc_spawn(int32_t *pid_out, const char *path,
   slot->sid = child_sid;
   unlock_registry();
 
+  wince_trace("attach-begin", pid, 0);
   for (size_t i = 0; i < proxy_base_count; ++i)
     attach_child_to_proxy(proxy_bases[i], info.process);
+  wince_trace("attach-end", pid, 0);
   free_proxy_bases();
   wince_trace("spawn-created", pid, 0);
   if (pid_out != nullptr)
