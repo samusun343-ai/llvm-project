@@ -735,6 +735,14 @@ struct ParentProxy {
   // DuplicateHandle on the process handle wedged the device
   // during child startup (shapes probe B), so no dup.
   volatile HANDLE child_process;
+  // Set by attach_child_to_proxy after CreateProcess.  The
+  // proxy thread waits on it before polling: proxy file
+  // polling concurrent with CreateProcess / child libc init
+  // is part of the intermittent whole-device wedge (trace
+  // ends after proxy-thread, child at main, no
+  // spawn-created).  A 15 s timeout covers spawn failure
+  // after the proxy started.
+  HANDLE start_event;
 };
 
 // Registry of live proxies, keyed by base path, so
@@ -790,6 +798,7 @@ void detach_child_from_proxies(HANDLE process) {
     ParentProxy *proxy = parent_proxies[i];
     if (proxy != nullptr && proxy->child_process == process)
       proxy->child_process = nullptr;
+  proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
   }
   unlock_proxy_registry();
 }
@@ -800,6 +809,8 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
     if (proxy != nullptr && proxy->child_process == nullptr &&
         proxy_base_eq(proxy->base, base)) {
       proxy->child_process = process;
+      if (proxy->start_event != nullptr)
+        ::EventModify(proxy->start_event, 3); // set
       break;
     }
   }
@@ -826,6 +837,9 @@ DWORD parent_proxy_thread(void *param) {
   bool pipe_open = proxy->recv_from_parent;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
+  if (proxy->start_event != nullptr)
+    ::WaitForSingleObject(proxy->start_event, 15000);
+  wince_trace("proxy-go", proxy->pipe_fd, 0);
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
   bool child_attached_once = false;
@@ -944,6 +958,8 @@ DWORD parent_proxy_thread(void *param) {
   }
   wince_trace("proxy-exit", proxy->pipe_fd, 0);
   unregister_parent_proxy(proxy);
+  if (proxy->start_event != nullptr)
+    ::CloseHandle(proxy->start_event);
   heap_free(proxy->base);
   heap_free(proxy);
   return 0;
@@ -1035,6 +1051,8 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
                                  proxy, 0, nullptr);
   if (thread == nullptr) {
     unregister_parent_proxy(proxy);
+    if (proxy->start_event != nullptr)
+      ::CloseHandle(proxy->start_event);
     fd_close(proxy_fd.value());
     heap_free(proxy->base);
     heap_free(proxy);
