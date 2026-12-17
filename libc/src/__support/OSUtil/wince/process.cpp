@@ -761,6 +761,10 @@ DWORD parent_proxy_thread(void *param) {
   bool pipe_open = proxy->recv_from_parent;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
+  // DIAGNOSTIC (班C2): delay the proxy loop to test whether
+  // proxy file polling wedges child startup.  Remove.
+  ::Sleep(30000);
+  wince_trace("proxy-wake", proxy->pipe_fd, 0);
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
   DWORD last_alive_check = 0;
