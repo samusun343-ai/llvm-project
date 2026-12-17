@@ -284,43 +284,13 @@ void pipe_touch_marker(const char *base, const char *suffix) {
     ::CloseHandle(handle);
 }
 
-// Heartbeat: the parent proxy declares the child gone when
-// <base>.alive stops growing for 10s (killed/crashed child).
-// One thread per PIPE_FILE fd; it only appends to its own
-// handle.  The thread must stop when the fd's last reference
-// closes: a child whose main returns while heartbeat threads
-// still beat does not terminate on this device (the loader
-// thread exits, the process lives until its last thread),
-// so the parent's waitpid never reaps it -- the output()
-// spawn wedge.  Writing to the .alive handle cannot be the
-// stop signal either: the parent deletes the file only after
-// its proxy closes, and a write to a deleted-but-open file
-// keeps succeeding.  dispose_detached therefore sets stop;
-// the thread then closes its handle and frees its block.
-struct PipeHeartbeat {
-  HANDLE alive;
-  volatile int32_t stop = 0;
-};
-DWORD pipe_heartbeat_thread(void *param) {
-  auto *beat = static_cast<PipeHeartbeat *>(param);
-  while (beat->stop == 0) {
-    ::SetFilePointer(beat->alive, 0, nullptr, FILE_END);
-    DWORD written = 0;
-    if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
-        written == 0)
-      break;
-    ::Sleep(1000);
-  }
-  trace_event("heartbeat-exit", 0, 0);
-  ::CloseHandle(beat->alive);
-  heap_free(beat);
-  return 0;
-}
-void pipe_heartbeat_stop(void *heartbeat) {
-  if (heartbeat != nullptr)
-    ::InterlockedExchange(
-        &static_cast<PipeHeartbeat *>(heartbeat)->stop, 1);
-}
+// No child heartbeat thread any more: the parent proxy
+// watches the child process handle directly (process.cpp).
+// The old heartbeat thread was created inside child libc
+// init while the parent proxy polled the same proxy files
+// (intermittent child-startup wedge), and a heartbeat
+// thread outliving main kept the child process alive so
+// the parent never reaped it.
 
 int dispose_detached(int fd, FdEntry &e);
 
@@ -368,7 +338,6 @@ int dispose_detached(int fd, FdEntry &e) {
     // so the marker can go out immediately.
     if (e.path != nullptr)
       pipe_touch_marker(e.path, ".out.eof");
-    pipe_heartbeat_stop(e.heartbeat);
     if (e.pipe_in != nullptr)
       ::CloseHandle(e.pipe_in);
     if (e.handle != nullptr)
