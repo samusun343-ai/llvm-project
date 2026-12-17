@@ -44,13 +44,16 @@ namespace LIBC_NAMESPACE_DECL {
 extern char *tzname[2];
 extern long timezone;
 extern int daylight;
-// MSVC mirrors (stage L7), also defined in src/time/wince/.
-// Weak so that referencing tzset alone does not pull the mirror
-// objects in; when the program does reference them, tz_publish
-// keeps them in step with the POSIX variables.
-extern char *_tzname[2] __attribute__((weak));
-extern long _timezone __attribute__((weak));
-extern int _daylight __attribute__((weak));
+// MSVC mirrors (stage L7), defined in src/time/wince/, reached
+// through private weak hooks in those same TUs so referencing
+// tzset alone does not pull the mirror objects in.  Weak-
+// referencing the public _tzname/_timezone/_daylight variables
+// directly would poison them: a COFF weak-external definition
+// satisfies the symbol, the defining archive member is never
+// extracted, and strong references bind to address 0.
+extern "C" char **__wince_tzname_mirror(void) __attribute__((weak));
+extern "C" long *__wince_timezone_mirror(void) __attribute__((weak));
+extern "C" int *__wince_daylight_mirror(void) __attribute__((weak));
 
 namespace wince {
 namespace {
@@ -273,14 +276,15 @@ void tz_publish() {
   tzname[1] = tz_dst_name_buf;
   timezone = -std_off;
   daylight = has_dst ? 1 : 0;
-  if (&_tzname != nullptr) {
-    _tzname[0] = tz_std_name_buf;
-    _tzname[1] = tz_dst_name_buf;
+  if (&__wince_tzname_mirror != nullptr) {
+    char **mirror = __wince_tzname_mirror();
+    mirror[0] = tz_std_name_buf;
+    mirror[1] = tz_dst_name_buf;
   }
-  if (&_timezone != nullptr)
-    _timezone = timezone;
-  if (&_daylight != nullptr)
-    _daylight = daylight;
+  if (&__wince_timezone_mirror != nullptr)
+    *__wince_timezone_mirror() = timezone;
+  if (&__wince_daylight_mirror != nullptr)
+    *__wince_daylight_mirror() = daylight;
 }
 
 bool is_leap(int64_t y) {

@@ -20,4 +20,10 @@ static char utc_name[] = "UTC";
 using TznameArray = char *[2];
 LLVM_LIBC_VARIABLE(TznameArray, _tzname) = {utc_name, utc_name};
 
+// Private weak-hook target for tz_publish (tz.cpp): weak-
+// referencing the public _tzname variable there would create a
+// COFF weak-external definition that prevents this TU from being
+// extracted for strong _tzname references elsewhere.
+extern "C" char **__wince_tzname_mirror(void) { return _tzname; }
+
 } // namespace LIBC_NAMESPACE_DECL

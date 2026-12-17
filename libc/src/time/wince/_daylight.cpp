@@ -19,4 +19,7 @@ namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_VARIABLE(int, _daylight) = 0;
 
+// Private weak-hook target for tz_publish (tz.cpp); see _tzname.cpp.
+extern "C" int *__wince_daylight_mirror(void) { return &_daylight; }
+
 } // namespace LIBC_NAMESPACE_DECL

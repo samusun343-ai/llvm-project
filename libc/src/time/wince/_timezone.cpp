@@ -19,4 +19,7 @@ namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_VARIABLE(long, _timezone) = 0;
 
+// Private weak-hook target for tz_publish (tz.cpp); see _tzname.cpp.
+extern "C" long *__wince_timezone_mirror(void) { return &_timezone; }
+
 } // namespace LIBC_NAMESPACE_DECL
