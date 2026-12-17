@@ -956,16 +956,6 @@ static int fail_connect_wsa(int fd) {
     libc_errno = EINPROGRESS;
     return -1;
   }
-  if (wsa == 10047 /* WSAEAFNOSUPPORT */) {
-    // Measured on device (libc-l5 check_errors): connect to a
-    // closed loopback port reports WSAEAFNOSUPPORT, not
-    // WSAECONNREFUSED.  check_addr has already validated the
-    // family and sock_socket the domain, so at connect time
-    // this code cannot mean a family mismatch; it is the
-    // stack's refused signal and maps to ECONNREFUSED.
-    libc_errno = ECONNREFUSED;
-    return -1;
-  }
   libc_errno = errno_from_wsa(wsa);
   return -1;
 }

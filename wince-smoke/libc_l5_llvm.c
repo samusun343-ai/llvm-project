@@ -590,8 +590,16 @@ static int check_inet(void) {
 
 static int check_errors(void) {
   int ok = 1;
+  /* AF_UNIX is synthesised over loopback now; an unknown family
+   * is the EAFNOSUPPORT case.  (Asserting AF_UNIX failure here
+   * short-circuited the rest of this check through ok && ...,
+   * leaving bound uninitialised for the connect below.) */
+  int unix_sock = socket(AF_UNIX, SOCK_STREAM, 0);
+  ok = ok && unix_sock >= 0;
+  if (unix_sock >= 0)
+    close(unix_sock);
   errno = 0;
-  ok = ok && socket(AF_UNIX, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT;
+  ok = ok && socket(99, SOCK_STREAM, 0) == -1 && errno == EAFNOSUPPORT;
   errno = 0;
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
