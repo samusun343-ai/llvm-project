@@ -136,7 +136,13 @@ void trace_append_int(char *buf, size_t *pos, int64_t v) {
 } // namespace
 
 extern "C" void __wince_trace(const char *event, int32_t a, int32_t b) {
-  trace_lock_acquire();
+  // Never block the observed system on tracing: if another
+  // thread is mid-event (or wedged in the trace write), drop
+  // this event instead of queueing behind it.
+  if (trace_state == 2 && !::TryEnterCriticalSection(&trace_lock))
+    return;
+  if (trace_state != 2)
+    trace_lock_acquire();
   if (trace_handle == nullptr) {
     trace_handle = INVALID_HANDLE_VALUE;
     const char *path = getenv("WINCE_TRACE_FILE");
@@ -174,7 +180,8 @@ extern "C" void __wince_trace(const char *event, int32_t a, int32_t b) {
     DWORD written = 0;
     ::WriteFile(trace_handle, buf, static_cast<DWORD>(pos), &written,
                 nullptr);
-    ::FlushFileBuffers(trace_handle);
+    // No FlushFileBuffers: a flush to the SD card can wedge
+    // and would hold trace_lock (and the filesystem) with it.
   }
   ::LeaveCriticalSection(&trace_lock);
 }

@@ -309,7 +309,6 @@ DWORD pipe_heartbeat_thread(void *param) {
     if (!::WriteFile(beat->alive, "x", 1, &written, nullptr) ||
         written == 0)
       break;
-    trace_event("heartbeat", 0, 0);
     ::Sleep(1000);
   }
   trace_event("heartbeat-exit", 0, 0);
