@@ -817,6 +817,24 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
   unlock_proxy_registry();
 }
 
+// Proxy fds awaiting close by waitpid (after reap).
+int deferred_proxy_fds[128];
+volatile int32_t deferred_proxy_count = 0;
+void queue_proxy_fd_close(int fd) {
+  int32_t i = ::InterlockedIncrement(&deferred_proxy_count) - 1;
+  if (i < 128)
+    deferred_proxy_fds[i] = fd;
+}
+void drain_proxy_fd_closes() {
+  int32_t n = ::InterlockedExchange(&deferred_proxy_count, 0);
+  if (n > 128)
+    n = 128;
+  for (int32_t i = 0; i < n; ++i) {
+    wince_trace("reap-close-fd", deferred_proxy_fds[i], 0);
+    fd_close(deferred_proxy_fds[i]);
+  }
+}
+
 DWORD parent_proxy_thread(void *param) {
   auto *proxy = static_cast<ParentProxy *>(param);
   Ws2 *ws2 = proxy->ws2;
@@ -950,15 +968,13 @@ DWORD parent_proxy_thread(void *param) {
   // exited, wedges the whole device; the reaper closes it
   // serially 5 s later.  shutdown(SD_SEND) above already
   // delivered reader EOF.
-  // Close the proxy fd from this thread after a long
-  // delay: immediate closesocket wedges the device, and
-  // queueing to a reaper (lock init + thread creation
-  // during the next spawn's CreateProcess) wedges it too.
-  // This thread already exists; sleeping in it adds no
-  // new concurrency.  shutdown(SD_SEND) above already
+  // Queue the proxy fd for closing by waitpid after reap:
+  // immediate closesocket in this thread wedges the
+  // device, a reaper thread/queue lock during the next
+  // CreateProcess wedges it, and sleeping here accumulates
+  // one thread per pipe.  shutdown(SD_SEND) above already
   // delivered reader EOF.
-  ::Sleep(60000);
-  fd_close(proxy->pipe_fd);
+  queue_proxy_fd_close(proxy->pipe_fd);
   if (paths_ok) {
     proxy_delete(in_path);
     proxy_delete(out_path);
@@ -2268,6 +2284,7 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       __wince_last_reap_tick = ::GetTickCount();
       wince_trace("wait-reap", reaped_pid,
                   static_cast<int32_t>(exit_code));
+      drain_proxy_fd_closes();
       if (status != nullptr)
         *status = encoded;
       return reaped_pid;
