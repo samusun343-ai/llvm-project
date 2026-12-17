@@ -852,7 +852,9 @@ DWORD parent_proxy_thread(void *param) {
     ::CloseHandle(in_handle);
   if (out_handle != INVALID_HANDLE_VALUE)
     ::CloseHandle(out_handle);
-  fd_close(proxy->pipe_fd); // releases the proxy's reference
+  // DIAGNOSTIC (班C2): leak the proxy fd instead of closing
+  // it; trace ends at fd-close inside this call.  Remove.
+  wince_trace("proxy-skip-close", proxy->pipe_fd, 0);
   if (paths_ok) {
     proxy_delete(in_path);
     proxy_delete(out_path);
