@@ -338,6 +338,19 @@ size_t heap_usable_size(const void *ptr) {
   return block_size(block) - offset - sizeof(size_t);
 }
 
+// Hub delegation targets for crt0.c.  memalign/malloc_usable_size
+// entrypoints are only pulled into an image when referenced, so the
+// exe hub must not weak-reference them: they stay null in a typical
+// Rust exe and HAS_HEAP would never be reported.  These wrappers
+// live in this TU, which is pulled whenever malloc is.
+extern "C" void *__wince_heap_alloc_aligned(size_t alignment, size_t size) {
+  return heap_alloc_aligned(alignment, size);
+}
+
+extern "C" size_t __wince_heap_usable(const void *ptr) {
+  return heap_usable_size(ptr);
+}
+
 void *heap_realloc(void *ptr, size_t size) {
   if (ptr == nullptr)
     return heap_alloc(size);

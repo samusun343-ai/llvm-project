@@ -335,18 +335,23 @@ __attribute__((weak)) const void *__wince_rust_canary(void) {
  * only for pointers this exe's heap owns, so a DLL block
  * allocated before hub discovery is never freed into this heap. */
 extern void *malloc(size_t size) __attribute__((weak));
-extern void *memalign(size_t alignment, size_t size)
-    __attribute__((weak));
 extern void *realloc(void *ptr, size_t size) __attribute__((weak));
 extern void free(void *ptr) __attribute__((weak));
-extern size_t malloc_usable_size(const void *ptr)
+/* Aligned alloc / usable size go through heap-TU wrappers, not the
+ * memalign/malloc_usable_size entrypoints: those archive members
+ * are only pulled when referenced, so weak references to them stay
+ * null in a typical exe and HAS_HEAP would never be reported. */
+extern void *__wince_heap_alloc_aligned(size_t alignment, size_t size)
+    __attribute__((weak));
+extern size_t __wince_heap_usable(const void *ptr)
     __attribute__((weak));
 extern int __wince_heap_owns(const void *ptr) __attribute__((weak));
 
 static int hub_heap_alloc(size_t size, size_t alignment, void **out) {
-  if (malloc == NULL || memalign == NULL)
+  if (malloc == NULL || __wince_heap_alloc_aligned == NULL)
     return 0;
-  *out = alignment <= 8 ? malloc(size) : memalign(alignment, size);
+  *out = alignment <= 8 ? malloc(size)
+                        : __wince_heap_alloc_aligned(alignment, size);
   return 1; /* NULL out = allocation failure */
 }
 
@@ -367,10 +372,10 @@ static int hub_heap_free(void *ptr) {
 }
 
 static int hub_heap_usable_size(const void *ptr, size_t *out) {
-  if (malloc_usable_size == NULL || __wince_heap_owns == NULL ||
+  if (__wince_heap_usable == NULL || __wince_heap_owns == NULL ||
       !__wince_heap_owns(ptr))
     return 0;
-  *out = malloc_usable_size(ptr);
+  *out = __wince_heap_usable(ptr);
   return 1;
 }
 
@@ -567,8 +572,8 @@ const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
       __cxa_allocate_dependent_exception != NULL &&
       __cxa_free_dependent_exception != NULL)
     unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_CXXABI;
-  if (malloc != NULL && memalign != NULL && realloc != NULL &&
-      free != NULL && malloc_usable_size != NULL &&
+  if (malloc != NULL && realloc != NULL && free != NULL &&
+      __wince_heap_alloc_aligned != NULL && __wince_heap_usable != NULL &&
       __wince_heap_owns != NULL)
     unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_HEAP;
   return &unwind_hub;
