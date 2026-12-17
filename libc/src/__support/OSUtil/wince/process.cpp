@@ -731,6 +731,14 @@ struct ParentProxy {
   int pipe_fd;
   uintptr_t pipe_sock;
   char *base; // owned
+  // Direction, when the spawn target fixes it: a pipe dup'd
+  // onto the child's stdout/stderr carries child->parent
+  // data only, so the proxy never recv-polls the parent end
+  // (each poll toggles FIONBIO on the socket; doing that at
+  // 40 Hz against a peer whose reader thread is blocked in
+  // recv, while the child is starting, is needless ws2
+  // concurrency).  stdin and generic fds stay bidirectional.
+  bool recv_from_parent;
 };
 
 DWORD parent_proxy_thread(void *param) {
@@ -750,7 +758,7 @@ DWORD parent_proxy_thread(void *param) {
   HANDLE out_handle = paths_ok ? proxy_open(out_path, GENERIC_READ,
                                             OPEN_ALWAYS)
                                : INVALID_HANDLE_VALUE;
-  bool pipe_open = true;  // parent -> child direction live
+  bool pipe_open = proxy->recv_from_parent;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
   int64_t out_offset = 0;
@@ -860,7 +868,7 @@ DWORD parent_proxy_thread(void *param) {
 
 // Start the parent side for `pipe_fd`.  On success *base_out is a
 // heap copy of the proxy file base path for the descriptor.
-int start_pipe_proxy(int pipe_fd, char **base_out) {
+int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   Ws2 *ws2 = resolve_ws2();
   if (ws2 == nullptr)
     return ENOSYS;
@@ -934,6 +942,7 @@ int start_pipe_proxy(int pipe_fd, char **base_out) {
     return ENOMEM;
   }
   proxy->ws2 = ws2;
+  proxy->recv_from_parent = !(target == 1 || target == 2);
   proxy->pipe_fd = proxy_fd.value();
   proxy->pipe_sock = sock.value();
   proxy->base = str_dup(base);
@@ -1449,7 +1458,7 @@ int describe_fd(int src, int32_t target, DescFd *out) {
   }
   case FdKind::SOCKET: {
     char *base = nullptr;
-    int rc = start_pipe_proxy(src, &base);
+    int rc = start_pipe_proxy(src, target, &base);
     if (rc != 0)
       return rc;
     out->kind = DESC_TCP;
