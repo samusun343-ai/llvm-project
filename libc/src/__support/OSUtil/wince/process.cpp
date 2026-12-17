@@ -1107,15 +1107,11 @@ void install_pipe_proxy_fd(const char *base, int target_fd) {
   // parent is still inside CreateProcessW wedges the
   // device.  Bounded: a parent that never attaches (spawn
   // failure path, older parent) must not hang the child.
-  char go_path[1024];
-  if (proxy_path_into(go_path, sizeof(go_path), base, ".go")) {
-    DWORD start = ::GetTickCount();
-    while (!proxy_file_exists(go_path)) {
-      if (::GetTickCount() - start > 10000)
-        break;
-      ::Sleep(25);
-    }
-  }
+  // Fixed delay instead of polling .go: file polling from
+  // the child during the parent's CreateProcess is itself
+  // suspect.  2 s is far beyond CreateProcess return time
+  // measured (~90 ms).
+  ::Sleep(2000);
 }
 
 } // namespace
