@@ -962,8 +962,15 @@ DWORD parent_proxy_thread(void *param) {
   // exited, wedges the whole device; the reaper closes it
   // serially 5 s later.  shutdown(SD_SEND) above already
   // delivered reader EOF.
-  // DIAGNOSTIC leak proxy fd
-  wince_trace("proxy-skip-close", proxy->pipe_fd, 0);
+  // Close the proxy fd from this thread after a long
+  // delay: immediate closesocket wedges the device, and
+  // queueing to a reaper (lock init + thread creation
+  // during the next spawn's CreateProcess) wedges it too.
+  // This thread already exists; sleeping in it adds no
+  // new concurrency.  shutdown(SD_SEND) above already
+  // delivered reader EOF.
+  ::Sleep(60000);
+  fd_close(proxy->pipe_fd);
   if (paths_ok) {
     proxy_delete(in_path);
     proxy_delete(out_path);
