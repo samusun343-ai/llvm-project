@@ -334,13 +334,18 @@ __attribute__((weak)) const void *__wince_rust_canary(void) {
  * check in the heap backing; free/realloc/usable_size delegate
  * only for pointers this exe's heap owns, so a DLL block
  * allocated before hub discovery is never freed into this heap. */
-extern void *malloc(size_t size) __attribute__((weak));
-extern void *realloc(void *ptr, size_t size) __attribute__((weak));
-extern void free(void *ptr) __attribute__((weak));
-/* Aligned alloc / usable size go through heap-TU wrappers, not the
- * memalign/malloc_usable_size entrypoints: those archive members
- * are only pulled when referenced, so weak references to them stay
- * null in a typical exe and HAS_HEAP would never be reported. */
+/* All heap entrypoints go through heap-TU wrappers, never weak
+ * references to the public malloc/free/realloc/memalign names:
+ * in COFF/LLD a weak reference creates a weak-external definition
+ * that satisfies the symbol, so the archive member defining
+ * malloc is never extracted and strong references elsewhere in
+ * the program bind to address 0.  The private wrappers live in
+ * the heap TU, which a strong malloc reference pulls in; an exe
+ * that never allocates keeps them null and reports no HAS_HEAP. */
+extern void *__wince_heap_malloc(size_t size) __attribute__((weak));
+extern void *__wince_heap_realloc(void *ptr, size_t size)
+    __attribute__((weak));
+extern void __wince_heap_free(void *ptr) __attribute__((weak));
 extern void *__wince_heap_alloc_aligned(size_t alignment, size_t size)
     __attribute__((weak));
 extern size_t __wince_heap_usable(const void *ptr)
@@ -348,26 +353,26 @@ extern size_t __wince_heap_usable(const void *ptr)
 extern int __wince_heap_owns(const void *ptr) __attribute__((weak));
 
 static int hub_heap_alloc(size_t size, size_t alignment, void **out) {
-  if (malloc == NULL || __wince_heap_alloc_aligned == NULL)
+  if (__wince_heap_malloc == NULL || __wince_heap_alloc_aligned == NULL)
     return 0;
-  *out = alignment <= 8 ? malloc(size)
+  *out = alignment <= 8 ? __wince_heap_malloc(size)
                         : __wince_heap_alloc_aligned(alignment, size);
   return 1; /* NULL out = allocation failure */
 }
 
 static int hub_heap_realloc(void *ptr, size_t size, void **out) {
-  if (realloc == NULL || __wince_heap_owns == NULL ||
+  if (__wince_heap_realloc == NULL || __wince_heap_owns == NULL ||
       !__wince_heap_owns(ptr))
     return 0;
-  *out = realloc(ptr, size);
+  *out = __wince_heap_realloc(ptr, size);
   return 1;
 }
 
 static int hub_heap_free(void *ptr) {
-  if (free == NULL || __wince_heap_owns == NULL ||
+  if (__wince_heap_free == NULL || __wince_heap_owns == NULL ||
       !__wince_heap_owns(ptr))
     return 0;
-  free(ptr);
+  __wince_heap_free(ptr);
   return 1;
 }
 
@@ -572,7 +577,8 @@ const __wince_unwind_hub *__wince_unwind_hub_v1(void) {
       __cxa_allocate_dependent_exception != NULL &&
       __cxa_free_dependent_exception != NULL)
     unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_CXXABI;
-  if (malloc != NULL && realloc != NULL && free != NULL &&
+  if (__wince_heap_malloc != NULL && __wince_heap_realloc != NULL &&
+      __wince_heap_free != NULL &&
       __wince_heap_alloc_aligned != NULL && __wince_heap_usable != NULL &&
       __wince_heap_owns != NULL)
     unwind_hub.flags |= WINCE_UNWIND_HUB_HAS_HEAP;

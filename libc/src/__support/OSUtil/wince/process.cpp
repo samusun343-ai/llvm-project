@@ -30,10 +30,17 @@
 // during __wince_libc_init, before any user code, and the
 // EnvironmentManager behind setenv is safe to touch then.
 extern "C" int setenv(const char *name, const char *value, int overwrite);
-// Weak: posix_spawn with envp == nullptr inherits the caller's
-// environment; referencing environ weakly keeps programs that
-// never touch the environment from pulling the manager in.
-extern "C" __attribute__((weak)) char **environ;
+// Strong, not weak: a weak reference to a public symbol creates
+// a COFF weak-external definition that satisfies the symbol, so
+// the archive member defining environ is never extracted and
+// crt0's strong reference (main's envp) binds to address 0 --
+// every sample that did not otherwise pull the environment
+// manager wedged dereferencing it before main.  The environ TU
+// itself is a single pointer with no dependencies, so pulling
+// it unconditionally costs nothing; the manager behind
+// getenv/setenv is already pulled by the strong references
+// above.
+extern "C" char **environ;
 extern "C" char *getenv(const char *name);
 extern "C" int raise(int sig);
 

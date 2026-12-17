@@ -30,7 +30,18 @@ static WinceFile StdErr(2, nullptr, 0, _IONBF, false,
 
 LLVM_LIBC_VARIABLE(FILE *, stderr) = reinterpret_cast<FILE *>(&StdErr);
 
+// Private weak-hook target for __wince_libc_fini's flush handler
+// (libc/startup/wince/init.cpp).  It must live in this TU: init
+// weak-references the hook, and a weak reference to the public
+// stream variable itself would create a COFF weak-external
+// definition that prevents this TU from being extracted for
+// strong references elsewhere in the program.
+extern "C" FILE *__wince_stderr_file(void) {
+  return reinterpret_cast<FILE *>(&StdErr);
+}
+
 } // namespace LIBC_NAMESPACE_DECL
+
 
 #else // overlay mode
 

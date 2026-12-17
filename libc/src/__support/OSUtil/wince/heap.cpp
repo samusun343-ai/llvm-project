@@ -351,6 +351,25 @@ extern "C" size_t __wince_heap_usable(const void *ptr) {
   return heap_usable_size(ptr);
 }
 
+// Same reasoning for malloc/free/realloc themselves, with a
+// sharper edge: a weak reference to a public entrypoint does not
+// merely stay null in COFF/LLD, it creates a weak-external
+// definition that satisfies the symbol, so the archive member
+// defining malloc is never extracted and every strong reference
+// in the program binds to address 0 (measured: hello from
+// d44d1640 on called malloc at 0 and wedged).  crt0 therefore
+// weak-references only these private wrappers, which resolve
+// whenever this TU is pulled in by a strong malloc reference.
+extern "C" void *__wince_heap_malloc(size_t size) {
+  return heap_alloc(size);
+}
+
+extern "C" void *__wince_heap_realloc(void *ptr, size_t size) {
+  return heap_realloc(ptr, size);
+}
+
+extern "C" void __wince_heap_free(void *ptr) { heap_free(ptr); }
+
 void *heap_realloc(void *ptr, size_t size) {
   if (ptr == nullptr)
     return heap_alloc(size);

@@ -31,7 +31,18 @@ static WinceFile StdOut(1, stdout_buffer, STDOUT_BUFFER_SIZE, _IOLBF, false,
 
 LLVM_LIBC_VARIABLE(FILE *, stdout) = reinterpret_cast<FILE *>(&StdOut);
 
+// Private weak-hook target for __wince_libc_fini's flush handler
+// (libc/startup/wince/init.cpp).  It must live in this TU: init
+// weak-references the hook, and a weak reference to the public
+// stream variable itself would create a COFF weak-external
+// definition that prevents this TU from being extracted for
+// strong references elsewhere in the program.
+extern "C" FILE *__wince_stdout_file(void) {
+  return reinterpret_cast<FILE *>(&StdOut);
+}
+
 } // namespace LIBC_NAMESPACE_DECL
+
 
 #else // overlay mode
 

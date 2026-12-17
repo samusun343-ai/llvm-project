@@ -49,17 +49,26 @@ extern void __wince_socket_fini(void) __attribute__((weak));
 // Weak: set by crt argv.c when this process was spawned with a
 // descriptor (posix_spawn cwd/env/stdio); absent in DLL images.
 extern const char *__wince_spawn_desc_path __attribute__((weak));
-// Weak: TMPDIR seeding below should not pull the environment
-// manager into programs that never touch it.
-extern char *getenv(const char *name) noexcept __attribute__((weak));
-extern int setenv(const char *name, const char *value, int overwrite) noexcept
-    __attribute__((weak));
+// Strong, not weak: a weak reference to a public symbol creates
+// a COFF weak-external definition that satisfies the symbol, so
+// the archive members defining getenv/setenv are never extracted
+// and strong references elsewhere (spawn descriptor application,
+// user code) bind to address 0.  process.cpp already references
+// both strongly, so the environment manager is in every program
+// that links the spawn layer regardless; TMPDIR seeding below
+// can therefore run unconditionally.
+extern char *getenv(const char *name) noexcept;
+extern int setenv(const char *name, const char *value, int overwrite) noexcept;
 
-// Std streams, weak so a program that never references stdio does
-// not pull them in just for the flush handler.
-extern FILE *stdin __attribute__((weak));
-extern FILE *stdout __attribute__((weak));
-extern FILE *stderr __attribute__((weak));
+// Std streams through private weak hooks defined in the same TUs
+// as stdout/stderr themselves: weak-referencing the public
+// stdout/stderr variables directly would poison them the same
+// way (a program using stdout without another strong reference
+// from its own object would dereference address 0).  The hooks
+// resolve whenever the stream TU is pulled in, and stay null in
+// a program that never references stdio.
+extern FILE *__wince_stdout_file(void) __attribute__((weak));
+extern FILE *__wince_stderr_file(void) __attribute__((weak));
 
 // errno accessor compatibility: libc-min provided the glibc name;
 // libc++ and OSS may reference it.  LLVM libc's cell is
@@ -98,10 +107,10 @@ void flush_stdio(void *) {
     f->flush();
   File::unlock_list();
   // Std streams are not on the File list.
-  if (&stdout != nullptr && stdout != nullptr)
-    reinterpret_cast<File *>(stdout)->flush();
-  if (&stderr != nullptr && stderr != nullptr)
-    reinterpret_cast<File *>(stderr)->flush();
+  if (&__wince_stdout_file != nullptr && __wince_stdout_file() != nullptr)
+    reinterpret_cast<File *>(__wince_stdout_file())->flush();
+  if (&__wince_stderr_file != nullptr && __wince_stderr_file() != nullptr)
+    reinterpret_cast<File *>(__wince_stderr_file())->flush();
 }
 
 } // namespace
@@ -131,8 +140,7 @@ extern "C" void __wince_libc_init(const char *module_path_utf8) {
   // Seed TMPDIR from the OS temp path so temp_dir() consumers
   // (Rust std falls back to /tmp, which does not exist here) get
   // a real directory.  A descriptor-provided TMPDIR wins.
-  if (&getenv != nullptr && &setenv != nullptr &&
-      getenv("TMPDIR") == nullptr) {
+  if (getenv("TMPDIR") == nullptr) {
     LIBC_NAMESPACE::wince::WCHAR wide_temp[256];
     LIBC_NAMESPACE::wince::DWORD got = GetTempPathW(256, wide_temp);
     if (got > 0 && got < 256) {
