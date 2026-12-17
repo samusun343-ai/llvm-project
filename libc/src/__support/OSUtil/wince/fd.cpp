@@ -1745,7 +1745,7 @@ bool queue_deferred_socket(uintptr_t sock) {
     return false;
   }
   deferred_sockets[deferred_count].sock = sock;
-  deferred_sockets[deferred_count].due_tick = ::GetTickCount() + 5000;
+  deferred_sockets[deferred_count].due_tick = ::GetTickCount() + 60000;
   ++deferred_count;
   unlock_deferred();
   static volatile int32_t thread_state = 0;
@@ -2068,7 +2068,7 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   fd_table[fd].flags = O_RDWR_V;
   fd_table[fd].readable = true;
   fd_table[fd].writable = true;
-  if (alive_handle != INVALID_HANDLE_VALUE) {
+  if (false && alive_handle != INVALID_HANDLE_VALUE) {
     auto *beat =
         static_cast<PipeHeartbeat *>(heap_alloc(sizeof(PipeHeartbeat)));
     if (beat != nullptr) {
@@ -2087,6 +2087,8 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
     } else {
       ::CloseHandle(alive_handle);
     }
+  } else if (alive_handle != INVALID_HANDLE_VALUE) {
+    ::CloseHandle(alive_handle);
   }
   return fd;
 }

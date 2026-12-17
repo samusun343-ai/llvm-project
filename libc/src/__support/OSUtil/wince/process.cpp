@@ -267,6 +267,7 @@ struct Child {
 };
 
 Child children[MAX_CHILDREN];
+volatile DWORD __wince_last_reap_tick = 0;
 // Native (untruncated) exit codes, retained after reap so
 // os::wince::process::ExitStatusExt::native_code can read the
 // full u32 the POSIX wait status truncates to 8 bits (B5).
@@ -2107,6 +2108,17 @@ int proc_spawn(int32_t *pid_out, const char *path,
           ? static_cast<DWORD>(
                 reinterpret_cast<uintptr_t>(attr->reserved1[0]))
           : 0;
+  // Settle after the previous reap: creating the next
+  // child immediately after the previous child terminated
+  // wedges inside CreateProcessW (measured B spawn).
+  {
+    DWORD last = __wince_last_reap_tick;
+    if (last != 0) {
+      DWORD elapsed = ::GetTickCount() - last;
+      if (elapsed < 3000)
+        ::Sleep(3000 - elapsed);
+    }
+  }
   wince_trace("create-begin", child_pid, 0);
   BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
                                 0, creation_flags, nullptr, nullptr,
@@ -2261,6 +2273,7 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       exited->pgid = 0;
       exited->sid = 0;
       unlock_registry();
+      __wince_last_reap_tick = ::GetTickCount();
       wince_trace("wait-reap", reaped_pid,
                   static_cast<int32_t>(exit_code));
       if (status != nullptr)
