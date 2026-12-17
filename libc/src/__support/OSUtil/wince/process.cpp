@@ -1273,6 +1273,7 @@ int describe_fd(int src, int32_t target, DescFd *out) {
   out->path = nullptr;
   switch (fd_kind(src)) {
   case FdKind::FREE:
+  case FdKind::RESERVED: // claimed by a concurrent open, not yet an fd
     return EBADF;
   case FdKind::NULL_IN:
     out->kind = DESC_NULL;
