@@ -798,9 +798,6 @@ void detach_child_from_proxies(HANDLE process) {
     ParentProxy *proxy = parent_proxies[i];
     if (proxy != nullptr && proxy->child_process == process)
       proxy->child_process = nullptr;
-  proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
-  wince_trace("proxy-event", pipe_fd,
-              proxy->start_event != nullptr ? 1 : 0);
   }
   unlock_proxy_registry();
 }
@@ -1047,6 +1044,9 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   proxy->ws2 = ws2;
   proxy->recv_from_parent = !(target == 1 || target == 2);
   proxy->child_process = nullptr;
+  proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
+  wince_trace("proxy-event", pipe_fd,
+              proxy->start_event != nullptr ? 1 : 0);
   proxy->pipe_fd = proxy_fd.value();
   proxy->pipe_sock = sock.value();
   proxy->base = str_dup(base);
