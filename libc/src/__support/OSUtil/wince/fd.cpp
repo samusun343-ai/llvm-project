@@ -1719,7 +1719,7 @@ bool queue_deferred_socket(uintptr_t sock) {
     return false;
   }
   deferred_sockets[deferred_count].sock = sock;
-  deferred_sockets[deferred_count].due_tick = ::GetTickCount() + 5000;
+  deferred_sockets[deferred_count].due_tick = ::GetTickCount() + 60000;
   ++deferred_count;
   unlock_deferred();
   static volatile int32_t thread_state = 0;
