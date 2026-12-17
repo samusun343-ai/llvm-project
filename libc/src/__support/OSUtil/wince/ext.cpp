@@ -949,6 +949,7 @@ int fd_ready_mask(int fd, int want) {
   FdKind kind = fd_kind(fd);
   switch (kind) {
   case FdKind::FREE:
+  case FdKind::RESERVED: // claimed by a concurrent open, not yet an fd
     return 4;
   case FdKind::FILE:
   case FdKind::DIR:
