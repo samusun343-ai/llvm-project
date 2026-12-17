@@ -962,7 +962,8 @@ DWORD parent_proxy_thread(void *param) {
   // exited, wedges the whole device; the reaper closes it
   // serially 5 s later.  shutdown(SD_SEND) above already
   // delivered reader EOF.
-  fd_close_deferred_socket(proxy->pipe_fd);
+  // DIAGNOSTIC leak proxy fd
+  wince_trace("proxy-skip-close", proxy->pipe_fd, 0);
   if (paths_ok) {
     proxy_delete(in_path);
     proxy_delete(out_path);
@@ -2108,17 +2109,6 @@ int proc_spawn(int32_t *pid_out, const char *path,
           ? static_cast<DWORD>(
                 reinterpret_cast<uintptr_t>(attr->reserved1[0]))
           : 0;
-  // Settle after the previous reap: creating the next
-  // child immediately after the previous child terminated
-  // wedges inside CreateProcessW (measured B spawn).
-  {
-    DWORD last = __wince_last_reap_tick;
-    if (last != 0) {
-      DWORD elapsed = ::GetTickCount() - last;
-      if (elapsed < 3000)
-        ::Sleep(3000 - elapsed);
-    }
-  }
   wince_trace("create-begin", child_pid, 0);
   BOOL created = ::CreateProcessW(program_wide, cmd_wide, nullptr, nullptr,
                                 0, creation_flags, nullptr, nullptr,
