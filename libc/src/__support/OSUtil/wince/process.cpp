@@ -612,20 +612,6 @@ bool proxy_file_exists(const char *path) {
          (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-int64_t proxy_file_size(const char *path) {
-  WCHAR wide[1024];
-  if (!proxy_path_wide(path, wide, 1024))
-    return -1;
-  HANDLE handle = ::CreateFileW(wide, GENERIC_READ,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                nullptr, OPEN_EXISTING, 0, nullptr);
-  if (handle == INVALID_HANDLE_VALUE)
-    return -1;
-  DWORD size = ::SetFilePointer(handle, 0, nullptr, FILE_END);
-  ::CloseHandle(handle);
-  return size == INVALID_SET_FILE_POINTER ? -1
-                                           : static_cast<int64_t>(size);
-}
 
 HANDLE proxy_open(const char *path, DWORD access, DWORD disposition) {
   WCHAR wide[1024];
@@ -739,7 +725,78 @@ struct ParentProxy {
   // recv, while the child is starting, is needless ws2
   // concurrency).  stdin and generic fds stay bidirectional.
   bool recv_from_parent;
+  // Duplicated child process handle, attached by proc_spawn
+  // after CreateProcess (the proxy starts during file-action
+  // evaluation, before the child exists).  The proxy watches
+  // it for child death instead of a heartbeat file/thread in
+  // the child.  nullptr until attached (or if spawn failed).
+  volatile HANDLE child_process;
 };
+
+// Registry of live proxies, keyed by base path, so
+// proc_spawn can attach the child handle after creation.
+constexpr int MAX_PARENT_PROXIES = 128;
+ParentProxy *parent_proxies[MAX_PARENT_PROXIES];
+CRITICAL_SECTION proxy_registry_lock;
+volatile int32_t proxy_registry_state = 0;
+void lock_proxy_registry() {
+  if (proxy_registry_state != 2) {
+    if (::InterlockedCompareExchange(&proxy_registry_state, 1, 0) ==
+        0) {
+      ::InitializeCriticalSection(&proxy_registry_lock);
+      ::InterlockedExchange(&proxy_registry_state, 2);
+    } else {
+      while (proxy_registry_state != 2)
+        ::Sleep(0);
+    }
+  }
+  ::EnterCriticalSection(&proxy_registry_lock);
+}
+void unlock_proxy_registry() {
+  ::LeaveCriticalSection(&proxy_registry_lock);
+}
+bool proxy_base_eq(const char *a, const char *b) {
+  if (a == nullptr || b == nullptr)
+    return false;
+  while (*a != '\0' && *a == *b) {
+    ++a;
+    ++b;
+  }
+  return *a == *b;
+}
+void register_parent_proxy(ParentProxy *proxy) {
+  lock_proxy_registry();
+  for (int i = 0; i < MAX_PARENT_PROXIES; ++i)
+    if (parent_proxies[i] == nullptr) {
+      parent_proxies[i] = proxy;
+      break;
+    }
+  unlock_proxy_registry();
+}
+void unregister_parent_proxy(ParentProxy *proxy) {
+  lock_proxy_registry();
+  for (int i = 0; i < MAX_PARENT_PROXIES; ++i)
+    if (parent_proxies[i] == proxy)
+      parent_proxies[i] = nullptr;
+  unlock_proxy_registry();
+}
+void attach_child_to_proxy(const char *base, HANDLE process) {
+  lock_proxy_registry();
+  for (int i = 0; i < MAX_PARENT_PROXIES; ++i) {
+    ParentProxy *proxy = parent_proxies[i];
+    if (proxy != nullptr && proxy->child_process == nullptr &&
+        proxy_base_eq(proxy->base, base)) {
+      HANDLE dup = nullptr;
+      HANDLE self =
+          reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
+      if (::DuplicateHandle(self, process, self, &dup, 0, 0,
+                            2 /* DUPLICATE_SAME_ACCESS */))
+        proxy->child_process = dup;
+      break;
+    }
+  }
+  unlock_proxy_registry();
+}
 
 DWORD parent_proxy_thread(void *param) {
   auto *proxy = static_cast<ParentProxy *>(param);
@@ -765,7 +822,6 @@ DWORD parent_proxy_thread(void *param) {
   DWORD last_alive_tick = ::GetTickCount();
   DWORD last_alive_check = 0;
   DWORD last_eof_check = 0;
-  int64_t last_alive_size = -1;
   char buf[4096];
   int32_t loop_count = 0;
   while (pipe_open || child_open) {
@@ -822,21 +878,31 @@ DWORD parent_proxy_thread(void *param) {
         pipe_open = false;
         proxy_touch(in_eof);
       } else if (::GetTickCount() - last_alive_check >= 500) {
-        // Heartbeat: the child copy thread rewrites .alive about
-        // once a second.  No growth for 10s means the child is
-        // gone without an EOF marker (killed / crashed); deliver
-        // EOF so the parent's reader does not hang.
+        // Child death without an EOF marker (killed / crashed
+        // / exit() path): watch the child process handle
+        // attached by proc_spawn.  No heartbeat thread or
+        // .alive file in the child any more.  If no handle was
+        // attached (spawn failed after the proxy started),
+        // fall back to a 10 s no-attach timeout so the proxy
+        // does not leak forever.
         last_alive_check = ::GetTickCount();
         last_eof_check = last_alive_check;
-        int64_t size = proxy_file_size(alive);
-        if (size < 0)
-          size = 0;
+        HANDLE child = proxy->child_process;
+        bool dead =
+            child != nullptr &&
+            ::WaitForSingleObject(child, 0) == WAIT_OBJECT_0;
         DWORD now = ::GetTickCount();
-        if (size != last_alive_size) {
-          last_alive_size = size;
-          last_alive_tick = now;
-        } else if (now - last_alive_tick > 10000) {
-          wince_trace("proxy-alive-timeout", proxy->pipe_fd, 0);
+        if (dead || (child == nullptr &&
+                     now - last_alive_tick > 10000)) {
+          wince_trace("proxy-child-dead", proxy->pipe_fd,
+                      dead ? 1 : 0);
+          // One last tail: data written before death is in
+          // .out already (writes append synchronously).
+          size_t tail_n = proxy_tail_handle(
+              out_handle, &out_offset, buf, sizeof(buf));
+          if (tail_n > 0)
+            proxy_send_all(ws2, proxy->pipe_sock, buf,
+                           static_cast<int>(tail_n));
           child_open = false;
           ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
           pipe_open = false; // child is gone; stdin has no reader
@@ -852,9 +918,12 @@ DWORD parent_proxy_thread(void *param) {
     ::CloseHandle(in_handle);
   if (out_handle != INVALID_HANDLE_VALUE)
     ::CloseHandle(out_handle);
-  // DIAGNOSTIC (班C2): leak the proxy fd instead of closing
-  // it; trace ends at fd-close inside this call.  Remove.
-  wince_trace("proxy-skip-close", proxy->pipe_fd, 0);
+  // Deferred closesocket (fd.h): closing the proxy end
+  // immediately, after the reader end closed and the child
+  // exited, wedges the whole device; the reaper closes it
+  // serially 5 s later.  shutdown(SD_SEND) above already
+  // delivered reader EOF.
+  fd_close_deferred_socket(proxy->pipe_fd);
   if (paths_ok) {
     proxy_delete(in_path);
     proxy_delete(out_path);
@@ -863,6 +932,9 @@ DWORD parent_proxy_thread(void *param) {
     proxy_delete(alive);
   }
   wince_trace("proxy-exit", proxy->pipe_fd, 0);
+  unregister_parent_proxy(proxy);
+  if (proxy->child_process != nullptr)
+    ::CloseHandle(proxy->child_process);
   heap_free(proxy->base);
   heap_free(proxy);
   return 0;
@@ -945,12 +1017,15 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   }
   proxy->ws2 = ws2;
   proxy->recv_from_parent = !(target == 1 || target == 2);
+  proxy->child_process = nullptr;
   proxy->pipe_fd = proxy_fd.value();
   proxy->pipe_sock = sock.value();
   proxy->base = str_dup(base);
+  register_parent_proxy(proxy);
   HANDLE thread = ::CreateThread(nullptr, 64 * 1024, &parent_proxy_thread,
                                  proxy, 0, nullptr);
   if (thread == nullptr) {
+    unregister_parent_proxy(proxy);
     fd_close(proxy_fd.value());
     heap_free(proxy->base);
     heap_free(proxy);
@@ -1890,10 +1965,23 @@ int proc_spawn(int32_t *pid_out, const char *path,
     if (descriptor_path == nullptr)
       result = error;
   }
+  // Keep the pipe-proxy bases so the child process handle
+  // can be attached to their proxies after CreateProcess.
+  char *proxy_bases[MAX_DESC_FDS];
+  size_t proxy_base_count = 0;
+  for (size_t i = 0; i < desc_count; ++i)
+    if (desc_fds[i].kind == DESC_TCP && desc_fds[i].path != nullptr)
+      proxy_bases[proxy_base_count++] = str_dup(desc_fds[i].path);
+  auto free_proxy_bases = [&]() {
+    for (size_t i = 0; i < proxy_base_count; ++i)
+      heap_free(proxy_bases[i]);
+    proxy_base_count = 0;
+  };
   for (size_t i = 0; i < desc_count; ++i)
     heap_free(desc_fds[i].path);
 
   if (result != 0) {
+    free_proxy_bases();
     heap_free(program);
     heap_free(spawn_cwd);
     if (descriptor_path != nullptr) {
@@ -1927,6 +2015,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       unlink_resolved(descriptor_path);
       heap_free(descriptor_path);
     }
+    free_proxy_bases();
     return ENOMEM;
   }
 
@@ -1946,6 +2035,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       unlink_resolved(descriptor_path);
       heap_free(descriptor_path);
     }
+    free_proxy_bases();
     return ENOMEM;
   }
   __wince_utf8_to_utf16(cmd_wide, cmd_units + 1,
@@ -1986,6 +2076,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
     int translated = errno_from_win32(create_error);
     // A program that vanished between the existence check and
     // CreateProcess is still ENOENT to the caller.
+    free_proxy_bases();
     return translated != 0 ? translated : EIO;
   }
 
@@ -2005,6 +2096,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       unlink_resolved(descriptor_path);
       heap_free(descriptor_path);
     }
+    free_proxy_bases();
     return EAGAIN;
   }
   int32_t pid = child_pid;
@@ -2017,6 +2109,9 @@ int proc_spawn(int32_t *pid_out, const char *path,
   slot->sid = child_sid;
   unlock_registry();
 
+  for (size_t i = 0; i < proxy_base_count; ++i)
+    attach_child_to_proxy(proxy_bases[i], info.process);
+  free_proxy_bases();
   wince_trace("spawn-created", pid, 0);
   if (pid_out != nullptr)
     *pid_out = pid;

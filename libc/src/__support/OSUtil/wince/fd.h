@@ -156,6 +156,16 @@ IoResult fd_pwrite(int fd, const void *buf, size_t count, int64_t offset);
 ErrorOr<int64_t> fd_seek(int fd, int64_t offset, int whence);
 // Returns 0 or an errno value.  The slot is freed either way.
 int fd_close(int fd);
+// Close, but defer the final closesocket of a SOCKET
+// description to a reaper thread (5 s later, serialised).
+// Measured on device (QEMU, shapes probe): closesocket on
+// the spawn pipe proxy's end, immediately after the reader
+// end closed and the child exited, wedges the whole device
+// (watchdog, proxy loop and waitpid all stop; trace ends at
+// fd-close).  Leaking the fd instead lets every shape pass.
+// The proxy has already shutdown(SD_SEND) before this, so
+// the reader's EOF does not depend on the deferred close.
+int fd_close_deferred_socket(int fd);
 bool fd_is_open(int fd);
 bool fd_readable(int fd);
 bool fd_writable(int fd);
