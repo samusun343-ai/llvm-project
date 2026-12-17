@@ -810,6 +810,18 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
       proxy->child_process = process;
       if (proxy->start_event != nullptr)
         ::EventModify(proxy->start_event, 3); // set
+      // Release the child: it waits in descriptor
+      // application for <base>.go so it cannot run to exit
+      // while the parent is still inside CreateProcessW
+      // (child termination during CreateProcess return
+      // wedges the device; the old heartbeat thread masked
+      // this by keeping the child alive ~1 s after main).
+      {
+        char go_path[1024];
+        if (proxy_path_into(go_path, sizeof(go_path), base,
+                            ".go"))
+          proxy_touch(go_path);
+      }
       break;
     }
   }
@@ -956,6 +968,10 @@ DWORD parent_proxy_thread(void *param) {
     proxy_delete(in_eof);
     proxy_delete(out_eof);
     proxy_delete(alive);
+    char go_path[1024];
+    if (proxy_path_into(go_path, sizeof(go_path), proxy->base,
+                        ".go"))
+      proxy_delete(go_path);
   }
   wince_trace("proxy-exit", proxy->pipe_fd, 0);
   unregister_parent_proxy(proxy);
@@ -1044,7 +1060,7 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
   proxy->ws2 = ws2;
   proxy->recv_from_parent = !(target == 1 || target == 2);
   proxy->child_process = nullptr;
-  proxy->start_event = nullptr; // DIAGNOSTIC no gate event
+  proxy->start_event = ::CreateEventW(nullptr, 1, 0, nullptr);
   wince_trace("proxy-event", pipe_fd,
               proxy->start_event != nullptr ? 1 : 0);
   proxy->pipe_fd = proxy_fd.value();
@@ -1085,6 +1101,20 @@ void install_pipe_proxy_fd(const char *base, int target_fd) {
   if (fd.value() != target_fd) {
     fd_dup(fd.value(), 0, target_fd);
     fd_close(fd.value());
+  }
+  // Wait for the parent to finish CreateProcess and attach
+  // (it touches <base>.go).  Running to exit while the
+  // parent is still inside CreateProcessW wedges the
+  // device.  Bounded: a parent that never attaches (spawn
+  // failure path, older parent) must not hang the child.
+  char go_path[1024];
+  if (proxy_path_into(go_path, sizeof(go_path), base, ".go")) {
+    DWORD start = ::GetTickCount();
+    while (!proxy_file_exists(go_path)) {
+      if (::GetTickCount() - start > 10000)
+        break;
+      ::Sleep(25);
+    }
   }
 }
 
