@@ -725,11 +725,15 @@ struct ParentProxy {
   // recv, while the child is starting, is needless ws2
   // concurrency).  stdin and generic fds stay bidirectional.
   bool recv_from_parent;
-  // Duplicated child process handle, attached by proc_spawn
-  // after CreateProcess (the proxy starts during file-action
-  // evaluation, before the child exists).  The proxy watches
-  // it for child death instead of a heartbeat file/thread in
-  // the child.  nullptr until attached (or if spawn failed).
+  // Child process handle (borrowed from the children
+  // registry, not owned), attached by proc_spawn after
+  // CreateProcess: the proxy starts during file-action
+  // evaluation, before the child exists.  The proxy watches
+  // it for child death instead of a heartbeat file/thread
+  // in the child.  nullptr until attached (or if spawn
+  // failed); waitpid detaches it before closing the handle.
+  // DuplicateHandle on the process handle wedged the device
+  // during child startup (shapes probe B), so no dup.
   volatile HANDLE child_process;
 };
 
@@ -780,18 +784,22 @@ void unregister_parent_proxy(ParentProxy *proxy) {
       parent_proxies[i] = nullptr;
   unlock_proxy_registry();
 }
+void detach_child_from_proxies(HANDLE process) {
+  lock_proxy_registry();
+  for (int i = 0; i < MAX_PARENT_PROXIES; ++i) {
+    ParentProxy *proxy = parent_proxies[i];
+    if (proxy != nullptr && proxy->child_process == process)
+      proxy->child_process = nullptr;
+  }
+  unlock_proxy_registry();
+}
 void attach_child_to_proxy(const char *base, HANDLE process) {
   lock_proxy_registry();
   for (int i = 0; i < MAX_PARENT_PROXIES; ++i) {
     ParentProxy *proxy = parent_proxies[i];
     if (proxy != nullptr && proxy->child_process == nullptr &&
         proxy_base_eq(proxy->base, base)) {
-      HANDLE dup = nullptr;
-      HANDLE self =
-          reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
-      if (::DuplicateHandle(self, process, self, &dup, 0, 0,
-                            2 /* DUPLICATE_SAME_ACCESS */))
-        proxy->child_process = dup;
+      proxy->child_process = process;
       break;
     }
   }
@@ -820,6 +828,7 @@ DWORD parent_proxy_thread(void *param) {
   wince_trace("proxy-thread", proxy->pipe_fd, 0);
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
+  bool child_attached_once = false;
   DWORD last_alive_check = 0;
   DWORD last_eof_check = 0;
   char buf[4096];
@@ -888,11 +897,13 @@ DWORD parent_proxy_thread(void *param) {
         last_alive_check = ::GetTickCount();
         last_eof_check = last_alive_check;
         HANDLE child = proxy->child_process;
+        if (child != nullptr)
+          child_attached_once = true;
         bool dead =
             child != nullptr &&
             ::WaitForSingleObject(child, 0) == WAIT_OBJECT_0;
         DWORD now = ::GetTickCount();
-        if (dead || (child == nullptr &&
+        if (dead || (!child_attached_once && child == nullptr &&
                      now - last_alive_tick > 10000)) {
           wince_trace("proxy-child-dead", proxy->pipe_fd,
                       dead ? 1 : 0);
@@ -933,8 +944,6 @@ DWORD parent_proxy_thread(void *param) {
   }
   wince_trace("proxy-exit", proxy->pipe_fd, 0);
   unregister_parent_proxy(proxy);
-  if (proxy->child_process != nullptr)
-    ::CloseHandle(proxy->child_process);
   heap_free(proxy->base);
   heap_free(proxy);
   return 0;
@@ -2190,6 +2199,7 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       int encoded = exited->killed_sig != 0
                         ? exited->killed_sig
                         : static_cast<int>((exit_code & 0xffu) << 8);
+      detach_child_from_proxies(exited->process);
       ::CloseHandle(exited->process);
       ::CloseHandle(exited->thread);
       if (exited->descriptor != nullptr) {
