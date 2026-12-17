@@ -81,6 +81,44 @@ struct FdEntry {
 };
 
 FdEntry fd_table[MAX_FDS];
+
+// The table is mutated from application threads and from the
+// spawn pipe-proxy threads (which close their dup'd pipe end
+// when the child reaches EOF), so slot claim/release/dup are
+// serialised.  The lock is only held for table surgery, never
+// across I/O: release detaches the entry under the lock and
+// disposes of it (CloseHandle/closesocket/heap frees and the
+// ext notification) after unlocking.  Lazily initialised,
+// same pattern as heap.cpp.
+CRITICAL_SECTION fd_lock;
+volatile int32_t fd_lock_state = 0; // 0=uninit 1=initing 2=ready
+
+void lock_fd_table() {
+  if (fd_lock_state != 2) {
+    if (::InterlockedCompareExchange(&fd_lock_state, 1, 0) == 0) {
+      ::InitializeCriticalSection(&fd_lock);
+      ::InterlockedExchange(&fd_lock_state, 2);
+    } else {
+      while (fd_lock_state != 2)
+        ::Sleep(0);
+    }
+  }
+  ::EnterCriticalSection(&fd_lock);
+}
+
+void unlock_fd_table() { ::LeaveCriticalSection(&fd_lock); }
+
+// Shared-description refcounts are bumped/dropped from
+// whichever thread closes or dups a slot; keep the updates
+// atomic so a concurrent close cannot lose one and either
+// leak the description or free it twice.
+int32_t refcount_dec(int *rc) {
+  return ::InterlockedDecrement(reinterpret_cast<volatile int32_t *>(rc));
+}
+void refcount_inc(int *rc) {
+  ::InterlockedIncrement(reinterpret_cast<volatile int32_t *>(rc));
+}
+
 char *cwd_utf8 = nullptr; // normalised '/'-path, no trailing '/'
                           // except root "/"
 char *root_utf8 = nullptr; // chroot root, nullptr = "/" 
@@ -255,13 +293,33 @@ DWORD pipe_heartbeat_thread(void *param) {
   }
 }
 
+int dispose_detached(int fd, FdEntry &e);
+
 int release_slot(int fd) {
-  FdEntry &e = fd_table[fd];
+  // Detach first: the slot number is free for reuse as soon as
+  // this returns (POSIX close semantics), and no other thread
+  // may observe or dispose of the same entry.  Callers that
+  // need to keep a description alive across the owner's close
+  // (the spawn pipe proxy) hold their own dup'd slot; an extra
+  // refcount on the owner's slot cannot do that job, because
+  // the owner's close clears the slot and a later fd_close on
+  // the same number then closes whatever unrelated fd reused
+  // it -- measured as the intermittent whole-process wedge on
+  // repeated Command::output() spawns.
+  lock_fd_table();
+  FdEntry detached = fd_table[fd];
+  clear_entry(fd_table[fd]);
+  unlock_fd_table();
+  return dispose_detached(fd, detached);
+}
+
+// Dispose of an entry already detached from its slot (the
+// number may already have been reused).  Shared by close and
+// by dup2's occupant replacement.
+int dispose_detached(int fd, FdEntry &e) {
   drop_rec_locks(e.path);
-  if (e.refcount != nullptr && --(*e.refcount) > 0) {
-    clear_entry(e);
+  if (e.refcount != nullptr && refcount_dec(e.refcount) > 0)
     return 0;
-  }
   int rc = 0;
   if (e.kind == FdKind::FILE && e.handle != nullptr) {
     HANDLE handle = e.handle;
@@ -289,7 +347,6 @@ int release_slot(int fd) {
   drop_flocks(e.refcount);
   heap_free(e.path);
   heap_free(e.refcount);
-  clear_entry(e);
   return rc;
 }
 
@@ -356,10 +413,25 @@ char *normalise_absolute(const char *joined, int *error) {
 }
 
 int alloc_fd() {
+  lock_fd_table();
+  int fd = -1;
   for (int i = 0; i < MAX_FDS; ++i)
-    if (fd_table[i].kind == FdKind::FREE)
-      return i;
-  return -1;
+    if (fd_table[i].kind == FdKind::FREE) {
+      fd_table[i].kind = FdKind::RESERVED;
+      fd = i;
+      break;
+    }
+  unlock_fd_table();
+  return fd;
+}
+
+// Give back a slot claimed by alloc_fd() when filling it
+// fails, so the reservation does not leak the number.
+void release_reservation(int fd) {
+  lock_fd_table();
+  if (fd_table[fd].kind == FdKind::RESERVED)
+    clear_entry(fd_table[fd]);
+  unlock_fd_table();
 }
 
 char *join_resolve(const char *base, const char *path, int *error) {
@@ -1580,13 +1652,15 @@ IoResult fd_pwrite(int fd, const void *buf, size_t count, int64_t offset) {
 }
 
 int fd_close(int fd) {
-  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE)
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE ||
+      fd_table[fd].kind == FdKind::RESERVED)
     return EBADF;
   return release_slot(fd);
 }
 
 bool fd_is_open(int fd) {
-  return fd >= 0 && fd < MAX_FDS && fd_table[fd].kind != FdKind::FREE;
+  return fd >= 0 && fd < MAX_FDS && fd_table[fd].kind != FdKind::FREE &&
+         fd_table[fd].kind != FdKind::RESERVED;
 }
 bool fd_readable(int fd) {
   return fd_is_open(fd) && fd_table[fd].readable;
@@ -1646,6 +1720,22 @@ ErrorOr<int> fd_dup(int oldfd, int minfd, int exactfd) {
     if (exactfd == oldfd)
       return exactfd;
   }
+  // A fresh description needs its refcount block before the
+  // lock is taken (heap_alloc may block); if another thread
+  // installed one meanwhile, ours is freed unused.
+  int *fresh_rc = nullptr;
+  if (fd_table[oldfd].refcount == nullptr) {
+    fresh_rc = static_cast<int *>(heap_alloc(sizeof(int)));
+    if (fresh_rc == nullptr)
+      return Error(ENOMEM);
+    *fresh_rc = 1;
+  }
+  lock_fd_table();
+  if (!fd_is_open(oldfd)) {
+    unlock_fd_table();
+    heap_free(fresh_rc);
+    return Error(EBADF);
+  }
   int newfd = exactfd;
   if (newfd < 0) {
     for (int i = minfd < 0 ? 0 : minfd; i < MAX_FDS; ++i)
@@ -1653,20 +1743,30 @@ ErrorOr<int> fd_dup(int oldfd, int minfd, int exactfd) {
         newfd = i;
         break;
       }
-    if (newfd < 0)
+    if (newfd < 0) {
+      unlock_fd_table();
+      heap_free(fresh_rc);
       return Error(EMFILE);
+    }
   }
   if (fd_table[oldfd].refcount == nullptr) {
-    auto *rc = static_cast<int *>(heap_alloc(sizeof(int)));
-    if (rc == nullptr)
-      return Error(ENOMEM);
-    *rc = 1;
-    fd_table[oldfd].refcount = rc;
+    fd_table[oldfd].refcount = fresh_rc;
+    fresh_rc = nullptr;
   }
-  if (fd_table[newfd].kind != FdKind::FREE)
-    release_slot(newfd);
+  // Detach any occupant of the target slot and install the
+  // duplicate atomically: releasing the occupant first and
+  // installing afterwards would let a concurrent alloc claim
+  // the number in between.  The occupant is disposed of after
+  // unlocking (dup2 closes the target description).
+  bool has_occupant = fd_table[newfd].kind != FdKind::FREE &&
+                      fd_table[newfd].kind != FdKind::RESERVED;
+  FdEntry occupant = fd_table[newfd];
   fd_table[newfd] = fd_table[oldfd];
-  ++(*fd_table[newfd].refcount);
+  refcount_inc(fd_table[newfd].refcount);
+  unlock_fd_table();
+  heap_free(fresh_rc);
+  if (has_occupant)
+    dispose_detached(newfd, occupant);
   return newfd;
 }
 
@@ -1807,8 +1907,10 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
       alive_path[MAX_PATH_UTF8];
   if (!pipe_path_into(in_path, sizeof(in_path), base, ".in") ||
       !pipe_path_into(out_path, sizeof(out_path), base, ".out") ||
-      !pipe_path_into(alive_path, sizeof(alive_path), base, ".alive"))
+      !pipe_path_into(alive_path, sizeof(alive_path), base, ".alive")) {
+    release_reservation(fd);
     return Error(ENAMETOOLONG);
+  }
   HANDLE in_handle = pipe_open_raw(in_path, GENERIC_READ);
   HANDLE out_handle = pipe_open_raw(out_path, GENERIC_WRITE);
   HANDLE alive_handle = pipe_open_raw(alive_path, GENERIC_WRITE);
@@ -1822,6 +1924,7 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
     if (alive_handle != INVALID_HANDLE_VALUE)
       ::CloseHandle(alive_handle);
     heap_free(copy);
+    release_reservation(fd);
     return Error(EIO);
   }
   clear_entry(fd_table[fd]);
@@ -1878,8 +1981,10 @@ ErrorOr<int> fd_alloc_ext(uintptr_t ext_id, int flags, bool readable,
   if (fd < 0)
     return Error(EMFILE);
   char *copy = path != nullptr ? str_dup(path) : nullptr;
-  if (path != nullptr && copy == nullptr)
+  if (path != nullptr && copy == nullptr) {
+    release_reservation(fd);
     return Error(ENOMEM);
+  }
   clear_entry(fd_table[fd]);
   fd_table[fd].kind = FdKind::EXT;
   fd_table[fd].sock = ext_id;
@@ -1923,8 +2028,10 @@ ErrorOr<int> open_dir_fd(const char *resolved) {
   if (fd < 0)
     return Error(EMFILE);
   char *copy = str_dup(resolved);
-  if (copy == nullptr)
+  if (copy == nullptr) {
+    release_reservation(fd);
     return Error(ENOMEM);
+  }
   clear_entry(fd_table[fd]);
   fd_table[fd].kind = FdKind::DIR;
   fd_table[fd].path = copy;
@@ -1942,13 +2049,17 @@ int detach_dir_fd(int fd, char **path_out) {
     *path_out = str_dup(fd_table[fd].path);
     if (*path_out == nullptr)
       return ENOMEM;
-    --(*fd_table[fd].refcount);
+    refcount_dec(fd_table[fd].refcount);
+    lock_fd_table();
     clear_entry(fd_table[fd]);
+    unlock_fd_table();
     return 0;
   }
   *path_out = fd_table[fd].path;
   heap_free(fd_table[fd].refcount);
+  lock_fd_table();
   clear_entry(fd_table[fd]);
+  unlock_fd_table();
   return 0;
 }
 
@@ -2158,9 +2269,12 @@ int stdio_set_file(int fd, const char *path_utf8, int mode) {
   auto scratch = fd_open_flags(AT_FDCWD_VALUE, path_utf8, flags);
   if (!scratch.has_value())
     return scratch.error();
-  release_slot(fd);
-  fd_table[fd] = fd_table[scratch.value()];
-  clear_entry(fd_table[scratch.value()]);
+  if (scratch.value() != fd) {
+    auto duped = fd_dup(scratch.value(), 0, fd);
+    fd_close(scratch.value());
+    if (!duped.has_value())
+      return duped.error();
+  }
   return 0;
 }
 
@@ -2208,19 +2322,6 @@ ErrorOr<int> fd_open_debug() {
   return fd;
 }
 
-int fd_socket_addref(int fd) {
-  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind != FdKind::SOCKET)
-    return EBADF;
-  if (fd_table[fd].refcount == nullptr) {
-    auto *rc = static_cast<int *>(heap_alloc(sizeof(int)));
-    if (rc == nullptr)
-      return ENOMEM;
-    *rc = 1;
-    fd_table[fd].refcount = rc;
-  }
-  ++(*fd_table[fd].refcount);
-  return 0;
-}
 
 // --- mkfifo / marker files -------------------------------------------
 // A fifo is a marker file (".wince-fifo 1" header) plus a loopback
@@ -3015,10 +3116,12 @@ void *__wince_fd_detach_handle(int fd) {
                            2 /* DUPLICATE_SAME_ACCESS */))
       return nullptr; // descriptor untouched
     drop_rec_locks(e.path);
-    --(*e.refcount);
+    refcount_dec(e.refcount);
     if (__wince_ext_fd_closed != nullptr)
       __wince_ext_fd_closed(fd);
+    lock_fd_table();
     clear_entry(e);
+    unlock_fd_table();
     return dup;
   }
   // Sole owner: hand over the handle itself.  Trash tracking for
@@ -3030,7 +3133,9 @@ void *__wince_fd_detach_handle(int fd) {
   drop_flocks(e.refcount);
   heap_free(e.path);
   heap_free(e.refcount);
+  lock_fd_table();
   clear_entry(e);
+  unlock_fd_table();
   if (__wince_ext_fd_closed != nullptr)
     __wince_ext_fd_closed(fd);
   pending_delete_handle_closed(handle);
@@ -3093,7 +3198,9 @@ uint32_t __wince_fd_detach_socket(int fd) {
   drop_flocks(e.refcount);
   heap_free(e.path);
   heap_free(e.refcount);
+  lock_fd_table();
   clear_entry(e);
+  unlock_fd_table();
   if (__wince_ext_fd_closed != nullptr)
     __wince_ext_fd_closed(fd);
   return sock;

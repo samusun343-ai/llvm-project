@@ -70,6 +70,13 @@ inline constexpr int O_CLOEXEC_V = 0x80000;  // recorded, no exec
 
 enum class FdKind : uint8_t {
   FREE = 0,
+  // Claimed by alloc_fd() under the fd-table lock while the
+  // allocating thread fills the entry in.  Not an open fd:
+  // fd_is_open() is false and I/O on it is EBADF.  Without the
+  // claim, two threads opening concurrently could be handed
+  // the same slot and overwrite each other's entry (handle,
+  // path and refcount), corrupting the heap on close.
+  RESERVED,
   FILE,
   DEBUG_OUT,
   NULL_IN,
@@ -174,12 +181,6 @@ int fd_flock(int fd, int operation);
 // Allocate a fresh DEBUG_OUT fd (spawn descriptor application
 // needs one even when fd 1/2 have been redirected).
 ErrorOr<int> fd_open_debug();
-// Add a reference to a socket fd's description without allocating
-// a new slot: the spawn pipe proxy holds the child's pipe end
-// this way, so the caller's close does not close the socket
-// under it.  The holder releases with fd_close on the same fd
-// number; the slot stays allocated until the last reference.
-int fd_socket_addref(int fd); // 0 or errno
 
 // Socket fds (stage L5 plugs the ws2 side in through weak hooks;
 // a SOCKET fd can only exist when that layer is linked).

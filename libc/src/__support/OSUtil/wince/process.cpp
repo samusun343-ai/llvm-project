@@ -395,10 +395,15 @@ Ws2 *resolve_ws2() {
 // after the last byte is appended; the child copy thread also
 // rewrites <base>.alive once a second so the parent can tell a
 // killed child (no .out.eof will ever come) from a quiet one and
-// still deliver EOF to the parent's reader.  The pipe fd slot is
-// addref'd (fd_socket_addref) so the caller's close of its copy
-// does not close the socket under the proxy; the proxy's final
-// fd_close releases the last reference.
+// still deliver EOF to the parent's reader.  The pipe fd is
+// dup'd for the proxy so the caller's close of its copy does
+// not close the socket under the proxy; the proxy holds
+// its own dup'd slot (start_pipe_proxy) and its final fd_close
+// on that slot releases the last reference.  Holding only an
+// extra refcount on the caller's slot is not enough: the
+// caller's close frees the slot number, and the proxy's later
+// fd_close on that number would close whatever unrelated fd
+// reused it (the intermittent output() spawn wedge).
 
 bool proxy_send_all(Ws2 *ws2, uintptr_t sock, const char *buf, int len) {
   while (len > 0) {
@@ -799,24 +804,30 @@ int start_pipe_proxy(int pipe_fd, char **base_out) {
     proxy_touch(out_path);
     heap_free(out_path);
   }
-  if (fd_socket_addref(pipe_fd) != 0) {
+  // The proxy owns a dup'd slot, not a refcount on the
+  // caller's slot: the caller closes its end right after
+  // spawn (Command::output drops the child ends), freeing
+  // that number for reuse, and the proxy's final fd_close
+  // must not land on the unrelated fd that reused it.
+  auto proxy_fd = fd_dup(pipe_fd, 0, -1);
+  if (!proxy_fd.has_value()) {
     heap_free(base);
-    return EBADF;
+    return proxy_fd.error();
   }
   auto *proxy = static_cast<ParentProxy *>(heap_alloc(sizeof(ParentProxy)));
   if (proxy == nullptr) {
-    fd_close(pipe_fd);
+    fd_close(proxy_fd.value());
     heap_free(base);
     return ENOMEM;
   }
   proxy->ws2 = ws2;
-  proxy->pipe_fd = pipe_fd;
+  proxy->pipe_fd = proxy_fd.value();
   proxy->pipe_sock = sock.value();
   proxy->base = str_dup(base);
   HANDLE thread = ::CreateThread(nullptr, 64 * 1024, &parent_proxy_thread,
                                  proxy, 0, nullptr);
   if (thread == nullptr) {
-    fd_close(pipe_fd);
+    fd_close(proxy_fd.value());
     heap_free(proxy->base);
     heap_free(proxy);
     heap_free(base);
