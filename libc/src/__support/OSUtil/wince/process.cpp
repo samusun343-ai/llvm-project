@@ -759,10 +759,16 @@ DWORD parent_proxy_thread(void *param) {
   DWORD last_eof_check = 0;
   int64_t last_alive_size = -1;
   char buf[4096];
+  int32_t loop_count = 0;
   while (pipe_open || child_open) {
+    if ((++loop_count % 80) == 0)
+      wince_trace("proxy-loop", proxy->pipe_fd,
+                  (pipe_open ? 1 : 0) | (child_open ? 2 : 0));
     bool moved = false;
     if (pipe_open) {
       int n = proxy_recv_poll(ws2, proxy->pipe_sock, buf, sizeof(buf));
+      if (loop_count == 1)
+        wince_trace("proxy-recv-first", proxy->pipe_fd, n);
       if (n > 0) {
         if (proxy_append_handle(in_handle, buf,
                                 static_cast<size_t>(n)))
