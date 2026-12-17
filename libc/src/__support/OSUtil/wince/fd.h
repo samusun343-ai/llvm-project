@@ -178,6 +178,14 @@ int fd_record_lock(int fd, int type, int64_t start, int64_t len);
 // BSD flock: operation is LOCK_SH/EX/UN (|LOCK_NB), values 1/2/8/4.
 int fd_flock(int fd, int operation);
 
+// Opt-in spawn/fd tracing for wedge diagnosis: when the
+// WINCE_TRACE_FILE environment variable names a file, the
+// process layer appends one line per event ("<tick> <event>
+// <a> <b>") with raw handle I/O (no heap, no fd table).
+// Off by default; the fd layer reaches it through a weak
+// reference so file-only programs do not pull process.cpp.
+void wince_trace(const char *event, int32_t a, int32_t b);
+
 // Allocate a fresh DEBUG_OUT fd (spawn descriptor application
 // needs one even when fd 1/2 have been redirected).
 ErrorOr<int> fd_open_debug();

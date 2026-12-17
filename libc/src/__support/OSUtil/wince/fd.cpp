@@ -56,7 +56,16 @@ __attribute__((weak)) int __wince_ext_close(uintptr_t id);
 __attribute__((weak)) void __wince_ext_fd_closed(int fd);
 __attribute__((weak)) int __wince_ext_open_special(const char *resolved,
                                                    int flags, int *error);
+__attribute__((weak)) void __wince_trace(const char *event, int32_t a,
+                                         int32_t b);
 }
+
+namespace {
+void trace_event(const char *event, int32_t a, int32_t b) {
+  if (__wince_trace != nullptr)
+    __wince_trace(event, a, b);
+}
+} // namespace
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -1655,6 +1664,8 @@ int fd_close(int fd) {
   if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE ||
       fd_table[fd].kind == FdKind::RESERVED)
     return EBADF;
+  trace_event("fd-close", fd,
+              static_cast<int32_t>(fd_table[fd].kind));
   return release_slot(fd);
 }
 
@@ -1767,6 +1778,7 @@ ErrorOr<int> fd_dup(int oldfd, int minfd, int exactfd) {
   heap_free(fresh_rc);
   if (has_occupant)
     dispose_detached(newfd, occupant);
+  trace_event("fd-dup", oldfd, newfd);
   return newfd;
 }
 

@@ -95,6 +95,95 @@ char *path_join(const char *dir, const char *name) {
   return out;
 }
 
+// --- opt-in spawn tracing (see fd.h) ------------------------------------
+// Raw handle appends only: no heap, no fd table, so tracing
+// cannot contend with the machinery it observes beyond its
+// own lock.  The path comes from WINCE_TRACE_FILE; unset
+// means off (one getenv on first use, then cached).
+
+CRITICAL_SECTION trace_lock;
+volatile int32_t trace_state = 0; // 0=uninit 1=initing 2=ready
+HANDLE trace_handle = nullptr;    // INVALID_HANDLE_VALUE = off
+
+void trace_lock_acquire() {
+  if (trace_state != 2) {
+    if (::InterlockedCompareExchange(&trace_state, 1, 0) == 0) {
+      ::InitializeCriticalSection(&trace_lock);
+      ::InterlockedExchange(&trace_state, 2);
+    } else {
+      while (trace_state != 2)
+        ::Sleep(0);
+    }
+  }
+  ::EnterCriticalSection(&trace_lock);
+}
+
+void trace_append_int(char *buf, size_t *pos, int64_t v) {
+  char digits[20];
+  int nd = 0;
+  bool neg = v < 0;
+  uint64_t u = neg ? static_cast<uint64_t>(-v) : static_cast<uint64_t>(v);
+  do {
+    digits[nd++] = static_cast<char>('0' + u % 10);
+    u /= 10;
+  } while (u != 0);
+  if (neg)
+    buf[(*pos)++] = '-';
+  while (nd > 0)
+    buf[(*pos)++] = digits[--nd];
+}
+
+} // namespace
+
+extern "C" void __wince_trace(const char *event, int32_t a, int32_t b) {
+  trace_lock_acquire();
+  if (trace_handle == nullptr) {
+    trace_handle = INVALID_HANDLE_VALUE;
+    const char *path = getenv("WINCE_TRACE_FILE");
+    if (path != nullptr && path[0] != '\0') {
+      WCHAR wide[512];
+      size_t n = 0;
+      bool ok = true;
+      for (const char *p = path; *p != '\0'; ++p) {
+        if (n + 1 >= 512 || static_cast<unsigned char>(*p) >= 0x80) {
+          ok = false;
+          break;
+        }
+        wide[n++] = static_cast<WCHAR>(*p == '/' ? '\\' : *p);
+      }
+      wide[n] = 0;
+      if (ok)
+        trace_handle = ::CreateFileW(
+            wide, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_ALWAYS, 0, nullptr);
+    }
+  }
+  if (trace_handle != INVALID_HANDLE_VALUE) {
+    char buf[160];
+    size_t pos = 0;
+    trace_append_int(buf, &pos, ::GetTickCount());
+    buf[pos++] = ' ';
+    for (const char *p = event; *p != '\0' && pos < 120; ++p)
+      buf[pos++] = *p;
+    buf[pos++] = ' ';
+    trace_append_int(buf, &pos, a);
+    buf[pos++] = ' ';
+    trace_append_int(buf, &pos, b);
+    buf[pos++] = '\n';
+    ::SetFilePointer(trace_handle, 0, nullptr, FILE_END);
+    DWORD written = 0;
+    ::WriteFile(trace_handle, buf, static_cast<DWORD>(pos), &written,
+                nullptr);
+    ::FlushFileBuffers(trace_handle);
+  }
+  ::LeaveCriticalSection(&trace_lock);
+}
+
+void wince_trace(const char *event, int32_t a, int32_t b) {
+  __wince_trace(event, a, b);
+}
+namespace {
+
 bool is_absolute(const char *path) {
   return path[0] == '/' || path[0] == '\\';
 }
@@ -656,6 +745,7 @@ DWORD parent_proxy_thread(void *param) {
                                : INVALID_HANDLE_VALUE;
   bool pipe_open = true;  // parent -> child direction live
   bool child_open = true; // child -> parent direction live
+  wince_trace("proxy-thread", proxy->pipe_fd, 0);
   int64_t out_offset = 0;
   DWORD last_alive_tick = ::GetTickCount();
   DWORD last_alive_check = 0;
@@ -671,6 +761,7 @@ DWORD parent_proxy_thread(void *param) {
                                 static_cast<size_t>(n)))
           moved = true;
       } else if (n != -1) {
+        wince_trace("proxy-recv-eof", proxy->pipe_fd, n);
         pipe_open = false;
         if (paths_ok)
           proxy_touch(in_eof);
@@ -680,9 +771,13 @@ DWORD parent_proxy_thread(void *param) {
       size_t n = proxy_tail_handle(out_handle, &out_offset, buf,
                                    sizeof(buf));
       if (n > 0) {
+        wince_trace("proxy-tail", proxy->pipe_fd,
+                    static_cast<int32_t>(n));
         moved = true;
         if (!proxy_send_all(ws2, proxy->pipe_sock, buf,
                             static_cast<int>(n))) {
+          wince_trace("proxy-send-fail", proxy->pipe_fd,
+                      static_cast<int32_t>(n));
           // The application's end is gone; neither direction
           // has a peer any more.
           child_open = false;
@@ -690,6 +785,8 @@ DWORD parent_proxy_thread(void *param) {
         }
       } else if (::GetTickCount() - last_eof_check >= 100 &&
                  proxy_file_exists(out_eof)) {
+        wince_trace("proxy-eof", proxy->pipe_fd,
+                    static_cast<int32_t>(out_offset));
         child_open = false;
         // Deliver EOF to the parent's reader now.  The child
         // fd is closed, so the parent->child direction has no
@@ -718,6 +815,7 @@ DWORD parent_proxy_thread(void *param) {
           last_alive_size = size;
           last_alive_tick = now;
         } else if (now - last_alive_tick > 10000) {
+          wince_trace("proxy-alive-timeout", proxy->pipe_fd, 0);
           child_open = false;
           ws2->shutdown(proxy->pipe_sock, 1); // SD_SEND
           pipe_open = false; // child is gone; stdin has no reader
@@ -741,6 +839,7 @@ DWORD parent_proxy_thread(void *param) {
     proxy_delete(out_eof);
     proxy_delete(alive);
   }
+  wince_trace("proxy-exit", proxy->pipe_fd, 0);
   heap_free(proxy->base);
   heap_free(proxy);
   return 0;
@@ -809,6 +908,7 @@ int start_pipe_proxy(int pipe_fd, char **base_out) {
   // spawn (Command::output drops the child ends), freeing
   // that number for reuse, and the proxy's final fd_close
   // must not land on the unrelated fd that reused it.
+  wince_trace("proxy-start", pipe_fd, 0);
   auto proxy_fd = fd_dup(pipe_fd, 0, -1);
   if (!proxy_fd.has_value()) {
     heap_free(base);
@@ -1266,6 +1366,7 @@ int32_t parent_pid_for_child() { return ensure_self_pid(); }
 // Returns 0 or an errno value.  Socket fds start their proxy here
 // (the proxy thread then waits in accept() until the child runs).
 int describe_fd(int src, int32_t target, DescFd *out) {
+  wince_trace("describe", src, target);
   out->target = target;
   out->flags = 0;
   out->offset = 0;
@@ -1524,6 +1625,7 @@ char *resolve_program(const char *path, const char *spawn_cwd,
 int proc_spawn(int32_t *pid_out, const char *path,
                const SpawnFileActions *actions, const SpawnAttr *attr,
                char *const *argv, char *const *envp, bool search_path) {
+  wince_trace("spawn-begin", 0, 0);
   if (path == nullptr || path[0] == '\0')
     return EINVAL;
   if (actions != nullptr && actions->magic != ACTIONS_MAGIC)
@@ -1891,6 +1993,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
   slot->sid = child_sid;
   unlock_registry();
 
+  wince_trace("spawn-created", pid, 0);
   if (pid_out != nullptr)
     *pid_out = pid;
   return 0;
@@ -1914,6 +2017,7 @@ bool child_exited(Child *child, DWORD *exit_code) {
 } // namespace
 
 int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
+  wince_trace("wait-begin", pid, options);
   constexpr int WNOHANG_V = 1;
   constexpr int WUNTRACED_V = 2;
   constexpr int WCONTINUED_V = 8;
@@ -1985,6 +2089,8 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       exited->pgid = 0;
       exited->sid = 0;
       unlock_registry();
+      wince_trace("wait-reap", reaped_pid,
+                  static_cast<int32_t>(exit_code));
       if (status != nullptr)
         *status = encoded;
       return reaped_pid;
@@ -2310,6 +2416,7 @@ void proc_apply_spawn_descriptor(const char *path) {
     int64_t offset = reader.i64();
     uint32_t port = reader.u32();
     char *fd_path_str = reader.str();
+    wince_trace("desc-fd", target, static_cast<int32_t>(kind));
     if (!reader.ok || target < 0 || target >= MAX_FDS) {
       heap_free(fd_path_str);
       continue;
