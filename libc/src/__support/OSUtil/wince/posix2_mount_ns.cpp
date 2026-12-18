@@ -35,15 +35,15 @@ namespace {
 
 using namespace internal;
 
-constexpr unsigned long MS_RDONLY_V = 1;
-constexpr unsigned long MS_BIND_V = 4096;
-constexpr unsigned long MS_REMOUNT_V = 32;
-constexpr unsigned long MS_PRIVATE_V = 1ul << 18;
-constexpr unsigned long MS_SHARED_V = 1ul << 20;
-constexpr unsigned long MS_SLAVE_V = 1ul << 19;
-constexpr unsigned long MS_REC_V = 16384;
-constexpr int MNT_DETACH_V = 2;
-constexpr int MNT_FORCE_V = 1;
+[[maybe_unused]] constexpr unsigned long MS_RDONLY_V = 1;
+[[maybe_unused]] constexpr unsigned long MS_BIND_V = 4096;
+[[maybe_unused]] constexpr unsigned long MS_REMOUNT_V = 32;
+[[maybe_unused]] constexpr unsigned long MS_PRIVATE_V = 1ul << 18;
+[[maybe_unused]] constexpr unsigned long MS_SHARED_V = 1ul << 20;
+[[maybe_unused]] constexpr unsigned long MS_SLAVE_V = 1ul << 19;
+[[maybe_unused]] constexpr unsigned long MS_REC_V = 16384;
+[[maybe_unused]] constexpr int MNT_DETACH_V = 2;
+[[maybe_unused]] constexpr int MNT_FORCE_V = 1;
 
 struct Mount {
   char *target = nullptr; // resolved mountpoint
@@ -383,13 +383,13 @@ int umount2_impl(const char *target, int flags) {
 // --- namespaces --------------------------------------------------------------
 
 namespace {
-constexpr int CLONE_NEWNS_V = 0x00020000;
-constexpr int CLONE_NEWUTS_V = 0x04000000;
-constexpr int CLONE_NEWIPC_V = 0x08000000;
-constexpr int CLONE_NEWUSER_V = 0x10000000;
-constexpr int CLONE_NEWPID_V = 0x20000000;
-constexpr int CLONE_NEWNET_V = 0x40000000;
-constexpr int CLONE_NEWCGROUP_V = 0x02000000;
+[[maybe_unused]] constexpr int CLONE_NEWNS_V = 0x00020000;
+[[maybe_unused]] constexpr int CLONE_NEWUTS_V = 0x04000000;
+[[maybe_unused]] constexpr int CLONE_NEWIPC_V = 0x08000000;
+[[maybe_unused]] constexpr int CLONE_NEWUSER_V = 0x10000000;
+[[maybe_unused]] constexpr int CLONE_NEWPID_V = 0x20000000;
+[[maybe_unused]] constexpr int CLONE_NEWNET_V = 0x40000000;
+[[maybe_unused]] constexpr int CLONE_NEWCGROUP_V = 0x02000000;
 
 char ns_hostname[65] = {};
 bool ns_hostname_set = false;

@@ -65,14 +65,14 @@ SeccompFilter *seccomp_filters = nullptr;
 bool seccomp_strict = false;
 bool no_new_privs_state = false;
 
-constexpr uint32_t SECCOMP_RET_KILL_PROCESS_V = 0x80000000u;
-constexpr uint32_t SECCOMP_RET_KILL_THREAD_V = 0x00000000u;
-constexpr uint32_t SECCOMP_RET_TRAP_V = 0x00030000u;
-constexpr uint32_t SECCOMP_RET_ERRNO_V = 0x00050000u;
-constexpr uint32_t SECCOMP_RET_USER_NOTIF_V = 0x7fc00000u;
-constexpr uint32_t SECCOMP_RET_TRACE_V = 0x7ff00000u;
-constexpr uint32_t SECCOMP_RET_LOG_V = 0x7ffc0000u;
-constexpr uint32_t SECCOMP_RET_ALLOW_V = 0x7fff0000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_KILL_PROCESS_V = 0x80000000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_KILL_THREAD_V = 0x00000000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_TRAP_V = 0x00030000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_ERRNO_V = 0x00050000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_USER_NOTIF_V = 0x7fc00000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_TRACE_V = 0x7ff00000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_LOG_V = 0x7ffc0000u;
+[[maybe_unused]] constexpr uint32_t SECCOMP_RET_ALLOW_V = 0x7fff0000u;
 
 } // namespace
 
@@ -164,11 +164,11 @@ struct LandlockRuleset {
 LandlockRule *landlock_enforced = nullptr;
 uint64_t landlock_handled = 0;
 
-constexpr uint64_t LL_EXECUTE = 1ull << 0;
-constexpr uint64_t LL_WRITE_FILE = 1ull << 1;
-constexpr uint64_t LL_READ_FILE = 1ull << 2;
-constexpr uint64_t LL_READ_DIR = 1ull << 3;
-constexpr uint64_t LL_TRUNCATE = 1ull << 13;
+[[maybe_unused]] constexpr uint64_t LL_EXECUTE = 1ull << 0;
+[[maybe_unused]] constexpr uint64_t LL_WRITE_FILE = 1ull << 1;
+[[maybe_unused]] constexpr uint64_t LL_READ_FILE = 1ull << 2;
+[[maybe_unused]] constexpr uint64_t LL_READ_DIR = 1ull << 3;
+[[maybe_unused]] constexpr uint64_t LL_TRUNCATE = 1ull << 13;
 
 bool path_under(const char *path, const char *prefix) {
   size_t n = str_len(prefix);
@@ -280,17 +280,17 @@ int landlock_restrict_self_impl(int ruleset_fd, uint32_t flags) {
 
 namespace {
 
-constexpr uint64_t FAN_ACCESS_V = 0x00000001;
-constexpr uint64_t FAN_MODIFY_V = 0x00000002;
-constexpr uint64_t FAN_CLOSE_WRITE_V = 0x00000008;
-constexpr uint64_t FAN_CLOSE_NOWRITE_V = 0x00000010;
-constexpr uint64_t FAN_OPEN_V = 0x00000020;
-constexpr uint64_t FAN_Q_OVERFLOW_V = 0x00004000;
-constexpr uint64_t FAN_OPEN_PERM_V = 0x00010000;
-constexpr uint64_t FAN_ACCESS_PERM_V = 0x00020000;
-constexpr uint64_t FAN_ONDIR_V = 0x40000000;
-constexpr uint64_t FAN_EVENT_ON_CHILD_V = 0x08000000;
-constexpr uint64_t FAN_PERM_MASK = FAN_OPEN_PERM_V | FAN_ACCESS_PERM_V;
+[[maybe_unused]] constexpr uint64_t FAN_ACCESS_V = 0x00000001;
+[[maybe_unused]] constexpr uint64_t FAN_MODIFY_V = 0x00000002;
+[[maybe_unused]] constexpr uint64_t FAN_CLOSE_WRITE_V = 0x00000008;
+[[maybe_unused]] constexpr uint64_t FAN_CLOSE_NOWRITE_V = 0x00000010;
+[[maybe_unused]] constexpr uint64_t FAN_OPEN_V = 0x00000020;
+[[maybe_unused]] constexpr uint64_t FAN_Q_OVERFLOW_V = 0x00004000;
+[[maybe_unused]] constexpr uint64_t FAN_OPEN_PERM_V = 0x00010000;
+[[maybe_unused]] constexpr uint64_t FAN_ACCESS_PERM_V = 0x00020000;
+[[maybe_unused]] constexpr uint64_t FAN_ONDIR_V = 0x40000000;
+[[maybe_unused]] constexpr uint64_t FAN_EVENT_ON_CHILD_V = 0x08000000;
+[[maybe_unused]] constexpr uint64_t FAN_PERM_MASK = FAN_OPEN_PERM_V | FAN_ACCESS_PERM_V;
 
 struct FanMark {
   char *path = nullptr;

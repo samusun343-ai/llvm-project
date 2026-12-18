@@ -120,12 +120,12 @@ void str_copy(char *dst, const char *src, size_t cap) {
     dst[i] = '\0';
 }
 
-constexpr int O_NOCTTY_V = 0x100;
-constexpr int AF_UNIX_V = 1;
-constexpr int SOCK_STREAM_V = 1;
-constexpr int SIGALRM_V = 14;
-constexpr int SIGCHLD_V = 17;
-constexpr int SIGKILL_V = 9;
+[[maybe_unused]] constexpr int O_NOCTTY_V = 0x100;
+[[maybe_unused]] constexpr int AF_UNIX_V = 1;
+[[maybe_unused]] constexpr int SOCK_STREAM_V = 1;
+[[maybe_unused]] constexpr int SIGALRM_V = 14;
+[[maybe_unused]] constexpr int SIGCHLD_V = 17;
+[[maybe_unused]] constexpr int SIGKILL_V = 9;
 
 // --- EXT object registry --------------------------------------------
 // One table for every EXT fd kind.  Objects are referenced by id
@@ -223,7 +223,7 @@ struct ExtObject {
   int pair_fd = -1; // socketpair end carrying the byte stream
 };
 
-constexpr int MAX_EXT_OBJECTS = 256;
+[[maybe_unused]] constexpr int MAX_EXT_OBJECTS = 256;
 ExtObject *ext_objects[MAX_EXT_OBJECTS];
 CRITICAL_SECTION ext_lock;
 volatile int32_t ext_lock_state = 0;
@@ -1016,12 +1016,12 @@ int ext_ready(ExtObject *obj, int want) {
 // --- epoll ------------------------------------------------------------------
 
 namespace {
-constexpr uint32_t EPOLLIN_V = 0x1;
-constexpr uint32_t EPOLLOUT_V = 0x4;
-constexpr uint32_t EPOLLERR_V = 0x8;
-constexpr uint32_t EPOLLHUP_V = 0x10;
-constexpr uint32_t EPOLLONESHOT_V = 0x40000000u;
-constexpr uint32_t EPOLLET_V = 0x80000000u;
+[[maybe_unused]] constexpr uint32_t EPOLLIN_V = 0x1;
+[[maybe_unused]] constexpr uint32_t EPOLLOUT_V = 0x4;
+[[maybe_unused]] constexpr uint32_t EPOLLERR_V = 0x8;
+[[maybe_unused]] constexpr uint32_t EPOLLHUP_V = 0x10;
+[[maybe_unused]] constexpr uint32_t EPOLLONESHOT_V = 0x40000000u;
+[[maybe_unused]] constexpr uint32_t EPOLLET_V = 0x80000000u;
 } // namespace
 
 int epoll_create_impl(int flags) {
@@ -1276,14 +1276,14 @@ int signalfd_impl(int fd, const SigSet *mask, int flags) {
 // missed; that is the stated limit (no FS notification source).
 
 namespace {
-constexpr uint32_t IN_MODIFY_V = 0x2;
-constexpr uint32_t IN_ATTRIB_V = 0x4;
-constexpr uint32_t IN_CREATE_V = 0x100;
-constexpr uint32_t IN_DELETE_V = 0x200;
-constexpr uint32_t IN_DELETE_SELF_V = 0x400;
-constexpr uint32_t IN_ISDIR_V = 0x40000000u;
-constexpr uint32_t IN_ONESHOT_V = 0x80000000u;
-constexpr uint32_t IN_ALL_EVENTS_V = 0xfff;
+[[maybe_unused]] constexpr uint32_t IN_MODIFY_V = 0x2;
+[[maybe_unused]] constexpr uint32_t IN_ATTRIB_V = 0x4;
+[[maybe_unused]] constexpr uint32_t IN_CREATE_V = 0x100;
+[[maybe_unused]] constexpr uint32_t IN_DELETE_V = 0x200;
+[[maybe_unused]] constexpr uint32_t IN_DELETE_SELF_V = 0x400;
+[[maybe_unused]] constexpr uint32_t IN_ISDIR_V = 0x40000000u;
+[[maybe_unused]] constexpr uint32_t IN_ONESHOT_V = 0x80000000u;
+[[maybe_unused]] constexpr uint32_t IN_ALL_EVENTS_V = 0xfff;
 
 void inotify_queue(ExtObject *obj, int wd, uint32_t mask, const char *name) {
   if (obj->queue_count >= 64)
@@ -1825,7 +1825,7 @@ namespace ext {
 // keeps the estimate exact for post/wait through this layer).
 
 namespace {
-constexpr uintptr_t SEM_MAGIC = 0x53454d31; // "SEM1"
+[[maybe_unused]] constexpr uintptr_t SEM_MAGIC = 0x53454d31; // "SEM1"
 struct SemStorage {
   uintptr_t handle;
   uintptr_t magic;

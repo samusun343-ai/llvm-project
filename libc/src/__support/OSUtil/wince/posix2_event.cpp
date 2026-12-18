@@ -63,33 +63,33 @@ void notify_sigev(int kind, int sig, void (*fn)(void *), void *arg) {
 
 // --- kqueue ------------------------------------------------------------------
 
-constexpr int16_t EVFILT_READ_V = -1;
-constexpr int16_t EVFILT_WRITE_V = -2;
-constexpr int16_t EVFILT_VNODE_V = -4;
-constexpr int16_t EVFILT_PROC_V = -5;
-constexpr int16_t EVFILT_SIGNAL_V = -6;
-constexpr int16_t EVFILT_TIMER_V = -7;
-constexpr int16_t EVFILT_USER_V = -10;
-constexpr uint16_t EV_ADD_V = 0x0001;
-constexpr uint16_t EV_DELETE_V = 0x0002;
-constexpr uint16_t EV_ENABLE_V = 0x0004;
-constexpr uint16_t EV_DISABLE_V = 0x0008;
-constexpr uint16_t EV_ONESHOT_V = 0x0010;
-constexpr uint16_t EV_CLEAR_V = 0x0020;
-constexpr uint16_t EV_RECEIPT_V = 0x0040;
-constexpr uint16_t EV_DISPATCH_V = 0x0080;
-constexpr uint16_t EV_EOF_V = 0x8000;
-constexpr uint16_t EV_ERROR_V = 0x4000;
-constexpr uint32_t NOTE_TRIGGER_V = 0x01000000;
-constexpr uint32_t NOTE_EXIT_V = 0x80000000;
-constexpr uint32_t NOTE_WRITE_V = 0x00000002;
-constexpr uint32_t NOTE_EXTEND_V = 0x00000004;
-constexpr uint32_t NOTE_ATTRIB_V = 0x00000008;
-constexpr uint32_t NOTE_DELETE_V = 0x00000001;
-constexpr uint32_t NOTE_SECONDS_V = 0x00000001;
-constexpr uint32_t NOTE_USECONDS_V = 0x00000002;
-constexpr uint32_t NOTE_NSECONDS_V = 0x00000004;
-constexpr uint32_t NOTE_ABSOLUTE_V = 0x00000008;
+[[maybe_unused]] constexpr int16_t EVFILT_READ_V = -1;
+[[maybe_unused]] constexpr int16_t EVFILT_WRITE_V = -2;
+[[maybe_unused]] constexpr int16_t EVFILT_VNODE_V = -4;
+[[maybe_unused]] constexpr int16_t EVFILT_PROC_V = -5;
+[[maybe_unused]] constexpr int16_t EVFILT_SIGNAL_V = -6;
+[[maybe_unused]] constexpr int16_t EVFILT_TIMER_V = -7;
+[[maybe_unused]] constexpr int16_t EVFILT_USER_V = -10;
+[[maybe_unused]] constexpr uint16_t EV_ADD_V = 0x0001;
+[[maybe_unused]] constexpr uint16_t EV_DELETE_V = 0x0002;
+[[maybe_unused]] constexpr uint16_t EV_ENABLE_V = 0x0004;
+[[maybe_unused]] constexpr uint16_t EV_DISABLE_V = 0x0008;
+[[maybe_unused]] constexpr uint16_t EV_ONESHOT_V = 0x0010;
+[[maybe_unused]] constexpr uint16_t EV_CLEAR_V = 0x0020;
+[[maybe_unused]] constexpr uint16_t EV_RECEIPT_V = 0x0040;
+[[maybe_unused]] constexpr uint16_t EV_DISPATCH_V = 0x0080;
+[[maybe_unused]] constexpr uint16_t EV_EOF_V = 0x8000;
+[[maybe_unused]] constexpr uint16_t EV_ERROR_V = 0x4000;
+[[maybe_unused]] constexpr uint32_t NOTE_TRIGGER_V = 0x01000000;
+[[maybe_unused]] constexpr uint32_t NOTE_EXIT_V = 0x80000000;
+[[maybe_unused]] constexpr uint32_t NOTE_WRITE_V = 0x00000002;
+[[maybe_unused]] constexpr uint32_t NOTE_EXTEND_V = 0x00000004;
+[[maybe_unused]] constexpr uint32_t NOTE_ATTRIB_V = 0x00000008;
+[[maybe_unused]] constexpr uint32_t NOTE_DELETE_V = 0x00000001;
+[[maybe_unused]] constexpr uint32_t NOTE_SECONDS_V = 0x00000001;
+[[maybe_unused]] constexpr uint32_t NOTE_USECONDS_V = 0x00000002;
+[[maybe_unused]] constexpr uint32_t NOTE_NSECONDS_V = 0x00000004;
+[[maybe_unused]] constexpr uint32_t NOTE_ABSOLUTE_V = 0x00000008;
 
 struct KReg {
   uintptr_t ident = 0;
@@ -408,8 +408,8 @@ int kevent_impl(int kq_fd, const KEvent *changelist, int nchanges,
 
 namespace {
 
-constexpr long MQ_MAXMSG_CAP = 1024;
-constexpr long MQ_MSGSIZE_CAP = 65536;
+[[maybe_unused]] constexpr long MQ_MAXMSG_CAP = 1024;
+[[maybe_unused]] constexpr long MQ_MSGSIZE_CAP = 65536;
 
 struct MqRecord {
   unsigned prio = 0;

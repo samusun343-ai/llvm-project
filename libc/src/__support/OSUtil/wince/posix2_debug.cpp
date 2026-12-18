@@ -47,13 +47,13 @@ namespace {
 
 using namespace internal;
 
-constexpr int SIGCONT_V = 18;
-constexpr int SIGSTOP_V = 19;
-constexpr int SIGTSTP_V = 20;
-constexpr int SIGTTIN_V = 21;
-constexpr int SIGTTOU_V = 22;
-constexpr int SIGTRAP_V = 5;
-constexpr int SIGKILL_V = 9;
+[[maybe_unused]] constexpr int SIGCONT_V = 18;
+[[maybe_unused]] constexpr int SIGSTOP_V = 19;
+[[maybe_unused]] constexpr int SIGTSTP_V = 20;
+[[maybe_unused]] constexpr int SIGTTIN_V = 21;
+[[maybe_unused]] constexpr int SIGTTOU_V = 22;
+[[maybe_unused]] constexpr int SIGTRAP_V = 5;
+[[maybe_unused]] constexpr int SIGKILL_V = 9;
 
 bool is_stop_sig(int sig) {
   return sig == SIGSTOP_V || sig == SIGTSTP_V || sig == SIGTTIN_V ||
@@ -406,23 +406,23 @@ int job_event(int32_t pid, int *sig_out, bool consume) {
 // Request numbers are the Linux ARM ones published in sys/ptrace.h.
 
 namespace {
-constexpr int PTRACE_TRACEME_V = 0;
-constexpr int PTRACE_PEEKTEXT_V = 1;
-constexpr int PTRACE_PEEKDATA_V = 2;
-constexpr int PTRACE_PEEKUSER_V = 3;
-constexpr int PTRACE_POKETEXT_V = 4;
-constexpr int PTRACE_POKEDATA_V = 5;
-constexpr int PTRACE_POKEUSER_V = 6;
-constexpr int PTRACE_CONT_V = 7;
-constexpr int PTRACE_KILL_V = 8;
-constexpr int PTRACE_SINGLESTEP_V = 9;
-constexpr int PTRACE_GETREGS_V = 12;
-constexpr int PTRACE_SETREGS_V = 13;
-constexpr int PTRACE_ATTACH_V = 16;
-constexpr int PTRACE_DETACH_V = 17;
-constexpr int PTRACE_SYSCALL_V = 24;
-constexpr int PTRACE_SEIZE_V = 0x4206;
-constexpr int PTRACE_INTERRUPT_V = 0x4207;
+[[maybe_unused]] constexpr int PTRACE_TRACEME_V = 0;
+[[maybe_unused]] constexpr int PTRACE_PEEKTEXT_V = 1;
+[[maybe_unused]] constexpr int PTRACE_PEEKDATA_V = 2;
+[[maybe_unused]] constexpr int PTRACE_PEEKUSER_V = 3;
+[[maybe_unused]] constexpr int PTRACE_POKETEXT_V = 4;
+[[maybe_unused]] constexpr int PTRACE_POKEDATA_V = 5;
+[[maybe_unused]] constexpr int PTRACE_POKEUSER_V = 6;
+[[maybe_unused]] constexpr int PTRACE_CONT_V = 7;
+[[maybe_unused]] constexpr int PTRACE_KILL_V = 8;
+[[maybe_unused]] constexpr int PTRACE_SINGLESTEP_V = 9;
+[[maybe_unused]] constexpr int PTRACE_GETREGS_V = 12;
+[[maybe_unused]] constexpr int PTRACE_SETREGS_V = 13;
+[[maybe_unused]] constexpr int PTRACE_ATTACH_V = 16;
+[[maybe_unused]] constexpr int PTRACE_DETACH_V = 17;
+[[maybe_unused]] constexpr int PTRACE_SYSCALL_V = 24;
+[[maybe_unused]] constexpr int PTRACE_SEIZE_V = 0x4206;
+[[maybe_unused]] constexpr int PTRACE_INTERRUPT_V = 0x4207;
 
 int ptrace_command(int32_t pid, const char *cmd, char *resp, size_t cap) {
   remove_named(pid, "pt_resp");

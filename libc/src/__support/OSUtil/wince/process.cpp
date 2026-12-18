@@ -283,7 +283,7 @@ void unlock_registry() { ::LeaveCriticalSection(&registry_lock); }
 
 // --- child registry -------------------------------------------------------
 
-constexpr int MAX_CHILDREN = 64;
+[[maybe_unused]] constexpr int MAX_CHILDREN = 64;
 
 struct Child {
   int32_t pid = 0; // 0 = free slot
@@ -796,7 +796,7 @@ struct ParentProxy {
 
 // Registry of live proxies, keyed by base path, so
 // proc_spawn can attach the child handle after creation.
-constexpr int MAX_PARENT_PROXIES = 128;
+[[maybe_unused]] constexpr int MAX_PARENT_PROXIES = 128;
 ParentProxy *parent_proxies[MAX_PARENT_PROXIES];
 CRITICAL_SECTION proxy_registry_lock;
 volatile int32_t proxy_registry_state = 0;
@@ -1395,7 +1395,7 @@ int spawnattr_setsigmask(SpawnAttr *attr, const void *sigset) {
 
 // --- file actions ---------------------------------------------------------
 
-constexpr uint32_t ACTIONS_MAGIC = 0x57535041u; // 'WSPA'
+[[maybe_unused]] constexpr uint32_t ACTIONS_MAGIC = 0x57535041u; // 'WSPA'
 
 int spawn_actions_init(SpawnFileActions *actions) {
   if (actions == nullptr)
@@ -1500,14 +1500,14 @@ int spawn_actions_addchdir(SpawnFileActions *actions, const char *path) {
 // installed child fd (port = source target; shares the open
 // file description, which is what 2>&1 means)
 
-constexpr uint32_t DESC_CLOSE = 0;
-constexpr uint32_t DESC_NULL = 1;
-constexpr uint32_t DESC_DEBUG = 2;
-constexpr uint32_t DESC_FILE = 3;
-constexpr uint32_t DESC_TCP = 4;
-constexpr uint32_t DESC_DIR = 5;
-constexpr uint32_t DESC_DUP_OF = 6;
-constexpr uint32_t DESC_CONSOLE = 7; // port = codepage
+[[maybe_unused]] constexpr uint32_t DESC_CLOSE = 0;
+[[maybe_unused]] constexpr uint32_t DESC_NULL = 1;
+[[maybe_unused]] constexpr uint32_t DESC_DEBUG = 2;
+[[maybe_unused]] constexpr uint32_t DESC_FILE = 3;
+[[maybe_unused]] constexpr uint32_t DESC_TCP = 4;
+[[maybe_unused]] constexpr uint32_t DESC_DIR = 5;
+[[maybe_unused]] constexpr uint32_t DESC_DUP_OF = 6;
+[[maybe_unused]] constexpr uint32_t DESC_CONSOLE = 7; // port = codepage
 
 struct DescFd {
   int32_t target;
@@ -3248,9 +3248,9 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
 
 namespace {
 
-constexpr int SIGKILL_V = 9;
-constexpr int SIGTERM_V = 15;
-constexpr int NSIG_V = 32;
+[[maybe_unused]] constexpr int SIGKILL_V = 9;
+[[maybe_unused]] constexpr int SIGTERM_V = 15;
+[[maybe_unused]] constexpr int NSIG_V = 32;
 
 int kill_child(Child *child, int sig) {
   DWORD exit_code = 0;

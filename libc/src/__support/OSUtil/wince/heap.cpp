@@ -39,12 +39,12 @@ namespace LIBC_NAMESPACE_DECL {
 namespace wince {
 namespace {
 
-constexpr size_t ARENA_SIZE = 256u * 1024u;
-constexpr size_t LARGE_THRESHOLD = 64u * 1024u;
-constexpr size_t MIN_BLOCK = 32u;
-constexpr size_t FLAG_USED = 1u;
-constexpr size_t FLAG_LARGE = 2u;
-constexpr size_t SIZE_MASK = ~static_cast<size_t>(7u);
+[[maybe_unused]] constexpr size_t ARENA_SIZE = 256u * 1024u;
+[[maybe_unused]] constexpr size_t LARGE_THRESHOLD = 64u * 1024u;
+[[maybe_unused]] constexpr size_t MIN_BLOCK = 32u;
+[[maybe_unused]] constexpr size_t FLAG_USED = 1u;
+[[maybe_unused]] constexpr size_t FLAG_LARGE = 2u;
+[[maybe_unused]] constexpr size_t SIZE_MASK = ~static_cast<size_t>(7u);
 
 struct Arena {
   Arena *next;

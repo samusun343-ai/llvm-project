@@ -68,14 +68,14 @@ char *str_dup(const char *s) {
 }
 
 // S_IF* values (public sys/stat.h macros, libc-min identical).
-constexpr uint32_t S_IFDIR_V = 0040000;
-constexpr uint32_t S_IFREG_V = 0100000;
-constexpr uint32_t S_IFCHR_V = 0020000;
-constexpr uint32_t S_IFIFO_V = 0010000;
-constexpr uint32_t S_IFSOCK_V = 0140000;
+[[maybe_unused]] constexpr uint32_t S_IFDIR_V = 0040000;
+[[maybe_unused]] constexpr uint32_t S_IFREG_V = 0100000;
+[[maybe_unused]] constexpr uint32_t S_IFCHR_V = 0020000;
+[[maybe_unused]] constexpr uint32_t S_IFIFO_V = 0010000;
+[[maybe_unused]] constexpr uint32_t S_IFSOCK_V = 0140000;
 
 // FILETIME (100ns since 1601) <-> unix timespec parts.
-constexpr int64_t FILETIME_EPOCH_OFFSET_100NS = 116444736000000000LL;
+[[maybe_unused]] constexpr int64_t FILETIME_EPOCH_OFFSET_100NS = 116444736000000000LL;
 
 void filetime_to_parts(WINCE_FILETIME ft, int64_t *sec, int32_t *nsec) {
   int64_t v = (static_cast<int64_t>(ft.high) << 32) | ft.low;
@@ -983,8 +983,8 @@ int dl_addr(const void *addr, DlAddrResult *out) {
 
 namespace {
 
-constexpr int32_t UTIME_NOW_V = (1 << 30) - 1;
-constexpr int32_t UTIME_OMIT_V = (1 << 30) - 2;
+[[maybe_unused]] constexpr int32_t UTIME_NOW_V = (1 << 30) - 1;
+[[maybe_unused]] constexpr int32_t UTIME_OMIT_V = (1 << 30) - 2;
 
 int set_times_handle(HANDLE h, const TimeSpecPair *times) {
   WINCE_FILETIME cur_access{0, 0}, cur_write{0, 0};
@@ -1147,15 +1147,15 @@ ErrorOr<char *> realpath_resolved(const char *path) {
 
 namespace {
 
-constexpr int MAX_MAPPINGS = 64;
+[[maybe_unused]] constexpr int MAX_MAPPINGS = 64;
 // Public PROT_*/MAP_* values (wince/sys-mman-macros.h).
-constexpr int PROT_READ_V = 0x1;
-constexpr int PROT_WRITE_V = 0x2;
-constexpr int PROT_EXEC_V = 0x4;
-constexpr int MAP_SHARED_V = 0x01;
-constexpr int MAP_PRIVATE_V = 0x02;
-constexpr int MAP_FIXED_V = 0x10;
-constexpr int MAP_ANONYMOUS_V = 0x20;
+[[maybe_unused]] constexpr int PROT_READ_V = 0x1;
+[[maybe_unused]] constexpr int PROT_WRITE_V = 0x2;
+[[maybe_unused]] constexpr int PROT_EXEC_V = 0x4;
+[[maybe_unused]] constexpr int MAP_SHARED_V = 0x01;
+[[maybe_unused]] constexpr int MAP_PRIVATE_V = 0x02;
+[[maybe_unused]] constexpr int MAP_FIXED_V = 0x10;
+[[maybe_unused]] constexpr int MAP_ANONYMOUS_V = 0x20;
 
 struct Mapping {
   bool used = false;

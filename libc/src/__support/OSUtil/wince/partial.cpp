@@ -222,7 +222,7 @@ int chown_check(int32_t uid, int32_t gid) {
 // CPU0 FSIZE1 DATA2 STACK3 CORE4 RSS5 NPROC6 NOFILE7 MEMLOCK8
 // AS9 LOCKS10 SIGPENDING11 MSGQUEUE12 NICE13 RTPRIO14 RTTIME15.
 namespace {
-constexpr uint64_t RLIM_INF = ~0ULL;
+[[maybe_unused]] constexpr uint64_t RLIM_INF = ~0ULL;
 ext::RLimit rlimits_state[16] = {
     {RLIM_INF, RLIM_INF}, {RLIM_INF, RLIM_INF}, {RLIM_INF, RLIM_INF},
     {8ULL << 20, 8ULL << 20}, {RLIM_INF, RLIM_INF}, {RLIM_INF, RLIM_INF},

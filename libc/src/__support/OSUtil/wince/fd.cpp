@@ -229,7 +229,7 @@ void clear_entry(FdEntry &e) {
 // shared refcount block, allocated on first flock so dup shares).
 // Cross-process exclusion is NOT provided: the device LockFileEx
 // entry point exists but its semantics are unmeasured.
-constexpr int MAX_LOCKS = 64;
+[[maybe_unused]] constexpr int MAX_LOCKS = 64;
 struct RecLock {
   char *path = nullptr;
   int type = 0;
@@ -2605,7 +2605,7 @@ struct FifoHeld {
   uintptr_t held = ~uintptr_t(0);
   volatile int32_t connected = 0;
 };
-constexpr int MAX_FIFO_HELD = 64;
+[[maybe_unused]] constexpr int MAX_FIFO_HELD = 64;
 FifoHeld fifo_held[MAX_FIFO_HELD];
 
 FifoHeld *fifo_held_register(uintptr_t returned, uintptr_t held) {

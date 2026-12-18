@@ -123,7 +123,7 @@ bool file_exists(const char *path) {
 
 // --- registry ---------------------------------------------------------------
 
-constexpr int MAX_OBJECTS = 512;
+[[maybe_unused]] constexpr int MAX_OBJECTS = 512;
 Object *objects[MAX_OBJECTS];
 CRITICAL_SECTION registry_lock;
 volatile int32_t registry_lock_state = 0;

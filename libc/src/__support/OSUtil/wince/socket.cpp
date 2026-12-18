@@ -265,7 +265,7 @@ static int alloc_socket_fd(WINCE_SOCKET s, int nonblock) {
   return fd.value();
 }
 
-constexpr int SOCK_STATE_MAX = 1024;
+[[maybe_unused]] constexpr int SOCK_STATE_MAX = 1024;
 struct ScmBatch {
   int fds[16];
   int count = 0;
@@ -1460,11 +1460,11 @@ static ssize_t iov_total(const struct iovec *iov, size_t iovcnt) {
 }
 
 namespace {
-constexpr size_t CMSG_ALIGN_V(size_t len) {
+[[maybe_unused]] constexpr size_t CMSG_ALIGN_V(size_t len) {
   return (len + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1);
 }
-constexpr int SCM_RIGHTS_V = 1;
-constexpr int SCM_CREDENTIALS_V = 2;
+[[maybe_unused]] constexpr int SCM_RIGHTS_V = 1;
+[[maybe_unused]] constexpr int SCM_CREDENTIALS_V = 2;
 } // namespace
 
 ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {

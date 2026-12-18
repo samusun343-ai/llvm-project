@@ -183,9 +183,9 @@ uint32_t classic_bpf_run(const SockFilter *prog, unsigned len,
 
 namespace {
 
-constexpr int BPF_MAP_TYPE_HASH_V = 1;
-constexpr int BPF_MAP_TYPE_ARRAY_V = 2;
-constexpr int BPF_MAP_TYPE_PERCPU_ARRAY_V = 6;
+[[maybe_unused]] constexpr int BPF_MAP_TYPE_HASH_V = 1;
+[[maybe_unused]] constexpr int BPF_MAP_TYPE_ARRAY_V = 2;
+[[maybe_unused]] constexpr int BPF_MAP_TYPE_PERCPU_ARRAY_V = 6;
 
 struct BpfEntry {
   unsigned char *key = nullptr;
@@ -759,9 +759,9 @@ int bpf_impl(int cmd, void *attr, unsigned size, int *error) {
 
 namespace {
 
-constexpr unsigned IORING_SETUP_SQPOLL_V = 2;
-constexpr unsigned IORING_ENTER_GETEVENTS_V = 1;
-constexpr unsigned IORING_ENTER_SQ_WAKEUP_V = 2;
+[[maybe_unused]] constexpr unsigned IORING_SETUP_SQPOLL_V = 2;
+[[maybe_unused]] constexpr unsigned IORING_ENTER_GETEVENTS_V = 1;
+[[maybe_unused]] constexpr unsigned IORING_ENTER_SQ_WAKEUP_V = 2;
 
 struct Uring {
   unsigned entries = 0;
@@ -781,15 +781,15 @@ struct Uring {
 };
 
 // Ring field offsets (io_uring_params sq_off/cq_off values).
-constexpr size_t RING_HEAD = 0;
-constexpr size_t RING_TAIL = 4;
-constexpr size_t RING_MASK = 8;
-constexpr size_t RING_ENTRIES = 12;
-constexpr size_t RING_FLAGS = 16;
-constexpr size_t RING_DROPPED = 20;
-constexpr size_t RING_ARRAY = 24; // SQ array / CQ overflow slot reuse
-constexpr size_t CQ_OVERFLOW = 16;
-constexpr size_t CQ_CQES = 24;
+[[maybe_unused]] constexpr size_t RING_HEAD = 0;
+[[maybe_unused]] constexpr size_t RING_TAIL = 4;
+[[maybe_unused]] constexpr size_t RING_MASK = 8;
+[[maybe_unused]] constexpr size_t RING_ENTRIES = 12;
+[[maybe_unused]] constexpr size_t RING_FLAGS = 16;
+[[maybe_unused]] constexpr size_t RING_DROPPED = 20;
+[[maybe_unused]] constexpr size_t RING_ARRAY = 24; // SQ array / CQ overflow slot reuse
+[[maybe_unused]] constexpr size_t CQ_OVERFLOW = 16;
+[[maybe_unused]] constexpr size_t CQ_CQES = 24;
 
 uint32_t *ring_u32(unsigned char *ring, size_t offset) {
   return reinterpret_cast<uint32_t *>(ring + offset);

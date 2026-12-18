@@ -64,8 +64,8 @@ struct Entry {
   int32_t pid;
   uint32_t tick;
 };
-constexpr int MAX_ENTRIES = 256;
-constexpr uint32_t STALE_MS = 5000;
+[[maybe_unused]] constexpr int MAX_ENTRIES = 256;
+[[maybe_unused]] constexpr uint32_t STALE_MS = 5000;
 
 HANDLE registry_mutex() {
   static const WCHAR name[] = {'w','i','n','c','e','-','l','o','c','k',

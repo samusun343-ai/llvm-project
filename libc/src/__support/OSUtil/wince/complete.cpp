@@ -764,11 +764,11 @@ extern "C" int __wince_symlink(const char *original, const char *link,
 
 namespace {
 
-constexpr int CONSOLE_MAX = 16;
-constexpr int CONSOLE_DEFAULT_COLS = 80;
-constexpr int CONSOLE_DEFAULT_ROWS = 30;
-constexpr int CONSOLE_SCROLLBACK = 256;
-constexpr int CONSOLE_INPUT_CAP = 4096;
+[[maybe_unused]] constexpr int CONSOLE_MAX = 16;
+[[maybe_unused]] constexpr int CONSOLE_DEFAULT_COLS = 80;
+[[maybe_unused]] constexpr int CONSOLE_DEFAULT_ROWS = 30;
+[[maybe_unused]] constexpr int CONSOLE_SCROLLBACK = 256;
+[[maybe_unused]] constexpr int CONSOLE_INPUT_CAP = 4096;
 
 struct Console {
   bool used;
@@ -2169,13 +2169,13 @@ extern "C" int __wince_release_semaphore(void *handle, int release_count,
 namespace {
 
 [[maybe_unused]] constexpr uint32_t BROKER_CLOSE = 0;
-constexpr uint32_t BROKER_NULL = 1;
-constexpr uint32_t BROKER_DEBUG = 2;
-constexpr uint32_t BROKER_FILE = 3;
-constexpr uint32_t BROKER_PIPE = 4;
-constexpr uint32_t BROKER_DIR = 5;
-constexpr uint32_t BROKER_SOCKET_PROXY = 6;
-constexpr uint32_t BROKER_CONSOLE = 7;
+[[maybe_unused]] constexpr uint32_t BROKER_NULL = 1;
+[[maybe_unused]] constexpr uint32_t BROKER_DEBUG = 2;
+[[maybe_unused]] constexpr uint32_t BROKER_FILE = 3;
+[[maybe_unused]] constexpr uint32_t BROKER_PIPE = 4;
+[[maybe_unused]] constexpr uint32_t BROKER_DIR = 5;
+[[maybe_unused]] constexpr uint32_t BROKER_SOCKET_PROXY = 6;
+[[maybe_unused]] constexpr uint32_t BROKER_CONSOLE = 7;
 
 struct BrokerDesc {
   uint32_t kind = 0;
