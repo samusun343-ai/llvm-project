@@ -99,22 +99,51 @@ bool registry_path(char *buf, size_t cap) {
   buf[pos] = '\0';
   return true;
 }
+// Registry I/O goes through the fd layer, and fd.cpp's close
+// path calls partial_lockf_drop() for every closed file --
+// including the registry file load_entries/store_entries just
+// opened.  Without a guard that nested drop re-enters here,
+// opens and closes the registry again, and recurses until the
+// stack overflows (the named mutex is recursive for its owning
+// thread, so it does not stop this): the first close of any
+// regular file crashed the process.  The registry file is an
+// internal file, so its open/close must be invisible to the
+// lock-drop hook, the same discipline as partial_link's
+// in_link_hook and the mount table's in_mount_rewrite.
+thread_local bool in_registry_io = false;
+struct RegistryIoGuard {
+  bool prev;
+  RegistryIoGuard() : prev(in_registry_io) { in_registry_io = true; }
+  ~RegistryIoGuard() { in_registry_io = prev; }
+  RegistryIoGuard(const RegistryIoGuard &) = delete;
+  RegistryIoGuard &operator=(const RegistryIoGuard &) = delete;
+};
+
 // Caller holds the registry mutex.
 int load_entries(Entry *entries) {
+  RegistryIoGuard guard;
   char path[640];
   if (!registry_path(path, sizeof(path)))
     return 0;
-  auto fd = fd_open_flags(AT_FDCWD_VALUE, path, O_RDONLY_V);
-  if (!fd.has_value())
+  // Heap, not stack: 64 KiB on the stack overflows small-stack
+  // threads that close a file (and this layer's own 64 KiB
+  // heartbeat thread) once the caller's Entry array is counted.
+  constexpr size_t BUF_CAP = 65536;
+  auto *buf = static_cast<char *>(heap_alloc(BUF_CAP));
+  if (buf == nullptr)
     return 0;
-  char buf[65536];
+  auto fd = fd_open_flags(AT_FDCWD_VALUE, path, O_RDONLY_V);
+  if (!fd.has_value()) {
+    heap_free(buf);
+    return 0;
+  }
   size_t len = 0;
   for (;;) {
-    IoResult r = fd_read(fd.value(), buf + len, sizeof(buf) - 1 - len);
+    IoResult r = fd_read(fd.value(), buf + len, BUF_CAP - 1 - len);
     if (r.error != 0 || r.value == 0)
       break;
     len += r.value;
-    if (len >= sizeof(buf) - 1)
+    if (len >= BUF_CAP - 1)
       break;
   }
   fd_close(fd.value());
@@ -179,6 +208,7 @@ int load_entries(Entry *entries) {
     e.pid = static_cast<int32_t>(fields[5]);
     e.tick = static_cast<uint32_t>(fields[6]);
   }
+  heap_free(buf);
   return count;
 }
 void append_int(char *buf, size_t *pos, size_t cap, int64_t v) {
@@ -208,37 +238,46 @@ void append_hex(char *buf, size_t *pos, size_t cap, uint64_t v) {
 }
 // Caller holds the registry mutex.
 bool store_entries(const Entry *entries, int count) {
+  RegistryIoGuard guard;
   char path[640];
   if (!registry_path(path, sizeof(path)))
     return false;
+  // Heap, not stack, as in load_entries; allocate before the
+  // truncating open so an allocation failure leaves the
+  // registry file intact.
+  constexpr size_t BUF_CAP = 65536;
+  auto *buf = static_cast<char *>(heap_alloc(BUF_CAP));
+  if (buf == nullptr)
+    return false;
   auto fd = fd_open_flags(AT_FDCWD_VALUE, path,
                           O_WRONLY_V | O_CREAT_V | O_TRUNC_V);
-  if (!fd.has_value())
+  if (!fd.has_value()) {
+    heap_free(buf);
     return false;
-  char buf[65536];
+  }
   size_t pos = 0;
   for (int i = 0; i < count; ++i) {
     const Entry &e = entries[i];
-    if (pos + 128 >= sizeof(buf))
+    if (pos + 128 >= BUF_CAP)
       break;
     buf[pos++] = e.flock ? 'F' : 'R';
     buf[pos++] = ' ';
-    append_hex(buf, &pos, sizeof(buf), e.hash);
+    append_hex(buf, &pos, BUF_CAP, e.hash);
     buf[pos++] = ' ';
-    append_int(buf, &pos, sizeof(buf), e.type);
+    append_int(buf, &pos, BUF_CAP, e.type);
     buf[pos++] = ' ';
     if (e.flock)
-      append_hex(buf, &pos, sizeof(buf), e.token);
+      append_hex(buf, &pos, BUF_CAP, e.token);
     else
-      append_int(buf, &pos, sizeof(buf), static_cast<int64_t>(e.token));
+      append_int(buf, &pos, BUF_CAP, static_cast<int64_t>(e.token));
     buf[pos++] = ' ';
-    append_int(buf, &pos, sizeof(buf), e.start);
+    append_int(buf, &pos, BUF_CAP, e.start);
     buf[pos++] = ' ';
-    append_int(buf, &pos, sizeof(buf), e.len);
+    append_int(buf, &pos, BUF_CAP, e.len);
     buf[pos++] = ' ';
-    append_int(buf, &pos, sizeof(buf), e.pid);
+    append_int(buf, &pos, BUF_CAP, e.pid);
     buf[pos++] = ' ';
-    append_int(buf, &pos, sizeof(buf), e.tick);
+    append_int(buf, &pos, BUF_CAP, e.tick);
     buf[pos++] = '\n';
   }
   size_t done = 0;
@@ -252,6 +291,7 @@ bool store_entries(const Entry *entries, int count) {
     done += r.value;
   }
   fd_close(fd.value());
+  heap_free(buf);
   return ok;
 }
 int reap_stale(Entry *entries, int count) {
@@ -447,6 +487,8 @@ int partial_flock(void *desc, const char *path, int operation) {
   }
 }
 void partial_flock_release(void *desc) {
+  if (in_registry_io)
+    return; // internal registry fd close; see RegistryIoGuard
   uint64_t token = desc_token(desc);
   // Registry sweep by token (paths are not needed).
   lock_held();
@@ -530,8 +572,8 @@ int partial_lockf(const char *path, int cmd, int64_t start, int64_t len) {
   }
 }
 void partial_lockf_drop(const char *path) {
-  if (path == nullptr)
-    return;
+  if (path == nullptr || in_registry_io)
+    return; // internal registry fd close; see RegistryIoGuard
   uint64_t hash = path_hash(path);
   held_remove(false, hash, 0, true);
   HANDLE mutex = nullptr;
