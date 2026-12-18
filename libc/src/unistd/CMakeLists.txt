@@ -832,3 +832,45 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.wince_fork_broker_close
 )
+
+add_entrypoint_object(
+  execl
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execl
+)
+
+add_entrypoint_object(
+  execlp
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execlp
+)
+
+add_entrypoint_object(
+  execveat
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execveat
+)
+
+add_entrypoint_object(
+  execvpe
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execvpe
+)
+
+add_entrypoint_object(
+  fexecve
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.fexecve
+)
+
+add_entrypoint_object(
+  lockf
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.lockf
+)
