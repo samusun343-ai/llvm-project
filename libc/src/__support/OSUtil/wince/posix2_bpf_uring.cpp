@@ -921,7 +921,7 @@ int32_t uring_execute(Uring *ring, const unsigned char *sqe) {
     int64_t wait_ns = ts != nullptr ? ts[0] * 1000000000LL + ts[1] : 0;
     if (wait_ns > 0)
       ::Sleep(static_cast<DWORD>(wait_ns / 1000000LL));
-    return -ETIME;
+    return -62; // ETIME (not in wince errno table)
   }
   case 13: { // ACCEPT
     if (sock_accept4 == nullptr)

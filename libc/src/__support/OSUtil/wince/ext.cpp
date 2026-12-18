@@ -3226,7 +3226,7 @@ bool shell_parse_stage(ShellParser *parser, ShellStage *stage) {
 }
 
 bool shell_parse(Shell *sh, const char *command) {
-  ShellParser parser{command, sh};
+  ShellParser parser{command, sh, {}, 0};
   for (;;) {
     shell_skip_space(&parser);
     if (*parser.p == '\0') {

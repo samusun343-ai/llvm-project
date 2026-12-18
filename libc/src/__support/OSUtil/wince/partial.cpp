@@ -337,7 +337,7 @@ volatile int64_t signals_noted = 0;
 volatile int64_t vcsw = 0;
 volatile int64_t ivcsw = 0;
 int64_t children_utime_ns = 0;
-int64_t children_count = 0;
+[[maybe_unused]] int64_t children_count = 0;
 long maxrss_kb = 0;
 int64_t start_ns_locked() {
   if (process_start_ns == 0)
@@ -859,7 +859,7 @@ struct MlockRange {
 };
 MlockRange mlock_ranges[128];
 int mlock_count = 0;
-bool mlockall_current = false;
+[[maybe_unused]] bool mlockall_current = false;
 bool mlockall_future = false;
 HANDLE mlock_watchdog = nullptr;
 bool page_resident(uintptr_t addr) {
