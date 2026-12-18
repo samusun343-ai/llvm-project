@@ -1267,6 +1267,13 @@ add_proxy_header_library(
     libc.include.llvm-libc-types.struct_group
 )
 add_proxy_header_library(
+  struct_if_nameindex
+  HDRS
+    struct_if_nameindex.h
+  FULL_BUILD_DEPENDS
+    libc.include.llvm-libc-types.struct_if_nameindex
+)
+add_proxy_header_library(
   struct_ifaddrs
   HDRS
     struct_ifaddrs.h

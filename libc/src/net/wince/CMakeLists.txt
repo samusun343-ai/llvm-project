@@ -84,6 +84,7 @@ add_entrypoint_object(
     ../if_nameindex.h
   DEPENDS
     libc.hdr.errno_macros
+    libc.hdr.types.struct_if_nameindex
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.ext
     libc.src.__support.OSUtil.wince.ext_impl
@@ -103,6 +104,7 @@ add_entrypoint_object(
     ../if_freenameindex.h
   DEPENDS
     libc.hdr.errno_macros
+    libc.hdr.types.struct_if_nameindex
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.ext
     libc.src.__support.OSUtil.wince.ext_impl
