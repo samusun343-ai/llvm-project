@@ -9,11 +9,11 @@
 #ifndef LLVM_LIBC_SRC_NET_IF_NAMEINDEX_H
 #define LLVM_LIBC_SRC_NET_IF_NAMEINDEX_H
 
+#include "hdr/types/struct_if_nameindex.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-struct if_nameindex;
 struct if_nameindex *if_nameindex();
 
 } // namespace LIBC_NAMESPACE_DECL

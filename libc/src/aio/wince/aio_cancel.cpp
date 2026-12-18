@@ -50,7 +50,7 @@ LIBC_NAMESPACE::wince::posix2::AioCbView view_of(void *cb) {
   view.state = layout->state;
   return view;
 }
-void store_state(void *cb, const LIBC_NAMESPACE::wince::posix2::AioCbView &view) {
+[[maybe_unused]] void store_state(void *cb, const LIBC_NAMESPACE::wince::posix2::AioCbView &view) {
   static_cast<AiocbLayout *>(cb)->state = view.state;
 }
 } // namespace

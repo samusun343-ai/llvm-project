@@ -122,7 +122,7 @@ int seccomp_impl(unsigned operation, unsigned flags, void *args) {
   constexpr unsigned SECCOMP_FILTER_FLAG_TSYNC_V = 1;
   constexpr unsigned SECCOMP_FILTER_FLAG_LOG_V = 2;
   constexpr unsigned SECCOMP_FILTER_FLAG_SPEC_ALLOW_V = 4;
-  constexpr unsigned SECCOMP_FILTER_FLAG_NEW_LISTENER_V = 8;
+  [[maybe_unused]] constexpr unsigned SECCOMP_FILTER_FLAG_NEW_LISTENER_V = 8;
   if ((flags & ~(SECCOMP_FILTER_FLAG_TSYNC_V | SECCOMP_FILTER_FLAG_LOG_V |
                  SECCOMP_FILTER_FLAG_SPEC_ALLOW_V)) != 0)
     return EINVAL; // NEW_LISTENER needs a supervisor fd: not faked

@@ -9,11 +9,11 @@
 #ifndef LLVM_LIBC_SRC_SYS_RESOURCE_PRLIMIT_H
 #define LLVM_LIBC_SRC_SYS_RESOURCE_PRLIMIT_H
 
+#include "hdr/types/struct_rlimit.h"
 #include "src/__support/macros/config.h"
 
 namespace LIBC_NAMESPACE_DECL {
 
-struct rlimit;
 int prlimit(int pid, int resource, const struct rlimit *new_limit, struct rlimit *old_limit);
 
 } // namespace LIBC_NAMESPACE_DECL
