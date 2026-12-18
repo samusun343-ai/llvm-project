@@ -58,7 +58,7 @@ size_t str_len(const char *s) {
     ++n;
   return n;
 }
-bool str_eq(const char *a, const char *b) {
+[[maybe_unused]] bool str_eq(const char *a, const char *b) {
   size_t i = 0;
   while (a[i] != '\0' && a[i] == b[i])
     ++i;
@@ -71,7 +71,7 @@ char *str_dup(const char *s) {
     inline_memcpy(out, s, n + 1);
   return out;
 }
-void mem_zero(void *dst, size_t n) {
+[[maybe_unused]] void mem_zero(void *dst, size_t n) {
   auto *p = static_cast<unsigned char *>(dst);
   for (size_t i = 0; i < n; ++i)
     p[i] = 0;
@@ -2168,7 +2168,7 @@ extern "C" int __wince_release_semaphore(void *handle, int release_count,
 
 namespace {
 
-constexpr uint32_t BROKER_CLOSE = 0;
+[[maybe_unused]] constexpr uint32_t BROKER_CLOSE = 0;
 constexpr uint32_t BROKER_NULL = 1;
 constexpr uint32_t BROKER_DEBUG = 2;
 constexpr uint32_t BROKER_FILE = 3;
