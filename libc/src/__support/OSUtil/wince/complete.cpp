@@ -796,15 +796,15 @@ struct Console {
   // (raw: no echo, no line buffering) so __wince_console_open
   // users see the historical behaviour; attach() installs the
   // desktop defaults on first attach.
-  uint16_t title[128] = {0};
-  uint32_t mode_in = 0;
-  uint32_t mode_out = 0;
-  bool modes_initialised = false;
+  uint16_t title[128];
+  uint32_t mode_in;
+  uint32_t mode_out;
+  bool modes_initialised;
   // Escape parser state, across writes.
-  int esc_state = 0; // 0=ground 1=ESC 2=CSI 3=OSC 4=charset
+  int esc_state; // 0=ground 1=ESC 2=CSI 3=OSC 4=charset
   char esc_params[32];
-  int esc_param_len = 0;
-  bool esc_private = false;
+  int esc_param_len;
+  bool esc_private;
 };
 
 Console consoles[CONSOLE_MAX];
