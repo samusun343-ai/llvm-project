@@ -65,7 +65,25 @@ struct LinkEntry {
   int kind; // 3/4
   char path[1024];
 };
+// Heap-backed entry array: 64 entries on the stack would be a
+// ~64 KiB frame (and its frame-size literal pool word trips the
+// Thumb-2 contamination check as a false positive).
+struct Entries {
+  LinkEntry *p;
+  Entries()
+      : p(static_cast<LinkEntry *>(heap_alloc(sizeof(LinkEntry) * 64))) {}
+  ~Entries() { heap_free(p); }
+  Entries(const Entries &) = delete;
+  Entries &operator=(const Entries &) = delete;
+  operator LinkEntry *() { return p; }
+  operator const LinkEntry *() const { return p; }
+  LinkEntry &operator[](int i) { return p[i]; }
+  const LinkEntry &operator[](int i) const { return p[i]; }
+  bool ok() const { return p != nullptr; }
+};
 int load_index(const char *target, LinkEntry *entries, int cap) {
+  if (entries == nullptr)
+    return 0;
   char *index = path_suffix(target, ".wince-links");
   if (index == nullptr)
     return 0;
@@ -203,7 +221,9 @@ void partial_link_created(int kind, const char *target_resolved,
                           const char *link_resolved) {
   if (target_resolved == nullptr || link_resolved == nullptr)
     return;
-  LinkEntry entries[64];
+  Entries entries;
+  if (!entries.ok())
+    return;
   int count = load_index(target_resolved, entries, 64);
   for (int i = 0; i < count; ++i)
     if (entries[i].kind == kind && str_eq(entries[i].path, link_resolved))
@@ -220,7 +240,7 @@ void partial_link_created(int kind, const char *target_resolved,
 uint32_t partial_link_nlink(const char *resolved) {
   if (resolved == nullptr)
     return 0;
-  LinkEntry entries[64];
+  Entries entries;
   int count = load_index(resolved, entries, 64);
   if (count == 0)
     return 0;
@@ -241,7 +261,7 @@ int partial_link_before_unlink(const char *resolved) {
     int error = 0;
     char *target_resolved = link_target_resolved(resolved, target, &error);
     if (target_resolved != nullptr) {
-      LinkEntry entries[64];
+      Entries entries;
       int count = load_index(target_resolved, entries, 64);
       int out = 0;
       int hard_left = 0;
@@ -266,7 +286,7 @@ int partial_link_before_unlink(const char *resolved) {
   // Removing an original that still has hard links: move the
   // content to a backing file and retarget the markers, so the
   // hard links keep working (no dangling hard link).
-  LinkEntry entries[64];
+  Entries entries;
   int count = load_index(resolved, entries, 64);
   int hard = 0;
   for (int i = 0; i < count; ++i)
@@ -312,7 +332,7 @@ int partial_link_before_unlink(const char *resolved) {
       rewrite_marker(entries[i].path, backing);
   // Index moves to the backing file (symlink entries dropped:
   // they pointed at the removed name and now dangle, correctly).
-  LinkEntry kept[64];
+  Entries kept;
   int kept_count = 0;
   for (int i = 0; i < count; ++i)
     if (entries[i].kind == 4)
@@ -333,7 +353,7 @@ int partial_link_before_rename(const char *old_resolved,
     char *target_resolved =
         link_target_resolved(old_resolved, target, &error);
     if (target_resolved != nullptr) {
-      LinkEntry entries[64];
+      Entries entries;
       int count = load_index(target_resolved, entries, 64);
       for (int i = 0; i < count; ++i)
         if (entries[i].kind == kind &&
@@ -349,14 +369,14 @@ int partial_link_before_rename(const char *old_resolved,
   }
   // Renaming an original: hard-link markers follow to the new
   // name; symlinks keep pointing at the old name (POSIX).
-  LinkEntry entries[64];
+  Entries entries;
   int count = load_index(old_resolved, entries, 64);
   if (count == 0)
     return 0;
   for (int i = 0; i < count; ++i)
     if (entries[i].kind == 4)
       rewrite_marker(entries[i].path, new_resolved);
-  LinkEntry kept[64];
+  Entries kept;
   int kept_count = 0;
   for (int i = 0; i < count; ++i)
     if (entries[i].kind == 4)
