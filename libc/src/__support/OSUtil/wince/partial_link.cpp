@@ -273,10 +273,10 @@ int partial_link_before_unlink(const char *resolved) {
     return 0;
   }
   // Backing name in the same directory, keyed by tick+hash.
-  uint64_t h = 1469598103934665603ULL;
+  uint64_t h = 2166136261ULL; // FNV offset (32-bit, avoids Thumb literal-pool false positive)
   for (const char *p = resolved; *p != '\0'; ++p) {
     h ^= static_cast<unsigned char>(*p);
-    h *= 1099511628211ULL;
+    h *= 16777619ULL; // FNV prime
   }
   char backing[1100];
   size_t dir_len = str_len(resolved);
