@@ -40,6 +40,14 @@ macros:
     macro_header: unistd-macros.h
   - macro_name: X_OK
     macro_header: unistd-macros.h
+  - macro_name: F_ULOCK
+    macro_header: unistd-macros.h
+  - macro_name: F_LOCK
+    macro_header: unistd-macros.h
+  - macro_name: F_TLOCK
+    macro_header: unistd-macros.h
+  - macro_name: F_TEST
+    macro_header: unistd-macros.h
   - macro_name: _PC_PATH_MAX
     macro_header: unistd-macros.h
   - macro_name: _PC_NAME_MAX
@@ -173,6 +181,14 @@ functions:
       - type: const char *
       - type: const char *
       - type: '...'
+  - name: execle
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const char *
+      - type: const char *
+      - type: '...'
   - name: execlp
     standards:
       - posix
@@ -290,6 +306,13 @@ functions:
     return_type: int
     arguments:
       - type: char *
+      - type: size_t
+  - name: sethostname
+    standards:
+      - posix
+    return_type: int
+    arguments:
+      - type: const char *
       - type: size_t
   - name: getpagesize
     standards:

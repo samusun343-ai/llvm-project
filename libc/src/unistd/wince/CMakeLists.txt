@@ -1264,6 +1264,27 @@ add_entrypoint_object(
 )
 
 add_entrypoint_object(
+  sethostname
+  SRCS
+    sethostname.cpp
+  HDRS
+    ../sethostname.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
   setuid
   SRCS
     setuid.cpp
@@ -2340,6 +2361,25 @@ add_entrypoint_object(
     execl.cpp
   HDRS
     ../execl.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  execle
+  SRCS
+    execle.cpp
+  HDRS
+    ../execle.h
   DEPENDS
     libc.hdr.errno_macros
     libc.src.__support.OSUtil.osutil

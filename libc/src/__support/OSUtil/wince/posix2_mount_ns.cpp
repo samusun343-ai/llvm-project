@@ -553,3 +553,18 @@ extern "C" char *__wince_posix2_mount_rewrite(const char *resolved,
 extern "C" const char *__wince_posix2_hostname(void) {
   return LIBC_NAMESPACE::wince::posix2::internal::ns_hostname_or_null();
 }
+// sethostname entrypoint (via ext.cpp's weak hook): writes the
+// same UTS hostname state unshare(CLONE_NEWUTS) seeds and setns
+// adopts, so the three stay consistent.  name need not be
+// NUL-terminated within len; the nodename field holds 64 + NUL.
+extern "C" int __wince_posix2_set_hostname(const char *name, size_t len) {
+  if (name == nullptr)
+    return EFAULT;
+  if (len >= 65)
+    return ENAMETOOLONG;
+  char tmp[65];
+  for (size_t i = 0; i < len; ++i)
+    tmp[i] = name[i];
+  tmp[len] = '\0';
+  return LIBC_NAMESPACE::wince::posix2::internal::ns_set_hostname(tmp);
+}

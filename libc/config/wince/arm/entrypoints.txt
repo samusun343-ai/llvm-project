@@ -1097,6 +1097,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd.daemon
     libc.src.unistd.execv
     libc.src.unistd.execl
+    libc.src.unistd.execle
     libc.src.unistd.execlp
     libc.src.unistd.execve
     libc.src.unistd.execvp
@@ -1131,6 +1132,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd.seteuid
     libc.src.unistd.setgid
     libc.src.unistd.setgroups
+    libc.src.unistd.sethostname
     libc.src.unistd.setpgid
     libc.src.unistd.setregid
     libc.src.unistd.setresgid

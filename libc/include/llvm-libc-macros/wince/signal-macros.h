@@ -71,6 +71,13 @@
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
 
+// sigaltstack ss_flags values; ext.cpp (sigaltstack_impl) stores
+// SS_DISABLE for a disabled stack and reports SS_ONSTACK while a
+// handler runs on the alternate stack.  Only SS_DISABLE may be
+// passed in; SS_ONSTACK is report-only.
+#define SS_ONSTACK 1
+#define SS_DISABLE 2
+
 #define SIG_ERR __LLVM_LIBC_CAST(reinterpret_cast, void (*)(int), -1)
 #define SIG_DFL __LLVM_LIBC_CAST(reinterpret_cast, void (*)(int), 0)
 #define SIG_IGN __LLVM_LIBC_CAST(reinterpret_cast, void (*)(int), 1)

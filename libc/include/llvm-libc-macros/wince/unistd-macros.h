@@ -19,6 +19,14 @@
 #define W_OK 2
 #define R_OK 4
 
+/* lockf commands; values are the cmd numbering partial_lock.cpp
+   (partial_lockf) implements: F_ULOCK unlocks, F_LOCK blocks,
+   F_TLOCK fails with EACCES instead of blocking, F_TEST probes. */
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
+
 /* pathconf names (libc-min numbering, not Linux). */
 #define _PC_PATH_MAX 0
 #define _PC_NAME_MAX 1

@@ -294,6 +294,13 @@ add_entrypoint_object(
 )
 
 add_entrypoint_object(
+  sethostname
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.sethostname
+)
+
+add_entrypoint_object(
   setsid
   ALIAS
   DEPENDS
@@ -838,6 +845,13 @@ add_entrypoint_object(
   ALIAS
   DEPENDS
     .${LIBC_TARGET_OS}.execl
+)
+
+add_entrypoint_object(
+  execle
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.execle
 )
 
 add_entrypoint_object(

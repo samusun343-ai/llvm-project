@@ -207,18 +207,26 @@ fi
 # copied from ext-include/ (their permanent home since libc-min
 # was removed); their declarations describe the OS-layer ABI,
 # which must be kept or replaced together with the header.
-for hdr in windows.h io.h direct.h process.h intrin.h sal.h \
-           pwd.h grp.h sys/sysmacros.h uuid/uuid.h; do
+# Copy the whole ext-include tree (every *.h, preserving
+# subdirectories): the permanent extensions above plus the
+# POSIX-completion headers (aio.h, mqueue.h, sys/{event,mount,
+# clone,namespace,fanotify}.h, linux/{bpf,io_uring,landlock,
+# perf_event,ptrace,seccomp}.h, wince/fork_broker.h) and the
+# MSVC CRT name declarations (wince/msvc_compat.h, pulled in by
+# <io.h>).  No name here collides with a hdrgen-generated header
+# (headers.txt): the generated set has sys/ptrace.h, this tree
+# only linux/ptrace.h, and aio/mqueue/sys-event/mount/clone/
+# namespace/fanotify/linux-* have no generated counterpart, so
+# copying after the generated headers overwrites nothing.
+(cd "$SCRIPT_DIR/ext-include" && find . -name '*.h' -print) |
+while IFS= read -r hdr; do
   mkdir -p "$OUT/include/$(dirname "$hdr")"
   cp "$SCRIPT_DIR/ext-include/$hdr" "$OUT/include/$hdr"
 done
-# MSVC CRT name declarations (wince/msvc_compat.h), pulled in
-# by <io.h>.
-mkdir -p "$OUT/include/wince"
-cp -R "$SCRIPT_DIR"/ext-include/wince/. "$OUT/include/wince/"
 # type_info and std::exception declarations for the Microsoft
 # C++ ABI flavour (libc++ <typeinfo>/<exception> are the
 # Itanium ones; see the headers).
+mkdir -p "$OUT/include/wince"
 cp "$SCRIPT_DIR/crt/msvc_type_info.h" "$OUT/include/wince/"
 cp "$SCRIPT_DIR/crt/msvc_exception.h" "$OUT/include/wince/"
 cp -R "$LIBCXX_INC"/. "$OUT/include/c++/v1/"
@@ -319,6 +327,13 @@ else
 fi
 for f in include/stdio.h include/c++/v1/vector \
          "lib/$TRIPLE/libwince-crt.a" "lib/$TRIPLE/libc.a" \
+         include/aio.h include/mqueue.h include/sys/event.h \
+         include/sys/mount.h include/sys/clone.h \
+         include/sys/namespace.h include/sys/fanotify.h \
+         include/linux/bpf.h include/linux/io_uring.h \
+         include/linux/landlock.h include/linux/perf_event.h \
+         include/linux/ptrace.h include/linux/seccomp.h \
+         include/wince/fork_broker.h \
          include/wince/msvc_type_info.h \
          include/wince/msvc_exception.h \
          "lib/$TRIPLE/libm.a" $cxx_libs \

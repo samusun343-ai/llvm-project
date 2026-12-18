@@ -116,6 +116,12 @@ extern "C" __attribute__((weak)) int __wince_ext_ready_fd(int fd,
 // Virtual-console readiness (complete.cpp), weak like the rest.
 extern "C" __attribute__((weak)) int __wince_console_ready_fd(int fd,
                                                               int want);
+// UTS hostname state (posix2_mount_ns.cpp) and the ext fallback
+// sethostname storage (ext.cpp), weak like the rest: when either
+// reports a name, gethostname returns it instead of asking ws2,
+// so sethostname/unshare(CLONE_NEWUTS) are visible here too.
+extern "C" __attribute__((weak)) const char *__wince_posix2_hostname(void);
+extern "C" __attribute__((weak)) const char *__wince_ext_hostname(void);
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -2633,6 +2639,24 @@ int sock_gethostname(char *name, size_t len) {
   if (len == 0) {
     libc_errno = ENAMETOOLONG;
     return -1;
+  }
+  // A hostname set through sethostname (posix2 UTS state, or the
+  // ext fallback when posix2 is not linked) wins over the device
+  // name ws2 reports; this matches ext::gethostname_impl/uname.
+  const char *ns_name = nullptr;
+  if (__wince_posix2_hostname != nullptr)
+    ns_name = __wince_posix2_hostname();
+  if (ns_name == nullptr && __wince_ext_hostname != nullptr)
+    ns_name = __wince_ext_hostname();
+  if (ns_name != nullptr) {
+    size_t n = str_len(ns_name);
+    if (n >= len) {
+      libc_errno = ENAMETOOLONG;
+      return -1;
+    }
+    for (size_t i = 0; i <= n; ++i)
+      name[i] = ns_name[i];
+    return 0;
   }
   if (ensure_ws() != 0)
     return -1;

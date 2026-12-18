@@ -77,6 +77,8 @@ __attribute__((weak)) void __wince_posix2_fd_closed(int fd);
 __attribute__((weak)) int __wince_posix2_job_event(int32_t pid, int *sig_out,
                                                    int consume);
 __attribute__((weak)) const char *__wince_posix2_hostname(void);
+__attribute__((weak)) int __wince_posix2_set_hostname(const char *name,
+                                                       size_t len);
 __attribute__((weak)) int __wince_posix2_seccomp_prctl(int option,
                                                        unsigned long arg2,
                                                        unsigned long arg3);
@@ -520,6 +522,33 @@ int prctl_impl(int option, unsigned long arg2, unsigned long arg3,
 
 // --- uname / hostname ---------------------------------------------------
 
+// Fallback UTS hostname for programs that link ext but not
+// posix2 (no unshare/setns): sethostname_impl stores here and
+// gethostname_impl / the socket layer (via __wince_ext_hostname)
+// report it.  When posix2 is linked its mount_ns state is the
+// single owner instead, so unshare(CLONE_NEWUTS) separation and
+// setns hostname adoption stay consistent; this fallback then
+// remains unset.
+namespace {
+char ext_hostname[65] = {};
+bool ext_hostname_set = false;
+} // namespace
+
+int sethostname_impl(const char *name, size_t len) {
+  if (name == nullptr)
+    return EFAULT;
+  // The UTS nodename field is 65 bytes (uname), so 64 usable.
+  if (len >= sizeof(ext_hostname))
+    return ENAMETOOLONG;
+  if (__wince_posix2_set_hostname != nullptr)
+    return __wince_posix2_set_hostname(name, len);
+  for (size_t i = 0; i < len; ++i)
+    ext_hostname[i] = name[i];
+  ext_hostname[len] = '\0';
+  ext_hostname_set = true;
+  return 0;
+}
+
 int gethostname_impl(char *name, size_t len) {
   if (name == nullptr || len == 0)
     return EINVAL;
@@ -531,6 +560,12 @@ int gethostname_impl(char *name, size_t len) {
       str_copy(name, ns_name, len);
       return 0;
     }
+  }
+  if (ext_hostname_set) {
+    if (str_len(ext_hostname) + 1 > len)
+      return ENAMETOOLONG;
+    str_copy(name, ext_hostname, len);
+    return 0;
   }
   if (__wince_ext_gethostname != nullptr) {
     char tmp[256];
@@ -5271,4 +5306,13 @@ extern "C" void __wince_altstack_leave() {
 extern "C" int __wince_ext_is_pty_fd(int fd) {
   using namespace LIBC_NAMESPACE::wince;
   return ext::isatty_impl(fd) == 1 ? 1 : 0;
+}
+
+// Weak-hook definition for the socket layer's gethostname: the
+// ext fallback hostname, or nullptr when sethostname went to the
+// posix2 UTS state (or was never called).  Weakly referenced, so
+// socket-only programs do not pull ext in.
+extern "C" const char *__wince_ext_hostname(void) {
+  using namespace LIBC_NAMESPACE::wince::ext;
+  return ext_hostname_set ? ext_hostname : nullptr;
 }

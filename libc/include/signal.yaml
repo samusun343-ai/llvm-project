@@ -78,6 +78,10 @@ macros:
     macro_header: signal-macros.h
   - macro_name: SA_ONSTACK
     macro_header: signal-macros.h
+  - macro_name: SS_ONSTACK
+    macro_header: signal-macros.h
+  - macro_name: SS_DISABLE
+    macro_header: signal-macros.h
   - macro_name: SIG_BLOCK
     macro_header: signal-macros.h
   - macro_name: SIG_UNBLOCK

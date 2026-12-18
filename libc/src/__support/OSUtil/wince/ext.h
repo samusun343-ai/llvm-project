@@ -44,6 +44,9 @@ struct UtsName {
 };
 int uname_impl(UtsName *out);
 int gethostname_impl(char *name, size_t len); // may use ws2 via weak hook
+// UTS hostname state: posix2 mount_ns when linked, else an
+// ext-local fallback; gethostname_impl/uname report it.
+int sethostname_impl(const char *name, size_t len);
 int32_t getuid_impl();
 int32_t geteuid_impl();
 int32_t getgid_impl();
