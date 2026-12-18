@@ -73,14 +73,18 @@ int load_index(const char *target, LinkEntry *entries, int cap) {
   heap_free(index);
   if (!fd.has_value())
     return 0;
-  char buf[32768];
+  char *buf = static_cast<char *>(heap_alloc(32768));
+  if (buf == nullptr) {
+    fd_close(fd.value());
+    return 0;
+  }
   size_t len = 0;
   for (;;) {
-    IoResult r = fd_read(fd.value(), buf + len, sizeof(buf) - 1 - len);
+    IoResult r = fd_read(fd.value(), buf + len, 32768 - 1 - len);
     if (r.error != 0 || r.value == 0)
       break;
     len += r.value;
-    if (len >= sizeof(buf) - 1)
+    if (len >= 32768 - 1)
       break;
   }
   fd_close(fd.value());
@@ -103,6 +107,7 @@ int load_index(const char *target, LinkEntry *entries, int cap) {
     }
     p = *line_end == '\n' ? line_end + 1 : line_end;
   }
+  heap_free(buf);
   return count;
 }
 bool store_index(const char *target, const LinkEntry *entries, int count) {
