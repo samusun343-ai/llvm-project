@@ -51,8 +51,9 @@ extern "C" char *getenv(const char *name);
 // (WSP3 tail, written by proc_spawn in the parent and applied
 // below before main), or nullptr for a launcher-started
 // process whose command line only the crt saw.  daemon()
-// (partial.cpp, weak reference) re-executes with it so the
-// daemon image's main receives the original arguments.
+// (partial.cpp, strong extern "C" reference) re-executes
+// with it so the daemon image's main receives the original
+// arguments.
 // Owned by the descriptor applier; never freed.
 extern "C" char **__wince_program_argv = nullptr;
 // Socket-layer hook (socket.cpp), weak: a socket fd is being

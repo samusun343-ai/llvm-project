@@ -69,6 +69,20 @@
 extern "C" char **environ;
 extern "C" char *getenv(const char *name);
 extern "C" int unsetenv(const char *name);
+// This process's argv as recorded from the spawn descriptor
+// (process.cpp, WSP3 tail), or nullptr when launcher-started;
+// daemon() re-executes with it.  Strong extern "C", like
+// environ above: process.cpp is always linked with this TU
+// (daemon() calls proc_spawn), and a block-scope
+// `extern char **__wince_program_argv __attribute__((weak))`
+// inside namespace partial declared a *different*, mangled
+// weak symbol (partial::__wince_program_argv) that nothing
+// defines, so it always bound to address 0, daemon() always
+// fell back to argv[0]-only, and the daemon instance reached
+// main with argc == 1 and never called daemon() again --
+// measured as the rendezvous wait expiring with ETIMEDOUT
+// and no marker, while the env marker itself had crossed.
+extern "C" char **__wince_program_argv;
 // Socket-layer enumeration hook (socket.cpp); weak so programs
 // without sockets do not pull ws2 in through getifaddrs alone.
 // Fills up to `cap` entries (name/flags/addr/netmask/broadaddr in
@@ -1566,10 +1580,8 @@ int daemon(int nochdir, int noclose) {
   // helper reruns with argv[0] only -- stated limit, and the
   // reason daemon() belongs before argv use that must not
   // repeat or be lost.
-  extern char **__wince_program_argv __attribute__((weak));
   char *fallback_argv[2] = {const_cast<char *>(exe), nullptr};
-  char *const *argv = &__wince_program_argv != nullptr &&
-                              __wince_program_argv != nullptr
+  char *const *argv = __wince_program_argv != nullptr
                           ? __wince_program_argv
                           : fallback_argv;
   SpawnFileActions actions{};
