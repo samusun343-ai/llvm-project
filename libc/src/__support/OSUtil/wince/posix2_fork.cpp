@@ -485,9 +485,9 @@ int split_lines(char *cmd, char **lines, int max_lines) {
       if (envc_index < nlines)
         parse_i64(lines[envc_index], &envc);
       auto **argv = static_cast<char **>(
-          heap_alloc(sizeof(char *) * (argc + 1)));
+          heap_alloc(sizeof(char *) * static_cast<size_t>(argc + 1)));
       auto **envp = static_cast<char **>(
-          heap_alloc(sizeof(char *) * (envc + 1)));
+          heap_alloc(sizeof(char *) * static_cast<size_t>(envc + 1)));
       if (argv == nullptr || envp == nullptr) {
         rc = ENOMEM;
       } else {

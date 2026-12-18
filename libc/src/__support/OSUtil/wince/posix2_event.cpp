@@ -558,7 +558,7 @@ int mq_load(const char *path, MqQueue **out) {
     record->prio = static_cast<unsigned>(prio);
     record->seq = static_cast<uint64_t>(seq);
     record->len = static_cast<size_t>(rlen);
-    record->data = static_cast<unsigned char *>(heap_alloc(rlen > 0 ? rlen : 1));
+    record->data = static_cast<unsigned char *>(heap_alloc(rlen > 0 ? static_cast<size_t>(rlen) : 1));
     if (record->data != nullptr)
       mem_copy(record->data, data + pos, record->len);
     pos += record->len + 1; // payload + newline
