@@ -3949,6 +3949,13 @@ struct ShellSubshellRun {
   Shell *parent = nullptr;
   int status = 0;
   HANDLE thread = nullptr;
+  // Redirection fds owned by this stage (here-doc / file):
+  // closed by the thread after the subshell finishes, and the
+  // here-doc temp file unlinked then (not before: the inner
+  // command reads it through the fd).
+  int owned_in = -1;
+  int owned_out = -1;
+  char *heredoc_path = nullptr;
 };
 
 DWORD shell_subshell_thread(void *param) {
@@ -3957,6 +3964,15 @@ DWORD shell_subshell_thread(void *param) {
                                    run->out_fd, run->parent,
                                    run->assigns, run->nassign);
   run->status = (wait_status >> 8) & 0xff;
+  if (run->owned_in >= 0)
+    fd_close(run->owned_in);
+  if (run->owned_out >= 0)
+    fd_close(run->owned_out);
+  if (run->heredoc_path != nullptr) {
+    shell_temp_unlink(run->heredoc_path);
+    heap_free(run->heredoc_path);
+    run->heredoc_path = nullptr;
+  }
   return 0;
 }
 
@@ -3983,6 +3999,13 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
   int stage_status[8] = {};
   bool stage_done[8] = {};
   ShellSubshellRun *subshells[8] = {};
+  // Here-doc temp files handed to spawned stages: the child
+  // reopens the path from its spawn descriptor at startup, so
+  // unlinking right after proc_spawn races that open (the
+  // child then reads EOF from the default stdin and exits 0
+  // with no output).  Unlink only after every stage is waited.
+  char *heredoc_cleanup[64] = {};
+  int nheredoc_cleanup = 0;
   for (int i = 0; i < n; ++i) {
     ShellStage *stage = &pipe->stages[i];
     char **argv = nullptr;
@@ -3993,8 +4016,11 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
       stage_done[i] = true;
       continue;
     }
-    // Assignment-only command: sets shell variables.
-    if (argc == 0) {
+    // Assignment-only command: sets shell variables.  A
+    // subshell stage also expands to argc == 0 (its command is
+    // the inner text, not words) and must not be swallowed
+    // here: `(cd dir && pwd)` ran nothing and reported 0.
+    if (argc == 0 && stage->subshell == nullptr) {
       if (n == 1)
         for (int k = 0; k < stage->nassign; ++k)
           shell_set_var(sh, assigns[k]);
@@ -4085,6 +4111,10 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
       run->assigns = assigns;
       run->nassign = stage->nassign;
       run->parent = sh;
+      run->owned_in = owned_in;
+      run->owned_out = owned_out;
+      run->heredoc_path =
+          heredoc_path[0] != '\0' ? str_dup(heredoc_path) : nullptr;
       DWORD tid = 0;
       run->thread = ::CreateThread(nullptr, 256 * 1024,
                                    &shell_subshell_thread, run, 0,
@@ -4222,8 +4252,12 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
     spawn_actions_destroy(&actions);
     for (int h = 0; h < nheredoc; ++h) {
       fd_close(heredoc_fds[h]);
-      if (heredoc_paths[h][0] != '\0')
-        shell_temp_unlink(heredoc_paths[h]);
+      // Defer the unlink until after the waits below (see
+      // heredoc_cleanup): the child opens this path itself.
+      if (heredoc_paths[h][0] != '\0' &&
+          nheredoc_cleanup < 64)
+        heredoc_cleanup[nheredoc_cleanup++] =
+            str_dup(heredoc_paths[h]);
     }
     heap_free(envp);
     free_argv(argv, argc);
@@ -4252,6 +4286,17 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
         stage_status[i] = subshells[i]->status;
         stage_done[i] = true;
       }
+      if (subshells[i]->thread == nullptr) {
+        // Thread never ran: its cleanup did not happen.
+        if (subshells[i]->owned_in >= 0)
+          fd_close(subshells[i]->owned_in);
+        if (subshells[i]->owned_out >= 0)
+          fd_close(subshells[i]->owned_out);
+        if (subshells[i]->heredoc_path != nullptr) {
+          shell_temp_unlink(subshells[i]->heredoc_path);
+          heap_free(subshells[i]->heredoc_path);
+        }
+      }
       heap_free(subshells[i]->command);
       free_argv(subshells[i]->assigns, subshells[i]->nassign);
       heap_free(subshells[i]);
@@ -4268,6 +4313,10 @@ int shell_run_pipeline(Shell *sh, ShellPipeline *pipe, int in_fd,
       stage_status[i] = (status >> 8) & 0xff;
     else
       stage_status[i] = 128 + (status & 0x7f);
+  }
+  for (int h = 0; h < nheredoc_cleanup; ++h) {
+    shell_temp_unlink(heredoc_cleanup[h]);
+    heap_free(heredoc_cleanup[h]);
   }
   return stage_status[n - 1];
 }

@@ -1588,22 +1588,20 @@ int get_entropy(void *buf, size_t len) {
 // B1/B6 base contracts for os::wince (rust/os-wince-report.md 4.4).
 extern "C" {
 
-// Duplicate a handle in this process (DuplicateHandle @1535 with
-// the current-process pseudo-handle).  Returns the new handle or
-// nullptr.  Argument contract to be confirmed on QEMU.
+// Duplicate a handle in this process.  Returns the new handle or
+// nullptr with errno set.  QEMU-measured: DuplicateHandle @1535
+// with the desktop current-process pseudo-handle (HANDLE)-1
+// fails EBADF on this device, so duplication goes through the
+// fd layer (duplicate_handle in fd.cpp): known file handles are
+// reopen-cloned (Partial: second description, same starting
+// position), foreign handles use a runtime-resolved
+// GetCurrentProcess when available, else ENOTSUP.
 void *__wince_duplicate_handle(void *handle) {
   using namespace LIBC_NAMESPACE::wince;
-  if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
-    LIBC_NAMESPACE::libc_errno = EINVAL;
-    return nullptr;
-  }
-  HANDLE dup = nullptr;
-  HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
-  if (!::DuplicateHandle(self, static_cast<HANDLE>(handle), self, &dup, 0,
-                         0, 2 /* DUPLICATE_SAME_ACCESS */)) {
-    LIBC_NAMESPACE::libc_errno = last_errno();
-    return nullptr;
-  }
+  int error = 0;
+  HANDLE dup = duplicate_handle(static_cast<HANDLE>(handle), &error);
+  if (dup == nullptr)
+    LIBC_NAMESPACE::libc_errno = error;
   return dup;
 }
 

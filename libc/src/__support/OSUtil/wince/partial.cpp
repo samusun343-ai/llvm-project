@@ -68,6 +68,7 @@
 
 extern "C" char **environ;
 extern "C" char *getenv(const char *name);
+extern "C" int unsetenv(const char *name);
 // Socket-layer enumeration hook (socket.cpp); weak so programs
 // without sockets do not pull ws2 in through getifaddrs alone.
 // Fills up to `cap` entries (name/flags/addr/netmask/broadaddr in
@@ -1420,8 +1421,15 @@ bool daemon_helper_active() {
 }
 int daemon(int nochdir, int noclose) {
   if (daemon_helper_active()) {
-    // Helper side: we are the detached re-exec.  Apply the
-    // observable daemon state and let main continue here.
+    // Helper side: we are the detached re-exec.  Consume the
+    // marker first: it is only the rendezvous between the two
+    // images, the program must not observe it after daemon()
+    // returns, and a second daemon() call must separate again
+    // instead of taking this branch.  (The nochdir/noclose
+    // values in the marker are redundant: this call site
+    // passes the same arguments in the helper image.)
+    unsetenv("__WINCE_DAEMON_HELPER");
+    // Apply the observable daemon state and let main continue.
     if (!nochdir)
       chdir_path("/");
     int32_t error = 0;
@@ -1441,11 +1449,13 @@ int daemon(int nochdir, int noclose) {
   const char *exe = proc_executable_path(&error);
   if (exe == nullptr)
     return error != 0 ? error : EIO;
-  // Environment: current env + helper marker.  The marker is
-  // removed from the helper's visible environment by the
-  // descriptor-apply hook below (partial_desc_apply), so the
-  // program does not observe it after daemon() returns there;
-  // it is only the rendezvous between the two images.
+  // Environment: current env + helper marker.  The helper
+  // side above removes the marker before daemon() returns
+  // there, so the program does not observe it afterwards; it
+  // is only the rendezvous between the two images.  (Code in
+  // main before the daemon() call does see it in the helper
+  // image -- that is also what lets a program guard its
+  // pre-daemon side effects against the re-exec.)
   int count = 0;
   if (environ != nullptr)
     while (environ[count] != nullptr)
@@ -1464,10 +1474,17 @@ int daemon(int nochdir, int noclose) {
   marker[pos] = '\0';
   envp[count] = marker;
   envp[count + 1] = nullptr;
-  // Original argv when crt recorded it (weak; absent in older
-  // crt, then the helper reruns with argv[0] only -- stated
-  // limit, and the reason daemon() belongs before argv use
-  // that must not repeat).
+  // Original argv when recorded: proc_spawn writes the argv
+  // it was given into the spawn descriptor (WSP3 tail) and
+  // the descriptor applier records it in
+  // __wince_program_argv (process.cpp), so a spawned process
+  // daemonises with its full argv and the helper's main sees
+  // the same arguments.  A launcher-started process has no
+  // descriptor and nothing recorded its argv (the crt owns
+  // the command line and does not publish it), so there the
+  // helper reruns with argv[0] only -- stated limit, and the
+  // reason daemon() belongs before argv use that must not
+  // repeat or be lost.
   extern char **__wince_program_argv __attribute__((weak));
   char *fallback_argv[2] = {const_cast<char *>(exe), nullptr};
   char *const *argv = &__wince_program_argv != nullptr &&

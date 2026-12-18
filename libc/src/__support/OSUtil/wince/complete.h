@@ -245,11 +245,19 @@ struct BrokerBatch {
 // heap_free after the data went out).
 int broker_prepare(int fd, const int *fds, int count, bool send_cred,
                    char **token_out);
+// Key channel: the pipe-proxy base of an inherited AF_UNIX
+// socket end (spawn descriptor port=1).  The child end is a
+// pipe-file fd with no socket and no port pair to key on, so
+// transfer files are named "<key>.scm-<seq>.tmp" beside the
+// proxy files both processes share.  Same contract as above.
+int broker_prepare_key(const char *key, const int *fds, int count,
+                       bool send_cred, char **token_out);
 void broker_rollback(char *token); // deletes the transfer file, frees token
 // 1 = batch claimed into *out, 0 = none pending, -errno on failure
 // (a claimed-but-unmaterialisable batch is discarded and reported
 // through the return so recvmsg can set MSG_CTRUNC).
 int broker_claim(int fd, BrokerBatch *out);
+int broker_claim_key(const char *key, BrokerBatch *out);
 // True when a transfer file for this socket pair is waiting.
 bool broker_pending(int fd);
 

@@ -167,6 +167,16 @@ bool fd_readable(int fd);
 bool fd_writable(int fd);
 FdKind fd_kind(int fd);
 HANDLE fd_handle(int fd);    // nullptr unless FILE
+// First FILE fd backed by `handle`, or -1.  Used by the std-handle
+// replacement so a handle the table already owns is dup2'd (shared
+// description) instead of duplicated natively.
+int fd_for_handle(HANDLE handle);
+// Duplicate a native handle within this process; nullptr + *error
+// (errno value) on failure.  See fd.cpp: the desktop pseudo-handle
+// form of DuplicateHandle is measured EBADF on this device, so
+// file handles known to the fd layer are duplicated by reopening,
+// and only foreign handles fall through to a native attempt.
+HANDLE duplicate_handle(HANDLE handle, int *error);
 const char *fd_path(int fd); // resolved path or nullptr
 ErrorOr<int> fd_flags(int fd);
 bool fd_nonblock(int fd);
@@ -224,6 +234,13 @@ uintptr_t fd_console_id(int fd);
 // caller decides).  write=true asks writability (always true
 // for a live pipe end).
 bool fd_pipe_ready(int fd, bool write);
+// A PIPE_FILE that is an inherited connected AF_UNIX socket
+// end (spawn descriptor port=1): sendmsg/recvmsg broker
+// ancillary data over the proxy base path instead of
+// reporting ENOTSOCK.  Plain pipe-proxy ends (stdio, async
+// pipes) are not marked and keep pipe semantics.
+void fd_mark_pipe_unix(int fd);
+bool fd_pipe_unix(int fd);
 ErrorOr<uintptr_t> fd_socket(int fd);
 // shutdown() state for socket fds: after SHUT_RD, reads report EOF
 // (ws2 recv would fail with ENOTCONN instead); after SHUT_WR,

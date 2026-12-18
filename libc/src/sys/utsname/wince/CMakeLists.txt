@@ -8,6 +8,7 @@ add_entrypoint_object(
     ../uname.h
   DEPENDS
     libc.hdr.errno_macros
+    libc.hdr.types.struct_utsname
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.ext
     libc.src.__support.OSUtil.wince.ext_impl

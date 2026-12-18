@@ -296,6 +296,12 @@ struct sock_state {
   bool connected;
   bool passcred;
   WINCE_SOCKET peer_sock; // same-process peer, INVALID when none
+  // Pipe-proxy base when one end of this AF_UNIX connection
+  // was inherited by a spawned child (process.cpp proxy):
+  // ancillary data then brokers over this key, because the
+  // child end is a pipe-file fd that cannot claim the
+  // same-process queue.  Set on both ends' states.
+  char *proxy_base;
   ScmBatch *scm_head;
   ScmBatch *scm_tail;
 };
@@ -348,6 +354,7 @@ static void sock_state_forget(WINCE_SOCKET s) {
       heap_free(st->marker_path);
     heap_free(st->bound_path);
     heap_free(st->peer_path);
+    heap_free(st->proxy_base);
     queue = st->scm_head;
     // Unpair the same-process peer.
     if (st->peer_sock != WINCE_INVALID_SOCKET) {
@@ -1478,8 +1485,12 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
     libc_errno = EFAULT;
     return -1;
   }
-  WINCE_SOCKET s;
-  if (sock_of(fd, &s) != 0)
+  // An inherited AF_UNIX end is a pipe-file fd (spawn proxy),
+  // not a socket: data goes through the proxy files and
+  // ancillary data brokers over the proxy base key.
+  bool pipe_unix = fd_pipe_unix(fd);
+  WINCE_SOCKET s = WINCE_INVALID_SOCKET;
+  if (!pipe_unix && sock_of(fd, &s) != 0)
     return -1;
   // Parse ancillary data first; nothing is sent on a bad cmsg.
   int send_fds[16];
@@ -1574,15 +1585,38 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
   if (send_count > 0 || send_cred) {
     int family = 0;
     bool connected = false;
-    sock_states_acquire();
-    struct sock_state *st = sock_state_of(s, 0);
-    if (st != nullptr) {
-      peer = st->peer_sock;
-      family = st->family;
-      connected = st->connected;
+    char *proxy_base = nullptr;
+    if (pipe_unix) {
+      family = AF_UNIX;
+      connected = true;
+      const char *base = fd_path(fd);
+      proxy_base = base != nullptr ? str_dup(base) : nullptr;
+    } else {
+      sock_states_acquire();
+      struct sock_state *st = sock_state_of(s, 0);
+      if (st != nullptr) {
+        peer = st->peer_sock;
+        family = st->family;
+        connected = st->connected;
+        if (st->proxy_base != nullptr)
+          proxy_base = str_dup(st->proxy_base);
+      }
+      sock_states_release();
     }
-    sock_states_release();
-    if (peer == WINCE_INVALID_SOCKET) {
+    if (proxy_base != nullptr) {
+      // One end of this connection lives in a spawned child
+      // as a pipe-file fd: the same-process queue would strand
+      // the batch in this process.  Broker over the proxy
+      // base key, which the child end claims from.
+      int rc = complete::broker_prepare_key(proxy_base, send_fds,
+                                            send_count, send_cred,
+                                            &broker_token);
+      heap_free(proxy_base);
+      if (rc != 0) {
+        libc_errno = rc;
+        return -1;
+      }
+    } else if (peer == WINCE_INVALID_SOCKET) {
       // Cross-process peer: broker the batch (complete.cpp).
       // Only connected AF_UNIX has a channel identity; anything
       // else (TCP, unconnected datagram) is ENOTSUP, as on
@@ -1650,9 +1684,26 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
     inline_memcpy(buf + off, msg->msg_iov[i].iov_base, msg->msg_iov[i].iov_len);
     off += msg->msg_iov[i].iov_len;
   }
-  ssize_t rc = sock_sendto(fd, buf, (size_t)total, flags,
-                      (const struct sockaddr *)msg->msg_name,
-                      msg->msg_namelen);
+  ssize_t rc;
+  if (pipe_unix) {
+    size_t done = 0;
+    rc = 0;
+    while (done < (size_t)total) {
+      IoResult wrote = fd_write(fd, buf + done, (size_t)total - done);
+      if (wrote.error != 0 || wrote.value == 0) {
+        rc = -1;
+        libc_errno = wrote.error != 0 ? wrote.error : EIO;
+        break;
+      }
+      done += wrote.value;
+    }
+    if (rc == 0)
+      rc = total;
+  } else {
+    rc = sock_sendto(fd, buf, (size_t)total, flags,
+                     (const struct sockaddr *)msg->msg_name,
+                     msg->msg_namelen);
+  }
   heap_free(buf);
   if (rc < 0 && broker_token != nullptr) {
     // The message did not go out; withdraw the transfer file so
@@ -1694,8 +1745,10 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
     libc_errno = EFAULT;
     return -1;
   }
-  WINCE_SOCKET s;
-  if (sock_of(fd, &s) != 0)
+  // Inherited AF_UNIX end (pipe-file fd): see sock_sendmsg.
+  bool pipe_unix = fd_pipe_unix(fd);
+  WINCE_SOCKET s = WINCE_INVALID_SOCKET;
+  if (!pipe_unix && sock_of(fd, &s) != 0)
     return -1;
   ssize_t total = iov_total(msg->msg_iov, msg->msg_iovlen);
   if (total < 0)
@@ -1706,9 +1759,29 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
     return -1;
   }
   socklen_t addrlen = msg->msg_namelen;
-  ssize_t rc = sock_recvfrom(fd, buf, (size_t)total, flags,
-                        (struct sockaddr *)msg->msg_name,
-                        msg->msg_name != nullptr ? &addrlen : nullptr);
+  ssize_t rc;
+  if (pipe_unix) {
+    if (total == 0) {
+      rc = 0;
+    } else if ((flags & MSG_DONTWAIT) != 0 &&
+               !fd_pipe_ready(fd, false)) {
+      heap_free(buf);
+      libc_errno = EAGAIN;
+      return -1;
+    } else {
+      IoResult got = fd_read(fd, buf, (size_t)total);
+      if (got.error != 0) {
+        heap_free(buf);
+        libc_errno = got.error;
+        return -1;
+      }
+      rc = static_cast<ssize_t>(got.value);
+    }
+  } else {
+    rc = sock_recvfrom(fd, buf, (size_t)total, flags,
+                       (struct sockaddr *)msg->msg_name,
+                       msg->msg_name != nullptr ? &addrlen : nullptr);
+  }
   if (rc >= 0) {
     msg->msg_namelen = addrlen;
     msg->msg_flags = 0;
@@ -1728,25 +1801,38 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
     if (msg->msg_control != nullptr && msg->msg_controllen != 0) {
       ScmBatch *batch = nullptr;
       bool passcred = false;
-      sock_states_acquire();
-      struct sock_state *st = sock_state_of(s, 0);
-      if (st != nullptr) {
-        passcred = st->passcred;
-        batch = st->scm_head;
-        if (batch != nullptr) {
-          st->scm_head = batch->next;
-          if (st->scm_head == nullptr)
-            st->scm_tail = nullptr;
-          batch->next = nullptr;
+      char *proxy_base = nullptr;
+      if (pipe_unix) {
+        const char *base = fd_path(fd);
+        proxy_base = base != nullptr ? str_dup(base) : nullptr;
+      } else {
+        sock_states_acquire();
+        struct sock_state *st = sock_state_of(s, 0);
+        if (st != nullptr) {
+          passcred = st->passcred;
+          if (st->proxy_base != nullptr)
+            proxy_base = str_dup(st->proxy_base);
+          batch = st->scm_head;
+          if (batch != nullptr) {
+            st->scm_head = batch->next;
+            if (st->scm_head == nullptr)
+              st->scm_tail = nullptr;
+            batch->next = nullptr;
+          }
         }
+        sock_states_release();
       }
-      sock_states_release();
       // Cross-process batch: claim the oldest broker transfer
-      // for this socket pair when no same-process batch queued.
+      // when no same-process batch queued.  A proxied
+      // connection brokers over the proxy-base key; a plain
+      // connected AF_UNIX socket over its port pair.
       complete::BrokerBatch broker_batch;
       bool have_broker = false;
       if (batch == nullptr) {
-        int claimed = complete::broker_claim(fd, &broker_batch);
+        int claimed = proxy_base != nullptr
+                          ? complete::broker_claim_key(proxy_base,
+                                                       &broker_batch)
+                          : complete::broker_claim(fd, &broker_batch);
         if (claimed > 0) {
           have_broker = true;
         } else if (claimed < 0) {
@@ -1811,22 +1897,33 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
       }
       msg->msg_controllen = used;
       heap_free(batch);
+      heap_free(proxy_base);
     } else {
       msg->msg_controllen = 0;
       // No control buffer: ancillary data is discarded and
       // MSG_CTRUNC says so, instead of the batch (and its fds)
       // staying queued for an unrelated later recvmsg.
       ScmBatch *batch = nullptr;
-      sock_states_acquire();
-      struct sock_state *st = sock_state_of(s, 0);
-      if (st != nullptr && st->scm_head != nullptr) {
-        batch = st->scm_head;
-        st->scm_head = batch->next;
-        if (st->scm_head == nullptr)
-          st->scm_tail = nullptr;
-        batch->next = nullptr;
+      char *proxy_base = nullptr;
+      if (pipe_unix) {
+        const char *base = fd_path(fd);
+        proxy_base = base != nullptr ? str_dup(base) : nullptr;
+      } else {
+        sock_states_acquire();
+        struct sock_state *st = sock_state_of(s, 0);
+        if (st != nullptr) {
+          if (st->proxy_base != nullptr)
+            proxy_base = str_dup(st->proxy_base);
+          if (st->scm_head != nullptr) {
+            batch = st->scm_head;
+            st->scm_head = batch->next;
+            if (st->scm_head == nullptr)
+              st->scm_tail = nullptr;
+            batch->next = nullptr;
+          }
+        }
+        sock_states_release();
       }
-      sock_states_release();
       if (batch != nullptr) {
         msg->msg_flags |= MSG_CTRUNC;
         for (int i = 0; i < batch->count; ++i)
@@ -1834,12 +1931,17 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
         heap_free(batch);
       } else {
         complete::BrokerBatch broker_batch;
-        if (complete::broker_claim(fd, &broker_batch) > 0) {
+        int claimed = proxy_base != nullptr
+                          ? complete::broker_claim_key(proxy_base,
+                                                       &broker_batch)
+                          : complete::broker_claim(fd, &broker_batch);
+        if (claimed > 0) {
           msg->msg_flags |= MSG_CTRUNC;
           for (int i = 0; i < broker_batch.count; ++i)
             fd_close(broker_batch.fds[i]);
         }
       }
+      heap_free(proxy_base);
     }
   }
   heap_free(buf);
@@ -3077,6 +3179,36 @@ void __wince_socket_mark_unix(int fd) {
     st->connected = true;
   }
   sock_states_release();
+}
+
+// Spawn pipe proxy (process.cpp): this socket end is being
+// inherited by a child as a pipe-file fd over `base`.
+// Returns 1 for a connected AF_UNIX end (the descriptor then
+// marks the child fd as a unix end), else 0.  Both ends'
+// states record the base so sendmsg on either parent end
+// brokers ancillary data over the key channel, and recvmsg
+// on the parent peer can claim a batch the child did not.
+int __wince_socket_proxy_started(uintptr_t sock_value,
+                                 const char *base) {
+  using namespace LIBC_NAMESPACE::wince;
+  int is_unix = 0;
+  sock_states_acquire();
+  struct sock_state *st =
+      sock_state_of(static_cast<WINCE_SOCKET>(sock_value), 0);
+  if (st != nullptr && st->family == AF_UNIX && st->connected) {
+    is_unix = 1;
+    heap_free(st->proxy_base);
+    st->proxy_base = str_dup(base);
+    if (st->peer_sock != WINCE_INVALID_SOCKET) {
+      struct sock_state *peer = sock_state_of(st->peer_sock, 1);
+      if (peer != nullptr) {
+        heap_free(peer->proxy_base);
+        peer->proxy_base = str_dup(base);
+      }
+    }
+  }
+  sock_states_release();
+  return is_unix;
 }
 
 } // extern "C"

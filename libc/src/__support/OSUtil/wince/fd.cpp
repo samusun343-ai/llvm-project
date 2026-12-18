@@ -118,6 +118,7 @@ struct FdEntry {
   HANDLE pipe_in = nullptr; // PIPE_FILE only: read-side data handle
   int64_t pipe_offset = 0;  // PIPE_FILE only: read position
   bool pipe_reversed = false; // PIPE_FILE parent side (see fd.h)
+  bool pipe_unix = false; // PIPE_FILE inherited AF_UNIX end (fd.h)
   void *heartbeat = nullptr; // PIPE_FILE only: PipeHeartbeat*
 };
 
@@ -219,6 +220,7 @@ void clear_entry(FdEntry &e) {
   e.pipe_in = nullptr;
   e.pipe_offset = 0;
   e.pipe_reversed = false;
+  e.pipe_unix = false;
   e.heartbeat = nullptr;
 }
 
@@ -2097,6 +2099,16 @@ bool fd_pipe_ready(int fd, bool write) {
          pipe_marker_exists(e.path, e.pipe_reversed ? ".out.eof" : ".in.eof");
 }
 
+void fd_mark_pipe_unix(int fd) {
+  if (fd_is_open(fd) && fd_table[fd].kind == FdKind::PIPE_FILE)
+    fd_table[fd].pipe_unix = true;
+}
+
+bool fd_pipe_unix(int fd) {
+  return fd_is_open(fd) && fd_table[fd].kind == FdKind::PIPE_FILE &&
+         fd_table[fd].pipe_unix;
+}
+
 ErrorOr<uintptr_t> fd_socket(int fd) {
   if (!fd_is_open(fd))
     return Error(EBADF);
@@ -3019,7 +3031,7 @@ int link_read_resolved(const char *resolved, char *target, size_t cap) {
 // resolved path (caller frees), or nullptr with *error set.
 char *link_target_resolved(const char *resolved, const char *target,
                            int *error) {
-  if (target[0] == '/')
+  if (target[0] == '/' || target[0] == '\\')
     return resolve_path(target, error);
   // Relative: directory part of resolved + '/' + target.
   size_t dir_len = str_len(resolved);
@@ -3273,6 +3285,210 @@ int fifo_open_resolved(const char *resolved, int flags, int *error) {
 } // namespace wince
 } // namespace LIBC_NAMESPACE_DECL
 
+
+namespace LIBC_NAMESPACE_DECL {
+namespace wince {
+namespace {
+
+// --- handle duplication without a process handle -----------------------
+// Measured on QEMU (probe 12/13): DuplicateHandle with the desktop
+// current-process pseudo-handle (HANDLE)-1 fails EBADF
+// (ERROR_INVALID_HANDLE) on this device, and there is no
+// GetCurrentProcess import to ask for the real value.  So a file
+// handle the fd layer knows -- still in the table, or detached
+// through __wince_fd_detach_handle / an earlier duplication, which
+// registers its resolved path and access here -- is duplicated by
+// reopening the same path with the same access and seeking the
+// clone to the source's current position.  Classification:
+// Partial.  The clone is a real, independently closable native
+// handle to the same file, but it is a second open file
+// description: positions move independently after duplication
+// (desktop DuplicateHandle shares one position), record locks are
+// not shared, and a file deleted since the original open cannot
+// be cloned (ENOENT, honestly).  Foreign handles (mutex/event/
+// thread/process, or a CreateFileW handle the layer never saw)
+// fall through to DuplicateHandle with a runtime-resolved
+// GetCurrentProcess when coredll provides one by name -- the same
+// runtime-resolution pattern process.cpp uses for OpenProcess --
+// and otherwise fail ENOTSUP rather than inventing a handle.
+// Registry entries are dropped when the handle is adopted back
+// into the table; a caller who CloseHandles a registered handle
+// directly leaves a stale entry, so a later handle reusing the
+// value could be mistaken for the registered file.  That is the
+// price of tracking ownership the layer handed out; adoption and
+// duplication are the tracked paths.
+struct DetachedHandle {
+  HANDLE handle;
+  char *path; // resolved '/'-path, owned
+  int flags;
+  bool readable;
+  bool writable;
+  bool append;
+};
+DetachedHandle *detached_handles = nullptr;
+size_t detached_count = 0;
+size_t detached_capacity = 0;
+
+void register_detached_handle(HANDLE handle, const char *path, int flags,
+                              bool readable, bool writable, bool append) {
+  if (handle == nullptr || path == nullptr)
+    return;
+  lock_fd_table();
+  for (size_t i = 0; i < detached_count; ++i) {
+    if (detached_handles[i].handle == handle) {
+      unlock_fd_table();
+      return; // already tracked; first registration wins
+    }
+  }
+  if (detached_count == detached_capacity) {
+    size_t cap = detached_capacity == 0 ? 16 : detached_capacity * 2;
+    auto *grown = static_cast<DetachedHandle *>(
+        heap_realloc(detached_handles, cap * sizeof(DetachedHandle)));
+    if (grown == nullptr) {
+      unlock_fd_table();
+      return; // duplication of this handle will fail honestly
+    }
+    detached_handles = grown;
+    detached_capacity = cap;
+  }
+  char *copy = str_dup(path);
+  if (copy == nullptr) {
+    unlock_fd_table();
+    return;
+  }
+  detached_handles[detached_count++] = {handle, copy, flags, readable,
+                                        writable, append};
+  unlock_fd_table();
+}
+
+// Remove and return the registry entry for `handle`, if any.
+// The caller owns the returned path.
+bool take_detached_handle(HANDLE handle, char **path, int *flags,
+                          bool *readable, bool *writable, bool *append) {
+  lock_fd_table();
+  for (size_t i = 0; i < detached_count; ++i) {
+    if (detached_handles[i].handle != handle)
+      continue;
+    *path = detached_handles[i].path;
+    *flags = detached_handles[i].flags;
+    *readable = detached_handles[i].readable;
+    *writable = detached_handles[i].writable;
+    *append = detached_handles[i].append;
+    detached_handles[i] = detached_handles[--detached_count];
+    unlock_fd_table();
+    return true;
+  }
+  unlock_fd_table();
+  return false;
+}
+
+HANDLE reopen_clone(HANDLE source, const char *path, int flags, bool readable,
+                    bool writable, bool append, int *error) {
+  int conv_error = 0;
+  WCHAR *wide = resolved_to_utf16(path, &conv_error);
+  if (wide == nullptr) {
+    *error = conv_error;
+    return nullptr;
+  }
+  DWORD access = (readable ? GENERIC_READ : 0) | (writable ? GENERIC_WRITE : 0);
+  HANDLE clone = ::CreateFileW(wide, access, FILE_SHARE_RW, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  heap_free(wide);
+  if (clone == INVALID_HANDLE_VALUE) {
+    *error = last_errno();
+    return nullptr;
+  }
+  // Start the clone at the source's current position; the two
+  // positions are independent from here on (see above).
+  int32_t high = 0;
+  DWORD low = ::SetFilePointer(source, 0, &high, FILE_CURRENT);
+  if (low != INVALID_SET_FILE_POINTER || ::GetLastError() == 0) {
+    int32_t clone_high = high;
+    ::SetFilePointer(clone, static_cast<int32_t>(low), &clone_high, FILE_BEGIN);
+  }
+  register_detached_handle(clone, path, flags, readable, writable, append);
+  return clone;
+}
+
+} // namespace
+
+int fd_for_handle(HANDLE handle) {
+  if (handle == nullptr)
+    return -1;
+  for (int i = 0; i < MAX_FDS; ++i)
+    if (fd_table[i].kind == FdKind::FILE && fd_table[i].handle == handle)
+      return i;
+  return -1;
+}
+
+HANDLE duplicate_handle(HANDLE handle, int *error) {
+  *error = 0;
+  if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+    *error = EINVAL;
+    return nullptr;
+  }
+  int fd = fd_for_handle(handle);
+  if (fd >= 0 && fd_table[fd].path != nullptr) {
+    FdEntry &e = fd_table[fd];
+    return reopen_clone(handle, e.path, e.flags, e.readable, e.writable,
+                        e.append, error);
+  }
+  // Detached registry: copy the entry out under the lock (the
+  // entry itself stays; the source remains owned by the caller).
+  char *path = nullptr;
+  int flags = 0;
+  bool readable = false, writable = false, append = false;
+  lock_fd_table();
+  for (size_t i = 0; i < detached_count; ++i) {
+    if (detached_handles[i].handle == handle) {
+      path = str_dup(detached_handles[i].path);
+      flags = detached_handles[i].flags;
+      readable = detached_handles[i].readable;
+      writable = detached_handles[i].writable;
+      append = detached_handles[i].append;
+      break;
+    }
+  }
+  unlock_fd_table();
+  if (path != nullptr) {
+    HANDLE clone =
+        reopen_clone(handle, path, flags, readable, writable, append, error);
+    heap_free(path);
+    return clone;
+  }
+  // Foreign handle: native duplication needs a real current
+  // process handle.  Resolve GetCurrentProcess by name at runtime
+  // (no new import); absent that, refuse honestly.
+  using GetCurrentProcessFn = HANDLE (*)();
+  static GetCurrentProcessFn get_current_process = nullptr;
+  static volatile int32_t get_current_process_state = 0;
+  if (get_current_process_state == 0) {
+    static const WCHAR coredll[] = {'c', 'o', 'r', 'e', 'd', 'l', 'l', '.',
+                                    'd', 'l', 'l', 0};
+    HANDLE module = ::GetModuleHandleW(coredll);
+    if (module != nullptr)
+      get_current_process = reinterpret_cast<GetCurrentProcessFn>(
+          ::GetProcAddressA(module, "GetCurrentProcess"));
+    ::InterlockedExchange(&get_current_process_state,
+                          get_current_process != nullptr ? 1 : 2);
+  }
+  if (get_current_process == nullptr) {
+    *error = ENOTSUP;
+    return nullptr;
+  }
+  HANDLE self = get_current_process();
+  HANDLE dup = nullptr;
+  if (!::DuplicateHandle(self, handle, self, &dup, 0, 0,
+                         2 /* DUPLICATE_SAME_ACCESS */)) {
+    *error = last_errno();
+    return nullptr;
+  }
+  return dup;
+}
+
+} // namespace wince
+} // namespace LIBC_NAMESPACE_DECL
+
 // --- os::wince base contracts (fd table family + __wince_open) -----
 // Contract: rust/os-wince-report.md 4.1 in the toolchain record.
 // Borrowed lookups return the native object behind a descriptor or
@@ -3302,14 +3518,17 @@ void *__wince_fd_detach_handle(int fd) {
   if (handle == nullptr)
     return nullptr;
   if (e.refcount != nullptr && *e.refcount > 1) {
-    // dup'd slots share this handle.  Transfer a duplicate (same
-    // open-file description, shared file position) so the other
-    // descriptors keep working; the table keeps the original.
-    HANDLE dup = nullptr;
-    HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
-    if (!::DuplicateHandle(self, handle, self, &dup, 0, 0,
-                           2 /* DUPLICATE_SAME_ACCESS */))
+    // dup'd slots share this handle.  Transfer a duplicate so the
+    // other descriptors keep working; the table keeps the
+    // original.  The duplicate is the fd-layer reopen clone (see
+    // duplicate_handle): a second description at the same
+    // position, not a shared one -- Partial, stated there.
+    int dup_error = 0;
+    HANDLE dup = duplicate_handle(handle, &dup_error);
+    if (dup == nullptr) {
+      LIBC_NAMESPACE::libc_errno = dup_error;
       return nullptr; // descriptor untouched
+    }
     drop_rec_locks(e.path);
     refcount_dec(e.refcount);
     if (__wince_ext_fd_closed != nullptr)
@@ -3324,6 +3543,10 @@ void *__wince_fd_detach_handle(int fd) {
   // it from the pending list lets the sweep retry the delete
   // after the caller closes it (the attempt while it is still
   // open fails with a sharing violation and the entry stays).
+  // Remember path/access so the detached handle can still be
+  // duplicated or installed as a std handle (duplicate_handle).
+  register_detached_handle(handle, e.path, e.flags, e.readable, e.writable,
+                           e.append);
   drop_rec_locks(e.path);
   drop_flocks(e.refcount);
   heap_free(e.path);
@@ -3360,12 +3583,26 @@ int __wince_handle_to_fd(void *handle) {
   clear_entry(e);
   e.kind = FdKind::FILE;
   e.handle = h;
-  e.flags = O_RDWR_V;
-  // Access mode of an adopted handle is not queryable here;
-  // readable/writable are both claimed and the native ReadFile /
-  // WriteFile reports the real restriction as an errno.
-  e.readable = true;
-  e.writable = true;
+  char *path = nullptr;
+  int flags = 0;
+  bool readable = false, writable = false, append = false;
+  if (take_detached_handle(h, &path, &flags, &readable, &writable, &append)) {
+    // A handle this layer detached or duplicated earlier: its
+    // path and access are known exactly, restore them.
+    e.path = path;
+    e.flags = flags;
+    e.readable = readable;
+    e.writable = writable;
+    e.append = append;
+  } else {
+    e.flags = O_RDWR_V;
+    // Access mode of a foreign adopted handle is not queryable
+    // here; readable/writable are both claimed and the native
+    // ReadFile / WriteFile reports the real restriction as an
+    // errno.
+    e.readable = true;
+    e.writable = true;
+  }
   return fd;
 }
 

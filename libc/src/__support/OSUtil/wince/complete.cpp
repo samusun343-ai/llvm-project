@@ -106,9 +106,13 @@ struct Identity {
   int32_t ruid, euid, suid;
   int32_t rgid, egid, sgid;
   int32_t groups[32];
-  int group_count; // 0 means the default single group 0
+  int group_count;
 };
-Identity identity;
+// The single virtual user starts in its own group 0, so
+// getgroups/__wince_current_identity report [0] -- the same set
+// stat reports as gid -- until setgroups replaces it (including
+// with the empty set, which then really is empty).
+Identity identity = {0, 0, 0, 0, 0, 0, {0}, 1};
 LazyLock identity_lock;
 
 bool valid_id(int32_t id) { return id >= 0; }
@@ -279,7 +283,7 @@ int identity_getgroups(int size, int32_t *list) {
   if (size < 0)
     return -EINVAL;
   identity_lock.lock();
-  int count = identity.group_count == 0 ? 1 : identity.group_count;
+  int count = identity.group_count;
   if (size == 0) {
     identity_lock.unlock();
     return count;
@@ -661,14 +665,21 @@ extern "C" int __wince_set_std_handle(int which, void *handle) {
   }
   if (handle == INVALID_HANDLE_VALUE)
     return fail_errno(EINVAL);
-  // Duplicate first, adopt the duplicate into a scratch fd, then
-  // dup2 it onto the slot: the caller keeps the original, and on
-  // any failure the slot is untouched.
-  HANDLE dup = nullptr;
-  HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
-  if (!::DuplicateHandle(self, static_cast<HANDLE>(handle), self, &dup, 0, 0,
-                         2 /* DUPLICATE_SAME_ACCESS */))
-    return fail_errno(last_errno());
+  // A handle the fd table already owns: dup2 its descriptor onto
+  // the slot (shared description, exactly dup2 semantics).
+  int owned_fd = fd_for_handle(static_cast<HANDLE>(handle));
+  if (owned_fd >= 0)
+    return __wince_set_std_fd(which, owned_fd);
+  // Otherwise duplicate first (fd-layer reopen clone for a known
+  // file handle; DuplicateHandle with the pseudo-handle is
+  // measured EBADF here -- see fd.cpp duplicate_handle), adopt
+  // the duplicate into a scratch fd, then dup2 it onto the slot:
+  // the caller keeps the original, and on any failure the slot
+  // is untouched.
+  int dup_error = 0;
+  HANDLE dup = duplicate_handle(static_cast<HANDLE>(handle), &dup_error);
+  if (dup == nullptr)
+    return fail_errno(dup_error);
   int scratch = __wince_handle_to_fd(dup);
   if (scratch < 0) {
     ::CloseHandle(dup);
@@ -2833,21 +2844,39 @@ bool broker_write_file(const char *path, const unsigned char *data,
   return ok;
 }
 
+// Transfer-file path for a key channel (the pipe-proxy base
+// of an inherited AF_UNIX end): "<key>.scm-<seq>.tmp" beside
+// the proxy files, which both processes already share.
+// Caller frees.
+char *broker_key_path(const char *key, uint32_t seq) {
+  char suffix[32];
+  size_t pos = 0;
+  suffix[0] = '\0';
+  append_str(suffix, sizeof(suffix), &pos, ".scm-");
+  append_uint(suffix, sizeof(suffix), &pos, seq, 10);
+  append_str(suffix, sizeof(suffix), &pos, ".tmp");
+  size_t key_len = str_len(key);
+  auto *out = static_cast<char *>(heap_alloc(key_len + pos + 1));
+  if (out == nullptr)
+    return nullptr;
+  inline_memcpy(out, key, key_len);
+  inline_memcpy(out + key_len, suffix, pos + 1);
+  return out;
+}
+
 } // namespace
 
-int broker_prepare(int fd, const int *fds, int count, bool send_cred,
-                   char **token_out) {
+namespace {
+// Shared prepare: describe + write the transfer file.  The
+// channel is either the loopback port pair (key == nullptr)
+// or a key path (inherited AF_UNIX end over a pipe proxy).
+int broker_prepare_common(int src_port, int dst_port, const char *key,
+                          const int *fds, int count, bool send_cred,
+                          char **token_out) {
   *token_out = nullptr;
   BrokerWs2 *ws2 = resolve_broker_ws2();
   if (ws2 == nullptr)
     return ENOTSUP;
-  auto sock = fd_socket(fd);
-  if (!sock.has_value())
-    return sock.error();
-  int src_port = socket_port(ws2, sock.value(), false);
-  int dst_port = socket_port(ws2, sock.value(), true);
-  if (src_port <= 0 || dst_port <= 0)
-    return ENOTCONN; // broker needs a connected pair (see header)
   BrokerDesc descs[16];
   int described = 0;
   int rc = 0;
@@ -2878,7 +2907,10 @@ int broker_prepare(int fd, const int *fds, int count, bool send_cred,
       // Exclusive create; a sequence collision retries fresh.
       for (int attempt = 0; attempt < 8 && path == nullptr; ++attempt) {
         uint32_t seq = broker_next_seq();
-        char *candidate = broker_path(src_port, dst_port, seq, ".tmp");
+        char *candidate = key != nullptr
+                              ? broker_key_path(key, seq)
+                              : broker_path(src_port, dst_port, seq,
+                                            ".tmp");
         if (candidate == nullptr) {
           rc = ENOMEM;
           break;
@@ -2899,9 +2931,37 @@ int broker_prepare(int fd, const int *fds, int count, bool send_cred,
     heap_free(path);
     return rc;
   }
-  broker_signal_event(src_port, dst_port);
+  if (key == nullptr)
+    broker_signal_event(src_port, dst_port);
   *token_out = path;
   return 0;
+}
+} // namespace
+
+int broker_prepare(int fd, const int *fds, int count, bool send_cred,
+                   char **token_out) {
+  *token_out = nullptr;
+  BrokerWs2 *ws2 = resolve_broker_ws2();
+  if (ws2 == nullptr)
+    return ENOTSUP;
+  auto sock = fd_socket(fd);
+  if (!sock.has_value())
+    return sock.error();
+  int src_port = socket_port(ws2, sock.value(), false);
+  int dst_port = socket_port(ws2, sock.value(), true);
+  if (src_port <= 0 || dst_port <= 0)
+    return ENOTCONN; // broker needs a connected pair (see header)
+  return broker_prepare_common(src_port, dst_port, nullptr, fds,
+                               count, send_cred, token_out);
+}
+
+int broker_prepare_key(const char *key, const int *fds, int count,
+                       bool send_cred, char **token_out) {
+  *token_out = nullptr;
+  if (key == nullptr || key[0] == '\0')
+    return EINVAL;
+  return broker_prepare_common(0, 0, key, fds, count, send_cred,
+                               token_out);
 }
 
 void broker_rollback(char *token) {
@@ -2913,23 +2973,20 @@ void broker_rollback(char *token) {
 
 namespace {
 
-// Find the oldest transfer file for src->dst.  Returns its path
+// Find the oldest transfer file in `dir` whose name starts
+// with `prefix` and ends "-<10-digit seq>.tmp" (the seq is
+// part of the prefix tail for the port channel, and follows
+// ".scm-" for the key channel; either way the 10 digits right
+// after `prefix` order the files).  Returns its path
 // (caller frees) or nullptr.
-char *broker_oldest(int src_port, int dst_port) {
-  char dir[512];
-  if (!broker_temp_dir(dir, sizeof(dir)))
-    return nullptr;
-  char pattern[640];
+char *broker_oldest_in(const char *dir, const char *prefix) {
+  char pattern[768];
   size_t pos = 0;
   pattern[0] = '\0';
   append_str(pattern, sizeof(pattern), &pos, dir);
-  append_str(pattern, sizeof(pattern), &pos, "/.wince-scm-");
-  append_uint(pattern, sizeof(pattern), &pos,
-              static_cast<uint32_t>(src_port), 0);
-  append_str(pattern, sizeof(pattern), &pos, "-");
-  append_uint(pattern, sizeof(pattern), &pos,
-              static_cast<uint32_t>(dst_port), 0);
-  append_str(pattern, sizeof(pattern), &pos, "-*.tmp");
+  append_str(pattern, sizeof(pattern), &pos, "/");
+  append_str(pattern, sizeof(pattern), &pos, prefix);
+  append_str(pattern, sizeof(pattern), &pos, "*.tmp");
   int error = 0;
   char *resolved = resolve_path(pattern, &error);
   if (resolved == nullptr)
@@ -2943,23 +3000,12 @@ char *broker_oldest(int src_port, int dst_port) {
   heap_free(wide);
   if (search == INVALID_HANDLE_VALUE)
     return nullptr;
-  char best_name[128];
+  char best_name[256];
   best_name[0] = '\0';
   uint32_t best_seq = 0xFFFFFFFFu;
-  // Filename tail is -<10-digit seq>.tmp; compare numerically.
-  char prefix[64];
-  size_t ppos = 0;
-  prefix[0] = '\0';
-  append_str(prefix, sizeof(prefix), &ppos, ".wince-scm-");
-  append_uint(prefix, sizeof(prefix), &ppos,
-              static_cast<uint32_t>(src_port), 0);
-  append_str(prefix, sizeof(prefix), &ppos, "-");
-  append_uint(prefix, sizeof(prefix), &ppos,
-              static_cast<uint32_t>(dst_port), 0);
-  append_str(prefix, sizeof(prefix), &ppos, "-");
   size_t prefix_len = str_len(prefix);
   for (;;) {
-    char name[128];
+    char name[256];
     __wince_utf16_to_utf8(name, sizeof(name), find.file_name);
     bool match = true;
     for (size_t i = 0; i < prefix_len; ++i)
@@ -2979,9 +3025,8 @@ char *broker_oldest(int src_port, int dst_port) {
       if (digits && seq < best_seq) {
         best_seq = seq;
         size_t n = str_len(name);
-        if (n + 1 <= sizeof(best_name)) {
+        if (n + 1 <= sizeof(best_name))
           inline_memcpy(best_name, name, n + 1);
-        }
       }
     }
     if (!::FindNextFileW(search, &find))
@@ -2999,6 +3044,46 @@ char *broker_oldest(int src_port, int dst_port) {
   out[dir_len] = '/';
   inline_memcpy(out + dir_len + 1, best_name, name_len + 1);
   return out;
+}
+
+char *broker_oldest(int src_port, int dst_port) {
+  char dir[512];
+  if (!broker_temp_dir(dir, sizeof(dir)))
+    return nullptr;
+  char prefix[64];
+  size_t pos = 0;
+  prefix[0] = '\0';
+  append_str(prefix, sizeof(prefix), &pos, ".wince-scm-");
+  append_uint(prefix, sizeof(prefix), &pos,
+              static_cast<uint32_t>(src_port), 0);
+  append_str(prefix, sizeof(prefix), &pos, "-");
+  append_uint(prefix, sizeof(prefix), &pos,
+              static_cast<uint32_t>(dst_port), 0);
+  append_str(prefix, sizeof(prefix), &pos, "-");
+  return broker_oldest_in(dir, prefix);
+}
+
+// Key channel: transfer files sit beside the proxy files,
+// named "<key>.scm-<seq>.tmp".
+char *broker_oldest_key(const char *key) {
+  const char *slash = nullptr;
+  for (const char *p = key; *p != '\0'; ++p)
+    if (*p == '/')
+      slash = p;
+  if (slash == nullptr || slash == key)
+    return nullptr;
+  char dir[512];
+  size_t dir_len = static_cast<size_t>(slash - key);
+  if (dir_len + 1 > sizeof(dir))
+    return nullptr;
+  inline_memcpy(dir, key, dir_len);
+  dir[dir_len] = '\0';
+  char prefix[256];
+  size_t pos = 0;
+  prefix[0] = '\0';
+  append_str(prefix, sizeof(prefix), &pos, slash + 1);
+  append_str(prefix, sizeof(prefix), &pos, ".scm-");
+  return broker_oldest_in(dir, prefix);
 }
 
 } // namespace
@@ -3020,29 +3105,11 @@ bool broker_pending(int fd) {
   return pending;
 }
 
-int broker_claim(int fd, BrokerBatch *out) {
-  *out = BrokerBatch{};
-  BrokerWs2 *ws2 = resolve_broker_ws2();
-  if (ws2 == nullptr)
-    return 0;
-  auto sock = fd_socket(fd);
-  if (!sock.has_value())
-    return 0;
-  int dst_port = socket_port(ws2, sock.value(), false);
-  int src_port = socket_port(ws2, sock.value(), true);
-  if (src_port <= 0 || dst_port <= 0)
-    return 0;
-  // The sender wrote the file before the data, so it should
-  // already be visible; poll briefly for filesystem visibility
-  // and consume the named event when it fires.
-  char *path = nullptr;
-  for (int attempt = 0; attempt < 20 && path == nullptr; ++attempt) {
-    path = broker_oldest(src_port, dst_port);
-    if (path == nullptr)
-      ::Sleep(5);
-  }
-  if (path == nullptr)
-    return 0;
+namespace {
+// Claim one transfer file (takes ownership of `path`) and
+// materialise its batch.  1 / 0 (lost the claim race) /
+// -errno, as broker_claim.
+int broker_claim_file(char *path, BrokerBatch *out, BrokerWs2 *ws2) {
   // Claim by rename: a second claimer (another thread recvmsg-ing
   // the same socket) then finds the next file or none.
   char claimed[640];
@@ -3125,6 +3192,52 @@ int broker_claim(int fd, BrokerBatch *out) {
   heap_free(data);
   return rc;
 }
+
+// Poll for the oldest transfer file on a channel, then claim
+// it.  The sender wrote the file before the data, so it
+// should already be visible; poll briefly for filesystem
+// visibility.
+int broker_claim_oldest(bool key_channel, int src_port, int dst_port,
+                        const char *key, BrokerBatch *out) {
+  *out = BrokerBatch{};
+  BrokerWs2 *ws2 = resolve_broker_ws2();
+  if (ws2 == nullptr)
+    return 0;
+  char *path = nullptr;
+  for (int attempt = 0; attempt < 20 && path == nullptr; ++attempt) {
+    path = key_channel ? broker_oldest_key(key)
+                       : broker_oldest(src_port, dst_port);
+    if (path == nullptr)
+      ::Sleep(5);
+  }
+  if (path == nullptr)
+    return 0;
+  return broker_claim_file(path, out, ws2);
+}
+} // namespace
+
+int broker_claim(int fd, BrokerBatch *out) {
+  *out = BrokerBatch{};
+  BrokerWs2 *ws2 = resolve_broker_ws2();
+  if (ws2 == nullptr)
+    return 0;
+  auto sock = fd_socket(fd);
+  if (!sock.has_value())
+    return 0;
+  int dst_port = socket_port(ws2, sock.value(), false);
+  int src_port = socket_port(ws2, sock.value(), true);
+  if (src_port <= 0 || dst_port <= 0)
+    return 0;
+  return broker_claim_oldest(false, src_port, dst_port, nullptr, out);
+}
+
+int broker_claim_key(const char *key, BrokerBatch *out) {
+  *out = BrokerBatch{};
+  if (key == nullptr || key[0] == '\0')
+    return 0;
+  return broker_claim_oldest(true, 0, 0, key, out);
+}
+
 
 // --- spawn extension attachment -------------------------------------------
 //

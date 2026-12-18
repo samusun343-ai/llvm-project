@@ -47,6 +47,24 @@ extern "C" int umask(int mask);
 // above.
 extern "C" char **environ;
 extern "C" char *getenv(const char *name);
+// This process's argv as recorded from the spawn descriptor
+// (WSP3 tail, written by proc_spawn in the parent and applied
+// below before main), or nullptr for a launcher-started
+// process whose command line only the crt saw.  daemon()
+// (partial.cpp, weak reference) re-executes with it so the
+// daemon image's main receives the original arguments.
+// Owned by the descriptor applier; never freed.
+extern "C" char **__wince_program_argv = nullptr;
+// Socket-layer hook (socket.cpp), weak: a socket fd is being
+// proxied into a spawned child over the pipe-proxy base
+// `base`.  Returns 1 when the socket is a connected AF_UNIX
+// end, so the descriptor can mark the child's pipe-file fd
+// as a unix-socket end (ancillary data then brokers over
+// `base` instead of the same-process queue).  Absent when
+// the socket layer is not linked -- then no socket fd can
+// exist to proxy in the first place.
+extern "C" __attribute__((weak)) int __wince_socket_proxy_started(
+    uintptr_t sock, const char *base);
 extern "C" int raise(int sig);
 // posix2 hooks (weak): job control / cooperative signal queue,
 // broker-child entry, debug-agent start.  See posix2.h items 1/5/11.
@@ -1189,16 +1207,22 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
 // and writes the proxy files directly (fd.cpp); the parent
 // proxy bridges files <-> pipe socket.  Best effort
 // (descriptor application cannot report).
-void install_pipe_proxy_fd(const char *base, int target_fd, int flags = 0) {
+void install_pipe_proxy_fd(const char *base, int target_fd, int flags = 0,
+                           bool unix_end = false) {
   if (base == nullptr || base[0] == '\0')
     return;
   // flags carries the access mode for async pipes (0 = the
-  // historical bidirectional pipe-proxy end).
+  // historical bidirectional pipe-proxy end).  unix_end marks
+  // an inherited connected AF_UNIX socket end: sendmsg/
+  // recvmsg on it broker ancillary data over the proxy base
+  // (socket.cpp), instead of failing ENOTSOCK on a pipe fd.
   bool readable = flags == 0 || (flags & O_ACCMODE_V) != O_WRONLY_V;
   bool writable = flags == 0 || (flags & O_ACCMODE_V) != O_RDONLY_V;
   auto fd = fd_alloc_pipe_file_ex(base, false, readable, writable);
   if (!fd.has_value())
     return;
+  if (unix_end)
+    fd_mark_pipe_unix(fd.value());
   if (fd.value() != target_fd) {
     fd_dup(fd.value(), 0, target_fd);
     fd_close(fd.value());
@@ -1631,7 +1655,7 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
                        const DescFd *fds, size_t fd_count,
                        int32_t child_pid, int32_t child_pgid,
                        int32_t child_sid, const DescriptorExt &ext,
-                       int *error) {
+                       char *const *argv, int *error) {
   ByteBuf buf;
   buf.append("WSP1", 4);
   buf.u32(static_cast<uint32_t>(parent_pid_for_child()));
@@ -1700,6 +1724,21 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
       }
       heap_free(blob);
     }
+  }
+  // Trailing argv record (WSP3): the exact argv proc_spawn
+  // was given, so the child can record it in
+  // __wince_program_argv before main and daemon() can
+  // re-execute with the original arguments instead of
+  // argv[0] only.  Older readers stop before it.
+  {
+    uint32_t argc = 0;
+    if (argv != nullptr)
+      while (argv[argc] != nullptr && argc < 1024)
+        ++argc;
+    buf.append("WSP3", 4);
+    buf.u32(argc);
+    for (uint32_t i = 0; i < argc; ++i)
+      buf.str(argv[i]);
   }
   if (buf.oom) {
     heap_free(buf.data);
@@ -1866,6 +1905,8 @@ int describe_fd(int src, int32_t target, DescFd *out) {
     if (path == nullptr)
       return EBADF;
     out->kind = DESC_TCP;
+    // port=1: inherited AF_UNIX end (see SOCKET below).
+    out->port = fd_pipe_unix(src) ? 1 : 0;
     out->path = str_dup(path);
     return out->path != nullptr ? 0 : ENOMEM;
   }
@@ -1883,6 +1924,15 @@ int describe_fd(int src, int32_t target, DescFd *out) {
       return rc;
     out->kind = DESC_TCP;
     out->path = base;
+    // Tell the socket layer this end now also lives in the
+    // child: ancillary data on the connection must broker
+    // over the proxy base, not queue in this process where
+    // the child can never claim it.  port=1 carries the
+    // AF_UNIX marking into the child's descriptor.
+    auto sock = fd_socket(src);
+    if (sock.has_value() && __wince_socket_proxy_started != nullptr &&
+        __wince_socket_proxy_started(sock.value(), base) == 1)
+      out->port = 1;
     return 0;
   }
   }
@@ -2239,9 +2289,11 @@ int resolve_spawn_ext(const __wince_spawn_ext *ext, int spawn_flags,
   if (has(WINCE_SPAWN_EXT_ASYNC_PIPES,
           offsetof(__wince_spawn_ext, async_pipe_mask) + sizeof(uint32_t)))
     out->async_mask = ext->async_pipe_mask;
-  // Chroot: privileged, must exist, and the spawn cwd (a real
-  // path) must be inside it -- silently re-basing an outside
-  // cwd to "/" would hide a caller error, so it is EINVAL.
+  // Chroot: privileged and must exist.  A spawn cwd inside the
+  // root keeps its visible form; a cwd outside it (the usual
+  // Command::chroot case, where no cwd was set inside the new
+  // root) re-bases to "/" -- the documented Command chroot
+  // semantics (cwd reset to the root), not an error.
   if (has(WINCE_SPAWN_EXT_CHROOT,
           offsetof(__wince_spawn_ext, chroot_path) + sizeof(const char *))) {
     if (parent_euid != 0)
@@ -2266,16 +2318,21 @@ int resolve_spawn_ext(const __wince_spawn_ext *ext, int spawn_flags,
     } else if (root_len == 1 && resolved[0] == '/') {
       visible = effective_cwd;
     } else {
+      // The volume is case-insensitive; compare folded.
       bool under = true;
-      for (size_t i = 0; i < root_len; ++i)
-        if (effective_cwd[i] != resolved[i])
+      for (size_t i = 0; i < root_len; ++i) {
+        unsigned char a = static_cast<unsigned char>(effective_cwd[i]);
+        unsigned char b = static_cast<unsigned char>(resolved[i]);
+        if (a >= 'A' && a <= 'Z')
+          a = static_cast<unsigned char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z')
+          b = static_cast<unsigned char>(b - 'A' + 'a');
+        if (a != b)
           under = false;
-      if (under && effective_cwd[root_len] == '/')
-        visible = effective_cwd + root_len;
-    }
-    if (visible == nullptr) {
-      heap_free(resolved);
-      return EINVAL;
+      }
+      visible = (under && effective_cwd[root_len] == '/')
+                    ? effective_cwd + root_len
+                    : "/";
     }
     *cwd_visible_out = str_dup(visible);
     if (*cwd_visible_out == nullptr) {
@@ -2833,7 +2890,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
     descriptor_path = write_descriptor(descriptor_cwd, effective_envp,
                                        desc_fds, desc_count, child_pid,
                                        child_pgid, child_sid, desc_ext,
-                                       &error);
+                                       argv, &error);
     if (descriptor_path == nullptr)
       result = error;
   }
@@ -3629,8 +3686,9 @@ void proc_apply_spawn_descriptor(const char *path) {
     }
     case DESC_TCP:
       // flags carries async-pipe access (0 = bidirectional
-      // pipe-proxy end, the historical form).
-      install_pipe_proxy_fd(fd_path_str, target, flags);
+      // pipe-proxy end, the historical form); port=1 marks an
+      // inherited connected AF_UNIX socket end.
+      install_pipe_proxy_fd(fd_path_str, target, flags, port == 1);
       break;
     case DESC_CONSOLE:
       install_console_fd(target, port);
@@ -3701,7 +3759,9 @@ void proc_apply_spawn_descriptor(const char *path) {
         complete::identity_install(ruid, euid, rgid, egid, groups,
                                    static_cast<int>(group_count));
         if (chroot != nullptr && chroot[0] != '\0') {
-          if (chroot_path(chroot)) {
+          // chroot_path returns 0 on success (errno otherwise);
+          // the visible cwd applies only once the root is set.
+          if (chroot_path(chroot) == 0) {
             if (cwd_visible != nullptr && cwd_visible[0] != '\0')
               chdir_path(cwd_visible);
           }
@@ -3724,7 +3784,7 @@ void proc_apply_spawn_descriptor(const char *path) {
                 chdir_path(str);
               break;
             case WINCE_PRE_EXEC_CHROOT:
-              if (str != nullptr && chroot_path(str))
+              if (str != nullptr && chroot_path(str) == 0)
                 chdir_path("/");
               break;
             case WINCE_PRE_EXEC_SETUID:
@@ -3776,16 +3836,52 @@ void proc_apply_spawn_descriptor(const char *path) {
       heap_free(cwd_visible);
     }
   }
-  if (reader.ok && reader.pos + 8 <= reader.len &&
-      __wince_partial_desc_apply != nullptr) {
+  // Trailing sections after WSPX, in write order: WSP2
+  // (Partial identity/rlimits blob, when the parent linked
+  // that layer) and WSP3 (argv record).  Either may be
+  // absent (older parent, or Partial not linked there);
+  // unknown sections end the walk.
+  while (reader.ok && reader.pos + 8 <= reader.len) {
     char magic2[4] = {0, 0, 0, 0};
     reader.take(magic2, 4);
-    uint32_t blob_len = reader.u32();
-    if (reader.ok && magic2[0] == 'W' && magic2[1] == 'S' &&
-        magic2[2] == 'P' && magic2[3] == '2' &&
-        reader.pos + blob_len <= reader.len)
-      __wince_partial_desc_apply(data + reader.pos,
-                                 static_cast<int>(blob_len), wspx_seen ? 0 : 1);
+    if (!reader.ok || magic2[0] != 'W' || magic2[1] != 'S' ||
+        magic2[2] != 'P')
+      break;
+    if (magic2[3] == '2') {
+      uint32_t blob_len = reader.u32();
+      if (!reader.ok || reader.pos + blob_len > reader.len)
+        break;
+      if (__wince_partial_desc_apply != nullptr)
+        __wince_partial_desc_apply(data + reader.pos,
+                                   static_cast<int>(blob_len),
+                                   wspx_seen ? 0 : 1);
+      reader.pos += blob_len;
+    } else if (magic2[3] == '3') {
+      uint32_t argc = reader.u32();
+      if (!reader.ok || argc > 1024)
+        break;
+      auto **recorded = static_cast<char **>(
+          heap_alloc(sizeof(char *) * (argc + 1)));
+      if (recorded == nullptr)
+        break;
+      uint32_t got = 0;
+      for (; got < argc && reader.ok; ++got) {
+        recorded[got] = reader.str();
+        if (recorded[got] == nullptr)
+          break;
+      }
+      recorded[got] = nullptr;
+      if (got == argc && argc > 0)
+        __wince_program_argv = recorded;
+      else {
+        for (uint32_t i = 0; i < got; ++i)
+          heap_free(recorded[i]);
+        heap_free(recorded);
+      }
+      break; // WSP3 is the last section
+    } else {
+      break;
+    }
   }
   heap_free(data);
   // Fork-broker children never reach main: the broker loop runs
