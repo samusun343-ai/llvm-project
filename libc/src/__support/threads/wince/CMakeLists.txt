@@ -36,6 +36,7 @@ add_object_library(
     libc.hdr.sched_macros
     libc.hdr.time_macros
     libc.src.__support.OSUtil.wince.api
+    libc.src.__support.OSUtil.wince.contracts
     libc.src.__support.OSUtil.wince.heap
     libc.src.__support.libc_errno
     libc.src.__support.macros.config

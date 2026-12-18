@@ -75,3 +75,41 @@ add_entrypoint_object(
     libc.src.__support.libc_errno
     libc.src.__support.macros.config
 )
+
+add_entrypoint_object(
+  if_nameindex
+  SRCS
+    if_nameindex.cpp
+  HDRS
+    ../if_nameindex.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  if_freenameindex
+  SRCS
+    if_freenameindex.cpp
+  HDRS
+    ../if_freenameindex.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)

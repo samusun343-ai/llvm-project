@@ -22,11 +22,7 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(void, freeifaddrs, (struct ifaddrs *ifa)) {
-if (ifa == nullptr)
-    return;
-  // ifa_name points into the IfAddr block (its first member).
-  wince::heap_free(ifa->ifa_name);
-  wince::heap_free(ifa->ifa_addr);
+  // getifaddrs returns one block (nodes + sockaddrs + names).
   wince::heap_free(ifa);
 }
 

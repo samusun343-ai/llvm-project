@@ -56,9 +56,12 @@
 //    S_IFSOCK for the marker.  Ancillary data: SCM_RIGHTS works
 //    between same-process peers (socketpair, or AF_UNIX where
 //    both ends are in this process) via an fd queue; across
-//    processes it fails with ENOTSUP instead of pretending.
-//    SCM_CREDENTIALS/SO_PASSCRED report the synthetic pid and
-//    uid/gid 0.  No SIGPIPE, no signal interruption (EINTR never
+//    processes it goes through the broker in complete.cpp
+//    (descriptor-kind descriptions + transfer file + named
+//    event), for connected AF_UNIX sockets.  SCM_CREDENTIALS/
+//    SO_PASSCRED report the synthetic pid and the virtual
+//    uid/gid (complete.cpp identity).  No SIGPIPE, no signal
+//    interruption (EINTR never
 //    happens), select() does not update its timeout.
 //
 // QEMU-measured 2026-12-12 (socket-run artifact 11, libc-min):
@@ -87,6 +90,9 @@
 #include "hdr/types/struct_sockaddr_in6.h"
 #include "src/__support/CPP/span.h"
 #include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/errno.h"
+#include "src/__support/OSUtil/wince/complete.h"
+#include "src/__support/OSUtil/wince/contracts.h"
 #include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/OSUtil/wince/heap.h"
 #include "src/__support/OSUtil/wince/process.h"
@@ -107,6 +113,9 @@ extern "C" int h_errno;
 // select/poll: want/ready masks are 1=read, 2=write, 4=except.
 extern "C" __attribute__((weak)) int __wince_ext_ready_fd(int fd,
                                                           int want_mask);
+// Virtual-console readiness (complete.cpp), weak like the rest.
+extern "C" __attribute__((weak)) int __wince_console_ready_fd(int fd,
+                                                              int want);
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -192,7 +201,6 @@ static int ws_init_error;         /* WSA code when ws_state == 3 */
 
 static volatile int32_t ws_state; /* 0=uninit 1=initing 2=ready 3=failed */
 
-static int errno_from_wsa(int wsa);
 
 static int ensure_ws(void) {
   for (;;) {
@@ -230,89 +238,6 @@ void socket_hook_fini() {
 
 /* --- WSA error -> libc_errno -------------------------------------------- */
 
-static int errno_from_wsa(int wsa) {
-  switch (wsa) {
-  case 0:
-    return 0;
-  case 10004: /* WSAEINTR */
-    return EINTR;
-  case 10009: /* WSAEBADF */
-    return EBADF;
-  case 10013: /* WSAEACCES */
-    return EACCES;
-  case 10014: /* WSAEFAULT */
-    return EFAULT;
-  case 10022: /* WSAEINVAL */
-    return EINVAL;
-  case 10024: /* WSAEMFILE */
-    return EMFILE;
-  case 10035: /* WSAEWOULDBLOCK */
-    return EAGAIN;
-  case 10036: /* WSAEINPROGRESS */
-    return EINPROGRESS;
-  case 10037: /* WSAEALREADY */
-    return EALREADY;
-  case 10038: /* WSAENOTSOCK */
-    return ENOTSOCK;
-  case 10039: /* WSAEDESTADDRREQ */
-    return EDESTADDRREQ;
-  case 10040: /* WSAEMSGSIZE */
-    return EMSGSIZE;
-  case 10041: /* WSAEPROTOTYPE */
-    return EPROTOTYPE;
-  case 10042: /* WSAENOPROTOOPT */
-    return ENOPROTOOPT;
-  case 10043: /* WSAEPROTONOSUPPORT */
-  case 10044: /* WSAESOCKTNOSUPPORT */
-    return EPROTONOSUPPORT;
-  case 10045: /* WSAEOPNOTSUPP */
-    return EOPNOTSUPP;
-  case 10047: /* WSAEAFNOSUPPORT */
-  case 10046: /* WSAEPFNOSUPPORT */
-    return EAFNOSUPPORT;
-  case 10048: /* WSAEADDRINUSE */
-    return EADDRINUSE;
-  case 10049: /* WSAEADDRNOTAVAIL */
-    return EADDRNOTAVAIL;
-  case 10050: /* WSAENETDOWN */
-    return ENETDOWN;
-  case 10051: /* WSAENETUNREACH */
-    return ENETUNREACH;
-  case 10052: /* WSAENETRESET */
-    return ENETRESET;
-  case 10053: /* WSAECONNABORTED */
-    return ECONNABORTED;
-  case 10054: /* WSAECONNRESET */
-    return ECONNRESET;
-  case 10055: /* WSAENOBUFS */
-    return ENOBUFS;
-  case 10056: /* WSAEISCONN */
-    return EISCONN;
-  case 10057: /* WSAENOTCONN */
-    return ENOTCONN;
-  case 10058: /* WSAESHUTDOWN */
-    return ESHUTDOWN;
-  case 10060: /* WSAETIMEDOUT */
-    return ETIMEDOUT;
-  case 10061: /* WSAECONNREFUSED */
-    return ECONNREFUSED;
-  case 10064: /* WSAEHOSTDOWN */
-    return EHOSTDOWN;
-  case 10065: /* WSAEHOSTUNREACH */
-    return EHOSTUNREACH;
-  case 10091: /* WSASYSNOTREADY */
-  case 10092: /* WSAVERNOTSUPPORTED */
-  case 10093: /* WSANOTINITIALISED */
-    return EIO;
-  case 11001: /* WSAHOST_NOT_FOUND */
-  case 11004: /* WSANO_DATA */
-    return ENXIO;
-  case 11002: /* WSATRY_AGAIN */
-    return EAGAIN;
-  default:
-    return EIO;
-  }
-}
 
 static int fail_wsa(void) {
   libc_errno = errno_from_wsa(__wince_ws2_WSAGetLastError());
@@ -346,6 +271,8 @@ struct ScmBatch {
   int count = 0;
   bool has_cred = false;
   int cred_pid = 0;
+  uint32_t cred_uid = 0;
+  uint32_t cred_gid = 0;
   ScmBatch *next = nullptr;
 };
 struct sock_state {
@@ -1505,10 +1432,13 @@ int socket_hook_close(WINCE_SOCKET sock) {
 
 /* sendmsg/recvmsg via a gather/scatter copy, with ancillary
  * data: SCM_RIGHTS between same-process peers (fd queue on the
- * peer's sock_state) and SCM_CREDENTIALS/SO_PASSCRED.  Across
- * processes SCM_RIGHTS fails with ENOTSUP.  Ordering note: the
- * fd batch is queued at send time; a plain recv() that consumes
- * the data first leaves the batch for the next recvmsg(). */
+ * peer's sock_state), across processes through the broker in
+ * complete.cpp (connected AF_UNIX only; a datagram socket with
+ * no connected peer has no channel identity to broker over and
+ * still fails ENOTSUP), and SCM_CREDENTIALS/SO_PASSCRED.
+ * Ordering note: the fd batch is queued/written at send time,
+ * before the data; a plain recv() that consumes the data first
+ * leaves the batch for the next recvmsg(). */
 static ssize_t iov_total(const struct iovec *iov, size_t iovcnt) {
   if (iovcnt < 0 || iovcnt > 1024 || (iovcnt > 0 && iov == nullptr)) {
     libc_errno = EINVAL;
@@ -1607,12 +1537,15 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
           return -1;
         }
         inline_memcpy(&cred, data, sizeof(cred));
-        // Single-user model: only this process's own synthetic
-        // pid (or 0, meaning "fill it in") and uid/gid 0 are
+        // Only this process's own synthetic pid (or 0, meaning
+        // "fill it in") and its virtual effective uid/gid are
         // truthful.  Anything else would deliver credentials
         // that do not describe the sender.
         if ((cred.pid != 0 && cred.pid != proc_self_pid()) ||
-            cred.uid != 0 || cred.gid != 0) {
+            cred.uid !=
+                static_cast<unsigned int>(complete::identity_euid()) ||
+            cred.gid !=
+                static_cast<unsigned int>(complete::identity_egid())) {
           libc_errno = EPERM;
           return -1;
         }
@@ -1630,19 +1563,35 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
     }
   }
   ScmBatch *batch = nullptr;
+  char *broker_token = nullptr;
   WINCE_SOCKET peer = WINCE_INVALID_SOCKET;
   if (send_count > 0 || send_cred) {
+    int family = 0;
+    bool connected = false;
     sock_states_acquire();
     struct sock_state *st = sock_state_of(s, 0);
-    if (st != nullptr)
+    if (st != nullptr) {
       peer = st->peer_sock;
+      family = st->family;
+      connected = st->connected;
+    }
     sock_states_release();
     if (peer == WINCE_INVALID_SOCKET) {
-      // No same-process peer: fds cannot cross the process
-      // boundary here.  Say so instead of dropping them.
-      libc_errno = ENOTSUP;
-      return -1;
-    }
+      // Cross-process peer: broker the batch (complete.cpp).
+      // Only connected AF_UNIX has a channel identity; anything
+      // else (TCP, unconnected datagram) is ENOTSUP, as on
+      // Linux for non-unix sockets.
+      if (family != AF_UNIX || !connected) {
+        libc_errno = ENOTSUP;
+        return -1;
+      }
+      int rc = complete::broker_prepare(fd, send_fds, send_count,
+                                        send_cred, &broker_token);
+      if (rc != 0) {
+        libc_errno = rc;
+        return -1;
+      }
+    } else {
     batch = static_cast<ScmBatch *>(heap_alloc(sizeof(ScmBatch)));
     if (batch == nullptr) {
       libc_errno = ENOMEM;
@@ -1651,6 +1600,8 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
     *batch = ScmBatch{};
     batch->has_cred = send_cred;
     batch->cred_pid = proc_self_pid();
+    batch->cred_uid = static_cast<uint32_t>(complete::identity_euid());
+    batch->cred_gid = static_cast<uint32_t>(complete::identity_egid());
     for (int i = 0; i < send_count; ++i) {
       auto duped = fd_dup(send_fds[i], 0, -1);
       if (!duped.has_value()) {
@@ -1678,6 +1629,7 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
       peer_state->scm_head = batch;
     peer_state->scm_tail = batch;
     sock_states_release();
+    }
   }
   ssize_t total = iov_total(msg->msg_iov, msg->msg_iovlen);
   if (total < 0)
@@ -1696,6 +1648,13 @@ ssize_t sock_sendmsg(int fd, const struct msghdr *msg, int flags) {
                       (const struct sockaddr *)msg->msg_name,
                       msg->msg_namelen);
   heap_free(buf);
+  if (rc < 0 && broker_token != nullptr) {
+    // The message did not go out; withdraw the transfer file so
+    // the batch is not delivered on its own.
+    complete::broker_rollback(broker_token);
+    broker_token = nullptr;
+  }
+  heap_free(broker_token);
   if (rc < 0 && batch != nullptr) {
     // The message did not go out; take the fd batch back off
     // the peer's queue so it is not delivered on its own.
@@ -1776,6 +1735,18 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
         }
       }
       sock_states_release();
+      // Cross-process batch: claim the oldest broker transfer
+      // for this socket pair when no same-process batch queued.
+      complete::BrokerBatch broker_batch;
+      bool have_broker = false;
+      if (batch == nullptr) {
+        int claimed = complete::broker_claim(fd, &broker_batch);
+        if (claimed > 0) {
+          have_broker = true;
+        } else if (claimed < 0) {
+          msg->msg_flags |= MSG_CTRUNC; // batch lost in transit
+        }
+      }
       size_t used = 0;
       auto emit = [&](int type, const void *data, size_t data_len) {
         size_t need = CMSG_ALIGN_V(sizeof(struct cmsghdr)) + data_len;
@@ -1800,13 +1771,36 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
           for (int i = 0; i < batch->count; ++i)
             fd_close(batch->fds[i]);
         }
+      } else if (have_broker && broker_batch.count > 0) {
+        if (!emit(SCM_RIGHTS_V, broker_batch.fds,
+                  static_cast<size_t>(broker_batch.count) * sizeof(int))) {
+          for (int i = 0; i < broker_batch.count; ++i)
+            fd_close(broker_batch.fds[i]);
+        }
       }
-      if ((batch != nullptr && batch->has_cred) || passcred) {
+      if ((batch != nullptr && batch->has_cred) ||
+          (have_broker && broker_batch.has_cred) || passcred) {
         struct {
           int pid;
           unsigned int uid;
           unsigned int gid;
-        } cred{batch != nullptr ? batch->cred_pid : proc_self_pid(), 0, 0};
+        } cred;
+        if (batch != nullptr && batch->has_cred) {
+          cred = {batch->cred_pid, batch->cred_uid, batch->cred_gid};
+        } else if (have_broker && broker_batch.has_cred) {
+          cred = {broker_batch.cred_pid, broker_batch.cred_uid,
+                  broker_batch.cred_gid};
+        } else {
+          // SO_PASSCRED with no explicit batch: the peer is
+          // another process (or this one); only our own identity
+          // is known truthfully here, which is the same-process
+          // case this synthesis has always covered.  Cross-
+          // process senders that want credentials send
+          // SCM_CREDENTIALS, which the broker carries.
+          cred = {proc_self_pid(),
+                  static_cast<unsigned int>(complete::identity_euid()),
+                  static_cast<unsigned int>(complete::identity_egid())};
+        }
         emit(SCM_CREDENTIALS_V, &cred, sizeof(cred));
       }
       msg->msg_controllen = used;
@@ -1832,6 +1826,13 @@ ssize_t sock_recvmsg(int fd, struct msghdr *msg, int flags) {
         for (int i = 0; i < batch->count; ++i)
           fd_close(batch->fds[i]);
         heap_free(batch);
+      } else {
+        complete::BrokerBatch broker_batch;
+        if (complete::broker_claim(fd, &broker_batch) > 0) {
+          msg->msg_flags |= MSG_CTRUNC;
+          for (int i = 0; i < broker_batch.count; ++i)
+            fd_close(broker_batch.fds[i]);
+        }
       }
     }
   }
@@ -1919,6 +1920,22 @@ int mark_ready_pipes(int nfds, const fd_set *in_read, const fd_set *in_write,
                      fd_set *readfds, fd_set *writefds) {
   int count = 0;
   for (int fd = 0; fd < nfds; ++fd) {
+    if (fd_kind(fd) == FdKind::VIRTUAL_CONSOLE) {
+      int want = (FD_ISSET(fd, in_read) ? 1 : 0) |
+                 (FD_ISSET(fd, in_write) ? 2 : 0);
+      int ready = __wince_console_ready_fd != nullptr
+                      ? __wince_console_ready_fd(fd, want)
+                      : (want & 2);
+      if ((ready & 1) && readfds != nullptr && !FD_ISSET(fd, readfds)) {
+        FD_SET(fd, readfds);
+        ++count;
+      }
+      if ((ready & 2) && writefds != nullptr && !FD_ISSET(fd, writefds)) {
+        FD_SET(fd, writefds);
+        ++count;
+      }
+      continue;
+    }
     if (fd_kind(fd) != FdKind::PIPE_FILE)
       continue;
     if (FD_ISSET(fd, in_read) && readfds != nullptr &&
@@ -1972,9 +1989,9 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
       ext_want = 1;
       continue;
     }
-    if (kind == FdKind::PIPE_FILE) {
-      // Spawn pipe proxy end: readiness is file growth / EOF
-      // marker, checked in the polling path (fd_pipe_ready).
+    if (kind == FdKind::PIPE_FILE || kind == FdKind::VIRTUAL_CONSOLE) {
+      // Spawn pipe proxy end / virtual console: readiness is
+      // file growth / queued input, checked in the polling path.
       pipe_want = 1;
       continue;
     }
@@ -2009,7 +2026,8 @@ int sock_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds,
   for (int fd = 0; fd < nfds; ++fd) {
     FdKind kind = fd_kind(fd);
     if (kind == FdKind::SOCKET || kind == FdKind::FREE ||
-        kind == FdKind::EXT || kind == FdKind::PIPE_FILE)
+        kind == FdKind::EXT || kind == FdKind::PIPE_FILE ||
+        kind == FdKind::VIRTUAL_CONSOLE)
       continue;
     if (FD_ISSET(fd, &in_read) && readfds != nullptr) {
       FD_SET(fd, readfds);
@@ -2955,8 +2973,86 @@ int __wince_socket_fionread(uintptr_t sock, int *bytes_out) {
   return LIBC_NAMESPACE::wince::socket_hook_fionread(
       static_cast<LIBC_NAMESPACE::wince::WINCE_SOCKET>(sock), bytes_out);
 }
+
+// Interface enumeration for getifaddrs (partial.cpp): every IPv4
+// address the resolver reports for the device hostname, deduped,
+// named eth0.. in resolver order.  Netmask/broadcast are not
+// knowable through the measured ws2 surface (no WSAIoctl in the
+// verified import set), so netmask is reported as /32 host route
+// and broadcast as the address itself for non-loopback entries:
+// stated limit, not an invented subnet.
+int __wince_socket_ifaddrs(void *out, int cap) {
+  struct IfAddrMirror {
+    char name[16];
+    uint32_t flags;
+    uint32_t addr;
+    uint32_t netmask;
+    uint32_t broadaddr;
+  };
+  if (out == nullptr || cap <= 0)
+    return 0;
+  auto *list = static_cast<IfAddrMirror *>(out);
+  char host[256];
+  if (LIBC_NAMESPACE::wince::sock_gethostname(host, sizeof(host)) != 0)
+    return 0;
+  struct addrinfo hints {};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  struct addrinfo *res = nullptr;
+  if (LIBC_NAMESPACE::wince::sock_getaddrinfo(host, nullptr, &hints,
+                                              &res) != 0)
+    return 0;
+  int n = 0;
+  for (struct addrinfo *ai = res; ai != nullptr && n < cap;
+       ai = ai->ai_next) {
+    if (ai->ai_family != AF_INET || ai->ai_addr == nullptr)
+      continue;
+    const auto *sin =
+        reinterpret_cast<const struct sockaddr_in *>(ai->ai_addr);
+    uint32_t addr = sin->sin_addr.s_addr;
+    if (addr == 0 || addr == 0x0100007f)
+      continue; // loopback is partial.cpp's lo entry
+    bool dup = false;
+    for (int i = 0; i < n; ++i)
+      dup = dup || list[i].addr == addr;
+    if (dup)
+      continue;
+    IfAddrMirror &entry = list[n];
+    __builtin_memset(&entry, 0, sizeof(entry));
+    entry.name[0] = 'e';
+    entry.name[1] = 't';
+    entry.name[2] = 'h';
+    entry.name[3] = static_cast<char>('0' + n);
+    entry.name[4] = '\0';
+    entry.flags = 0x1 | 0x2 | 0x40; // UP|BROADCAST|RUNNING
+    entry.addr = addr;
+    entry.netmask = 0xffffffffu;
+    entry.broadaddr = addr;
+    ++n;
+  }
+  LIBC_NAMESPACE::wince::sock_freeaddrinfo(res);
+  return n;
+}
+
 void __wince_socket_fini(void) {
   LIBC_NAMESPACE::wince::socket_hook_fini();
+}
+// Broker-materialised socket (complete.cpp): record AF_UNIX /
+// connected so ancillary data can be sent on it in turn.
+void __wince_socket_mark_unix(int fd) {
+  using namespace LIBC_NAMESPACE::wince;
+  auto sock = fd_socket(fd);
+  if (!sock.has_value())
+    return;
+  sock_states_acquire();
+  struct sock_state *st =
+      sock_state_of(static_cast<WINCE_SOCKET>(sock.value()), 1);
+  if (st != nullptr) {
+    st->family = AF_UNIX;
+    st->type = 1; // SOCK_STREAM (the splice proxy is a stream)
+    st->connected = true;
+  }
+  sock_states_release();
 }
 
 } // extern "C"

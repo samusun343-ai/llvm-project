@@ -86,6 +86,8 @@ struct RUsage {
   long inblock, oublock, msgsnd, msgrcv, nsignals, nvcsw, nivcsw;
 };
 int getrusage_impl(int who, RUsage *out);
+int prlimit_impl(int32_t pid, int resource, const RLimit *in,
+                 RLimit *out);
 int times_impl(int64_t *tms /* utime,stime,cutime,cstime ticks */);
 long sysconf_ext(long name, int *error); // names sysconf() does not know
 
@@ -112,6 +114,16 @@ int sigtimedwait_impl(const SigSet *set, int *sig, int64_t sec, int32_t nsec,
 int sigsuspend_impl(const SigSet *mask);
 int sigaltstack_impl(const void *ss, void *old_ss);
 int sigqueue_impl(int32_t pid, int sig, int value);
+struct SigInfo {
+  int signo;
+  int code;
+  int32_t pid;
+  uint32_t uid;
+  int value;
+  int status;
+};
+int sigwaitinfo_impl(const SigSet *set, SigInfo *info, int64_t sec,
+                     int32_t nsec, bool has_timeout);
 
 // --- epoll -----------------------------------------------------------
 int epoll_create_impl(int flags); // fd or -errno
@@ -186,6 +198,11 @@ int pclose_impl(void *run, int *status);
 void popen_stream_register(void *file, void *run);
 void *popen_stream_take(void *file); // run or nullptr
 int execve_impl(const char *path, char *const *argv, char *const *envp);
+int execvp_impl(const char *file, char *const *argv, char *const *envp);
+int execveat_impl(int dirfd, const char *path, char *const *argv,
+                  char *const *envp, int flags);
+int fexecve_impl(int fd, char *const *argv, char *const *envp);
+int lockf_impl(int fd, int cmd, int64_t len);
 int waitid_impl(int idtype, int32_t id, int options, int32_t *pid_out,
                 int *code_out, int *status_out);
 int daemon_impl(int nochdir, int noclose);
@@ -227,6 +244,7 @@ int posix_fadvise_impl(int fd, int64_t offset, int64_t len, int advice);
 int posix_fallocate_impl(int fd, int64_t offset, int64_t len);
 int mincore_impl(void *addr, size_t length, unsigned char *vec);
 int mlock_impl(const void *addr, size_t len);
+int mlock2_impl(const void *addr, size_t len, unsigned flags);
 int munlock_impl(const void *addr, size_t len);
 int mlockall_impl(int flags);
 int munlockall_impl();
@@ -268,6 +286,12 @@ int getifaddrs_impl(IfAddr **out, int *count);
 void freeifaddrs_impl(IfAddr *list);
 unsigned if_nametoindex_impl(const char *name);
 char *if_indextoname_impl(unsigned index, char *buf);
+struct IfNameIndex {
+  unsigned index;
+  char name[16];
+};
+int if_nameindex_impl(IfNameIndex **out, int *count);
+void if_freenameindex_impl(IfNameIndex *list);
 
 } // namespace ext
 } // namespace wince

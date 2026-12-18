@@ -56,29 +56,65 @@ add_header_library(
     libc.src.__support.macros.config
 )
 
+# Base-contract completion layer (complete.{h,cpp}): virtual
+# identity, sink/std-fd contracts, virtual console, SCM_RIGHTS
+# broker, spawn extension.  complete.cpp is part of wince_util
+# because process.cpp/posix.cpp reference it strongly (identity
+# inheritance in every spawn descriptor); socket_impl/ext_impl
+# depend on the header for the broker/identity declarations.
+# ws2 and the codepage APIs are resolved at runtime inside
+# complete.cpp, so no new link-time import appears.
+# Rust base contracts (contracts.h): the single C ABI declaration
+# point for std::os::wince; see CONTRACTS.md at the overlay root.
+add_header_library(
+  contracts
+  HDRS
+    contracts.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
+add_header_library(
+  complete
+  HDRS
+    complete.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
 add_object_library(
   wince_util
   SRCS
+    complete.cpp
     errno.cpp
     exit.cpp
     fd.cpp
     heap.cpp
     io.cpp
+    partial_link.cpp
+    partial_lock.cpp
     posix.cpp
     process.cpp
   HDRS
     api.h
+    complete.h
+    contracts.h
     errno.h
     fd.h
     heap.h
     io.h
+    partial_link.h
+    partial_lock.h
     posix.h
     process.h
   DEPENDS
+    .contracts
     libc.hdr.errno_macros
+    libc.hdr.types.struct_stat
     libc.src.__support.CPP.string_view
     libc.src.__support.common
     libc.src.__support.error_or
+    libc.src.__support.libc_errno
     libc.src.__support.macros.config
     libc.src.__support.time.wince.clock_impl
     libc.src.string.memory_utils.inline_memcpy
@@ -118,6 +154,9 @@ add_object_library(
     socket.h
   DEPENDS
     .api
+    .complete
+    .contracts
+    .errno
     .fd
     .heap
     .process
@@ -232,14 +271,26 @@ add_header_library(
     libc.src.__support.macros.config
 )
 
+add_header_library(
+  partial
+  HDRS
+    partial.h
+  DEPENDS
+    .ext
+    libc.src.__support.macros.config
+)
+
 add_object_library(
   ext_impl
   SRCS
     ext.cpp
+    partial.cpp
   HDRS
     ext.h
+    partial.h
   DEPENDS
     .api
+    .complete
     .ext
     .fd
     .heap
@@ -257,4 +308,58 @@ add_object_library(
     libc.src.stdlib.environ_internal
     libc.src.string.memory_utils.inline_memcpy
     libc.src.unistd._exit
+)
+
+# POSIX completion layer (posix2.h): fork broker, kqueue/mqueue/aio,
+# ptrace/job control, mount/namespaces, bpf/io_uring,
+# seccomp/landlock/fanotify/perf.  Separate object like ext_impl:
+# fd.cpp/ext.cpp/process.cpp reach it only through weak hooks
+# (ext_shim.h tag dispatch), so programs using none of it pull
+# neither this object nor ws2.
+add_header_library(
+  ext_shim
+  HDRS
+    ext_shim.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
+add_header_library(
+  posix2
+  HDRS
+    posix2.h
+  DEPENDS
+    libc.src.__support.macros.config
+)
+
+add_object_library(
+  posix2_impl
+  SRCS
+    posix2_bpf_uring.cpp
+    posix2_debug.cpp
+    posix2_event.cpp
+    posix2_fork.cpp
+    posix2_mount_ns.cpp
+    posix2_security.cpp
+    posix2_shim.cpp
+  HDRS
+    ext_shim.h
+    posix2.h
+    posix2_internal.h
+  DEPENDS
+    .api
+    .ext
+    .ext_shim
+    .fd
+    .heap
+    .posix
+    .posix2
+    .process
+    libc.hdr.errno_macros
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+    libc.src.__support.time.wince.clock_impl
+    libc.src.signal.wince.signal_state
+    libc.src.string.memory_utils.inline_memcpy
 )

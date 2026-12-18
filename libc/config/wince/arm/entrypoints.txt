@@ -18,6 +18,15 @@
 # are added stage by stage, each stage gated on the corresponding
 # sample passing on device/QEMU; do not add an entrypoint here
 # before its OS-layer backing exists.
+#
+# Base-contract completion (complete.{h,cpp}, see CHANGES.md at
+# the llvm-src root of this change): no new POSIX entrypoints.
+# The __wince_* contracts (pid/pthread detach handles, stat_ext
+# kind, file attributes, errno translation, std-fd/sink query,
+# virtual console, spawn extension) are OS-layer archive
+# symbols referenced directly by std/Rust, not libc entrypoints;
+# the POSIX surface they complete (getuid/getgroups, sendmsg/
+# recvmsg, posix_spawn, ...) is already listed below.
 
 set(TARGET_LIBC_ENTRYPOINTS
     # assert.h entrypoints
@@ -522,6 +531,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd.getuid
     libc.src.unistd.isatty
     libc.src.unistd.link
+    libc.src.unistd.lockf
     libc.src.unistd.linkat
     libc.src.unistd.lseek
     libc.src.unistd.pause
@@ -989,6 +999,8 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.net.getifaddrs
     libc.src.net.if_indextoname
     libc.src.net.if_nametoindex
+    libc.src.net.if_nameindex
+    libc.src.net.if_freenameindex
     libc.src.pthread.pthread_cancel
     libc.src.pthread.pthread_kill
     libc.src.pthread.pthread_setcancelstate
@@ -1042,6 +1054,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.sys.mman.memfd_create
     libc.src.sys.mman.mincore
     libc.src.sys.mman.mlock
+    libc.src.sys.mman.mlock2
     libc.src.sys.mman.mlockall
     libc.src.sys.mman.munlock
     libc.src.sys.mman.munlockall
@@ -1050,6 +1063,7 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.sys.prctl.prctl
     libc.src.sys.resource.getrlimit
     libc.src.sys.resource.getrusage
+    libc.src.sys.resource.prlimit
     libc.src.sys.resource.setrlimit
     libc.src.sys.sendfile.sendfile
     libc.src.sys.signalfd.signalfd
@@ -1082,8 +1096,13 @@ set(TARGET_LIBC_ENTRYPOINTS
     libc.src.unistd.chroot
     libc.src.unistd.daemon
     libc.src.unistd.execv
+    libc.src.unistd.execl
+    libc.src.unistd.execlp
     libc.src.unistd.execve
     libc.src.unistd.execvp
+    libc.src.unistd.execveat
+    libc.src.unistd.execvpe
+    libc.src.unistd.fexecve
     libc.src.unistd.faccessat2
     libc.src.unistd.fchownat
     libc.src.unistd.fork
@@ -1131,6 +1150,50 @@ set(TARGET_LIBC_ENTRYPOINTS
 
     # POSIX extension surface (design/posix.md)
     libc.src.unistd.symlinkat
+    # POSIX completion surface (posix2.h): the former 11 ENOSYS gaps
+    libc.src.aio.aio_cancel
+    libc.src.aio.aio_error
+    libc.src.aio.aio_fsync
+    libc.src.aio.aio_read
+    libc.src.aio.aio_return
+    libc.src.aio.aio_suspend
+    libc.src.aio.aio_write
+    libc.src.aio.lio_listio
+    libc.src.mqueue.mq_close
+    libc.src.mqueue.mq_getattr
+    libc.src.mqueue.mq_notify
+    libc.src.mqueue.mq_open
+    libc.src.mqueue.mq_receive
+    libc.src.mqueue.mq_send
+    libc.src.mqueue.mq_setattr
+    libc.src.mqueue.mq_timedreceive
+    libc.src.mqueue.mq_timedsend
+    libc.src.mqueue.mq_unlink
+    libc.src.sched.clone
+    libc.src.sched.setns
+    libc.src.sched.unshare
+    libc.src.sys.bpf.bpf
+    libc.src.sys.event.kevent
+    libc.src.sys.event.kqueue
+    libc.src.sys.fanotify.fanotify_init
+    libc.src.sys.fanotify.fanotify_mark
+    libc.src.sys.io_uring.io_uring_enter
+    libc.src.sys.io_uring.io_uring_register
+    libc.src.sys.io_uring.io_uring_setup
+    libc.src.sys.mount.mount
+    libc.src.sys.mount.umount
+    libc.src.sys.mount.umount2
+    libc.src.sys.perf.perf_event_open
+    libc.src.sys.ptrace.ptrace
+    libc.src.sys.seccomp.landlock_add_rule
+    libc.src.sys.seccomp.landlock_create_ruleset
+    libc.src.sys.seccomp.landlock_restrict_self
+    libc.src.sys.seccomp.seccomp
+    libc.src.unistd.wince_fork_broker_chdir
+    libc.src.unistd.wince_fork_broker_close
+    libc.src.unistd.wince_fork_broker_dup2
+    libc.src.unistd.wince_fork_broker_exec
+    libc.src.unistd.wince_fork_broker_exit
 )
 
 # libm entrypoints (stage L2, completed at L6): the full libc-min

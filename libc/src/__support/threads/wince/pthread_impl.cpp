@@ -49,6 +49,7 @@
 #include "hdr/sched_macros.h"
 #include "hdr/time_macros.h"
 #include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/contracts.h"
 #include "src/__support/OSUtil/wince/heap.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
@@ -86,7 +87,7 @@ struct DescriptorBase {
   char name[16];
   volatile int32_t cancel_pending;
   int cancel_state; // 0 = enabled, 1 = disabled
-  int cancel_type;  // 0 = deferred, 1 = asynchronous (deferred here)
+  int cancel_type;  // 0 = deferred, 1 = asynchronous (wait-interrupting)
   volatile uint32_t kill_pending; // bit (sig-1), sig < 32
   ::__wince_pthread *next;
 };
@@ -190,27 +191,43 @@ static int64_t ms_until(::clockid_t clock_id, const ::timespec *abstime) {
   return ms < 0 ? 0 : ms;
 }
 
+static ::pthread_t self_descriptor(void);
+void pthread_testcancel(void);
+// Asynchronous cancellation check: exits the thread when a
+// cancel is pending, enabled, and asynchronous.  Deferred
+// cancellation is acted on only at pthread_testcancel points.
+// There is no verified SuspendThread/GetThreadContext in the
+// coredll import set, so a thread in a pure busy loop with no
+// wait/point cannot be interrupted safely; every wait in this
+// layer (mutex/cond/rwlock/join/spin/sleep/sem) polls this.
+static void cancel_check_async(void) {
+  Descriptor *self = self_descriptor();
+  if (self != nullptr && self->cancel_pending &&
+      self->cancel_state == 0 && self->cancel_type == 1)
+    pthread_testcancel();
+}
+constexpr int WAIT_CANCELED = -2;
+
 /* Wait on an event until an absolute deadline (abstime nullptr waits
  * forever).  Returns 0 when signalled, ETIMEDOUT, or EINVAL. */
 static int wait_event_until(HANDLE event, ::clockid_t clock_id,
                             const ::timespec *abstime) {
-  if (abstime == nullptr) {
-    DWORD rc = WaitForSingleObject(event, WAIT_INFINITE);
-    return rc == WAIT_OBJECT_0 ? 0 : EINVAL;
-  }
   for (;;) {
-    int64_t ms = ms_until(clock_id, abstime);
-    if (ms < 0)
+    Descriptor *self = self_descriptor();
+    if (self != nullptr && self->cancel_pending &&
+        self->cancel_state == 0 && self->cancel_type == 1)
+      return WAIT_CANCELED;
+    int64_t ms = abstime != nullptr ? ms_until(clock_id, abstime) : 10;
+    if (abstime != nullptr && ms < 0)
       return EINVAL;
-    DWORD chunk = ms > 0x3FFFFFFF ? 0x3FFFFFFFu : (DWORD)ms;
+    DWORD chunk = ms > 10 ? 10 : static_cast<DWORD>(ms);
     DWORD rc = WaitForSingleObject(event, chunk);
     if (rc == WAIT_OBJECT_0)
       return 0;
     if (rc != WAIT_TIMEOUT)
       return EINVAL;
-    if (ms <= 0x3FFFFFFF)
+    if (abstime != nullptr && ms <= 10)
       return ETIMEDOUT;
-    /* Long deadline: loop and recompute against the clock. */
   }
 }
 
@@ -533,8 +550,13 @@ int pthread_mutex_lock(::pthread_mutex_t *mutex) {
   int rc = mutex_materialize(mutex);
   if (rc != 0)
     return rc;
-  EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(&mutex->__cs));
-  return mutex_acquired(mutex, self_descriptor());
+  for (;;) {
+    if (TryEnterCriticalSection(
+            reinterpret_cast<CRITICAL_SECTION *>(&mutex->__cs)))
+      return mutex_acquired(mutex, self_descriptor());
+    cancel_check_async();
+    Sleep(1);
+  }
 }
 
 int pthread_mutex_trylock(::pthread_mutex_t *mutex) {
@@ -817,6 +839,8 @@ static int cond_wait_common(::pthread_cond_t *cond, ::pthread_mutex_t *mutex,
     EnterCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(&mutex->__cs));
   mutex->__owner = self_descriptor();
   mutex->__count = saved_count;
+  if (wait_rc == WAIT_CANCELED)
+    pthread_testcancel(); // mutex reacquired first, per POSIX
   return wait_rc;
 }
 
@@ -1078,6 +1102,8 @@ static int rwlock_lock_common(::pthread_rwlock_t *rwlock, int is_writer,
   }
   LeaveCriticalSection(reinterpret_cast<CRITICAL_SECTION *>(&rwlock->__cs));
   CloseHandle(waiter.event);
+  if (wait_rc == WAIT_CANCELED)
+    pthread_testcancel();
   return wait_rc;
 }
 
@@ -1621,9 +1647,14 @@ int pthread_join(::pthread_t thread, void **retval) {
   unlock_registry();
   if (detached)
     return EINVAL;
-  DWORD rc = WaitForSingleObject(thread->done_event, WAIT_INFINITE);
-  if (rc != WAIT_OBJECT_0)
-    return EINVAL;
+  for (;;) {
+    DWORD rc = WaitForSingleObject(thread->done_event, 10);
+    if (rc == WAIT_OBJECT_0)
+      break;
+    if (rc != WAIT_TIMEOUT)
+      return EINVAL;
+    pthread_testcancel(); // join is a cancellation point
+  }
   if (retval != nullptr)
     *retval = thread->result;
   descriptor_release(thread);
@@ -1760,8 +1791,10 @@ int pthread_spin_lock(::pthread_spinlock_t *lock) {
       lock->__owner = self_descriptor();
       return 0;
     }
-    if (spin >= 64)
+    if (spin >= 64) {
+      cancel_check_async();
       Sleep(1);
+    }
   }
 }
 int pthread_spin_unlock(::pthread_spinlock_t *lock) {
@@ -1915,6 +1948,13 @@ int pthread_cancel(::pthread_t thread) {
     return ESRCH;
   Descriptor *t = thread;
   InterlockedExchange(&t->cancel_pending, 1);
+  if (t == self_descriptor())
+    pthread_testcancel();
+  // Asynchronous target: every wait in this layer polls
+  // cancel_check_async (10 ms), so a waiting thread exits
+  // promptly; a busy-looping thread exits at its next
+  // cancellation point (no safe thread-suspension primitive
+  // is in the verified coredll import set).
   return 0;
 }
 
@@ -1934,6 +1974,8 @@ int pthread_setcancelstate(int state, int *oldstate) {
   if (oldstate != nullptr)
     *oldstate = self->cancel_state;
   self->cancel_state = state;
+  if (state == 0 && self->cancel_type == 1)
+    pthread_testcancel();
   return 0;
 }
 
@@ -1944,6 +1986,8 @@ int pthread_setcanceltype(int type, int *oldtype) {
   if (oldtype != nullptr)
     *oldtype = self->cancel_type;
   self->cancel_type = type;
+  if (type == 1)
+    pthread_testcancel();
   return 0;
 }
 
@@ -2003,6 +2047,33 @@ extern "C" void *__wince_pthread_to_handle(void *thread) {
   for (Descriptor *t = thread_list; t != nullptr; t = t->next) {
     if (static_cast<void *>(t) == thread) {
       void *handle = t->handle;
+      unlock_registry();
+      return handle;
+    }
+  }
+  unlock_registry();
+  return nullptr;
+}
+
+// Ownership-transferring form of __wince_pthread_to_handle:
+// the descriptor's handle is handed to the caller (who must
+// CloseHandle it) and the descriptor forgets it, so join/detach
+// reaping will not close it a second time.  The pthread itself
+// is unaffected: join still waits on the descriptor's done
+// event and still returns the result.  A second detach (or a
+// detach of the main/foreign thread, or of a stale pthread_t)
+// returns nullptr with nothing transferred.  Classification:
+// (2) similar-but-different, like the borrowed form -- the
+// descriptor is the owner being detached from.
+extern "C" void *__wince_pthread_detach_handle(void *thread) {
+  using namespace LIBC_NAMESPACE::wince::pthread_impl;
+  if (thread == nullptr)
+    return nullptr;
+  lock_registry();
+  for (Descriptor *t = thread_list; t != nullptr; t = t->next) {
+    if (static_cast<void *>(t) == thread) {
+      void *handle = t->handle;
+      t->handle = nullptr;
       unlock_registry();
       return handle;
     }

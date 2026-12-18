@@ -21,11 +21,21 @@
 
 #include "src/__support/OSUtil/wince/posix.h"
 
+#include "hdr/types/struct_stat.h"
+#include "src/__support/OSUtil/wince/complete.h"
+#include "src/__support/OSUtil/wince/contracts.h"
+#include "src/__support/libc_errno.h"
+// io_uring/perf ring mmap hook (posix2_bpf_uring.cpp): mmap of a
+// ring fd at IORING_OFF_* returns the ring memory itself.
+extern "C" __attribute__((weak)) void *__wince_posix2_mmap_ext(
+    int fd, int64_t offset, size_t length);
+
 #include "hdr/errno_macros.h"
 #include "src/__support/OSUtil/wince/api.h"
 #include "src/__support/OSUtil/wince/errno.h"
 #include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/OSUtil/wince/partial_link.h"
 #include "src/__support/macros/config.h"
 #include "src/__support/time/wince/clock_impl.h"
 #include "src/string/memory_utils/inline_memcpy.h"
@@ -245,6 +255,14 @@ int stat_resolved_follow(const char *resolved, StatResult *out, bool follow,
     out->size = 0;
   } else if (marker == 3 && !follow) {
     out->mode = 0120000 | 0777; // S_IFLNK
+    out->nlink = 1;
+    char target[1024];
+    if (link_read_resolved(resolved, target, sizeof(target)) == 3)
+      out->size = static_cast<int64_t>(str_len(target));
+  } else if (marker == 0) {
+    uint32_t nlink = partial_link_nlink(resolved);
+    if (nlink != 0)
+      out->nlink = nlink;
   } else if ((marker == 3 || marker == 4) && depth < 8) {
     char target[1024];
     if (link_read_resolved(resolved, target, sizeof(target)) != 0) {
@@ -372,8 +390,13 @@ int stat_fd(int fd, StatResult *out) {
     }
   }
   const char *path = fd_path(fd);
-  if (path != nullptr && fd_kind(fd) == FdKind::FILE)
-    return stat_resolved(path, out);
+  if (path != nullptr && fd_kind(fd) == FdKind::FILE) {
+    int rc = stat_resolved(path, out);
+    uint32_t nlink = partial_link_nlink(path);
+    if (rc == 0 && nlink != 0)
+      out->nlink = nlink;
+    return rc;
+  }
   if (path != nullptr && fd_kind(fd) == FdKind::DIR)
     return stat_resolved(path, out);
   // Sockets, extension fds and stdio endpoints: synthesised
@@ -501,7 +524,8 @@ int dir_snapshot(DirStream *dir) {
     data.file_name[259] = 0;
     char name[768];
     __wince_utf16_to_utf8(name, sizeof(name), data.file_name);
-    if (!str_eq(name, ".") && !str_eq(name, "..") && name[0] != '\0') {
+    if (!str_eq(name, ".") && !str_eq(name, "..") && name[0] != '\0' &&
+        !partial_link_is_sidecar(name)) {
       if (dir->count == dir->cap) {
         size_t ncap = dir->cap != 0 ? dir->cap * 2 : 16;
         auto *fresh = static_cast<DirEntry *>(
@@ -1202,6 +1226,11 @@ ErrorOr<void *> mmap_impl(void *addr, size_t length, int prot, int flags,
   if ((flags & (MAP_SHARED_V | MAP_PRIVATE_V)) == 0)
     return Error(EINVAL);
   bool anonymous = (flags & MAP_ANONYMOUS_V) != 0;
+  if (!anonymous && __wince_posix2_mmap_ext != nullptr) {
+    void *ring = __wince_posix2_mmap_ext(fd, offset, length);
+    if (ring != nullptr)
+      return ring;
+  }
   const char *path = nullptr;
   uint64_t file_size = 0;
   if (!anonymous) {
@@ -1564,30 +1593,47 @@ extern "C" {
 // nullptr.  Argument contract to be confirmed on QEMU.
 void *__wince_duplicate_handle(void *handle) {
   using namespace LIBC_NAMESPACE::wince;
+  if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return nullptr;
+  }
   HANDLE dup = nullptr;
   HANDLE self = reinterpret_cast<HANDLE>(static_cast<intptr_t>(-1));
   if (!::DuplicateHandle(self, static_cast<HANDLE>(handle), self, &dup, 0,
-                         0, 2 /* DUPLICATE_SAME_ACCESS */))
+                         0, 2 /* DUPLICATE_SAME_ACCESS */)) {
+    LIBC_NAMESPACE::libc_errno = last_errno();
     return nullptr;
+  }
   return dup;
 }
 
-struct WinceStatExt {
-  uint32_t attributes;
-  uint32_t volume_serial;
-  uint64_t creation_filetime;
-  uint64_t access_filetime;
-  uint64_t write_filetime;
-  uint64_t file_index;
-  uint64_t size;
-  uint32_t number_of_links;
-  uint32_t reserved;
-};
+// Layout is __wince_stat_ext_result in contracts.h.  `kind`:
+// 0=regular file, 1=directory, 2=fifo marker, 3=unix-socket
+// marker, 4=symlink marker, 5=hard-link marker, 6=socket fd,
+// 7=pipe fd, 8=synthetic sink (debug/null/console/extension).
+// This field was `reserved` (always 0) before directories/
+// markers were reported, so old readers see a value they ignored.
+using WinceStatExt = __wince_stat_ext_result;
 
 // Native file information by path (fd < 0) or fd.  Returns 0 or
 // an errno value.  volume/index/link values are the device's
 // where it provides them; uniqueness is not guaranteed beyond
 // what the filesystem reports.
+//
+// Directories: CreateFileW cannot open one for
+// GetFileInformationByHandle on CE, so the directory branch
+// reads GetFileAttributesW + FindFirstFileW on the directory
+// itself (its FIND_DATA carries the times); volume_serial and
+// file_index are 0 there -- the filesystem does not offer them
+// for a directory through these entry points, and inventing a
+// value would break the uniqueness reading of the field.
+// Marker files (fifo/unix/link) are regular files natively:
+// their native information is reported as-is and `kind` says
+// what the compat layer makes of them, matching stat's
+// S_IFIFO/S_IFSOCK/S_IFLNK.  Non-file fds (socket/pipe/sinks)
+// report kind with zeroed native fields instead of EINVAL:
+// "no native file behind this fd" is information, not an error
+// in the query.
 int __wince_stat_ext(int fd, const char *path, WinceStatExt *out) {
   using namespace LIBC_NAMESPACE::wince;
   if (out == nullptr)
@@ -1611,14 +1657,79 @@ int __wince_stat_ext(int fd, const char *path, WinceStatExt *out) {
                 info.file_size_low;
     out->number_of_links = info.number_of_links;
   };
+  auto kind_of_marker = [](int marker) -> uint32_t {
+    // marker_kind: 1=fifo 2=unix 3=symlink 4=hardlink.
+    return marker == 1 ? 2 : marker == 2 ? 3 : static_cast<uint32_t>(marker);
+  };
+  // Directory (or root) by resolved path.
+  auto fill_directory = [out](const char *resolved) -> int {
+    out->kind = 1;
+    out->number_of_links = 1;
+    if (resolved[0] == '/' && resolved[1] == '\0') {
+      out->attributes = FILE_ATTRIBUTE_DIRECTORY;
+      return 0; // root: no FIND_DATA, times stay 0
+    }
+    int error = 0;
+    WCHAR *wide = resolved_to_utf16(resolved, &error);
+    if (wide == nullptr)
+      return error;
+    DWORD attrs = ::GetFileAttributesW(wide);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      int rc = last_errno();
+      heap_free(wide);
+      return rc;
+    }
+    out->attributes = attrs;
+    FIND_DATA find;
+    HANDLE search = ::FindFirstFileW(wide, &find);
+    heap_free(wide);
+    if (search != INVALID_HANDLE_VALUE) {
+      out->creation_filetime =
+          (static_cast<uint64_t>(find.creation_time.high) << 32) |
+          find.creation_time.low;
+      out->access_filetime =
+          (static_cast<uint64_t>(find.last_access_time.high) << 32) |
+          find.last_access_time.low;
+      out->write_filetime =
+          (static_cast<uint64_t>(find.last_write_time.high) << 32) |
+          find.last_write_time.low;
+      ::FindClose(search);
+    }
+    return 0;
+  };
   if (fd >= 0) {
+    if (!fd_is_open(fd))
+      return EBADF;
+    switch (fd_kind(fd)) {
+    case FdKind::DIR: {
+      const char *dir_path = fd_path(fd);
+      return dir_path != nullptr ? fill_directory(dir_path) : EINVAL;
+    }
+    case FdKind::SOCKET:
+      out->kind = 6;
+      out->number_of_links = 1;
+      return 0;
+    case FdKind::PIPE_FILE:
+      out->kind = 7;
+      out->number_of_links = 1;
+      return 0;
+    case FdKind::FILE:
+      break; // native path below
+    default:
+      out->kind = 8;
+      out->number_of_links = 1;
+      return 0;
+    }
     HANDLE h = fd_handle(fd);
     if (h == nullptr)
-      return fd_is_open(fd) ? EINVAL : EBADF;
+      return EINVAL;
     BY_HANDLE_FILE_INFORMATION info;
     if (!::GetFileInformationByHandle(h, &info))
       return last_errno();
     fill(info);
+    const char *file_path = fd_path(fd);
+    if (file_path != nullptr)
+      out->kind = kind_of_marker(marker_kind(file_path));
     return 0;
   }
   if (path == nullptr)
@@ -1627,6 +1738,29 @@ int __wince_stat_ext(int fd, const char *path, WinceStatExt *out) {
   char *resolved = resolve_path(path, &error);
   if (resolved == nullptr)
     return error;
+  // Directory check first: the CreateFileW below cannot open
+  // one.  The root resolves to the chroot root or "/" itself.
+  {
+    WCHAR *wide = resolved_to_utf16(resolved, &error);
+    if (wide == nullptr) {
+      heap_free(resolved);
+      return error;
+    }
+    DWORD attrs = ::GetFileAttributesW(wide);
+    heap_free(wide);
+    if (attrs != INVALID_FILE_ATTRIBUTES &&
+        (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      int rc = fill_directory(resolved);
+      heap_free(resolved);
+      return rc;
+    }
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+      int rc = last_errno();
+      heap_free(resolved);
+      return rc;
+    }
+  }
+  int marker = marker_kind(resolved);
   WCHAR *wide = resolved_to_utf16(resolved, &error);
   heap_free(resolved);
   if (wide == nullptr)
@@ -1644,7 +1778,142 @@ int __wince_stat_ext(int fd, const char *path, WinceStatExt *out) {
   if (!ok)
     return saved;
   fill(info);
+  out->kind = kind_of_marker(marker);
   return 0;
+}
+
+
+// Rust shape over __wince_stat_ext + the POSIX stat result
+// (contracts.h): one query filling both, 0 or -1+errno.  A stat
+// the POSIX layer can answer must not fail here: when the native
+// query has nothing to say about a synthetic object, the native
+// fields are the synthesized ones (attributes from the mode's
+// read-only bit / directory bit, times from the stat result
+// converted back to FILETIME ticks, size from st_size).
+namespace {
+
+uint64_t filetime_ticks(int64_t unix_sec, int32_t nsec) {
+  if (unix_sec <= 0 && nsec == 0)
+    return 0;
+  // FILETIME epoch 1601 -> Unix epoch offset in 100ns ticks.
+  constexpr int64_t EPOCH_DIFF_TICKS = 116444736000000000LL;
+  int64_t ticks = unix_sec * 10000000LL + nsec / 100 + EPOCH_DIFF_TICKS;
+  return ticks > 0 ? static_cast<uint64_t>(ticks) : 0;
+}
+
+int fill_stat_ex(const LIBC_NAMESPACE::wince::StatResult &st,
+                 const WinceStatExt *native_ext, void *stat_out,
+                 __wince_native_file_attr *native_out) {
+  using namespace LIBC_NAMESPACE::wince;
+  auto *buf = static_cast<struct stat *>(stat_out);
+  *buf = {};
+  buf->st_dev = static_cast<dev_t>(st.dev);
+  buf->st_ino = static_cast<ino_t>(st.ino);
+  buf->st_mode = static_cast<mode_t>(st.mode);
+  buf->st_nlink = static_cast<nlink_t>(st.nlink);
+  buf->st_uid = static_cast<uid_t>(complete::identity_euid());
+  buf->st_gid = static_cast<gid_t>(complete::identity_egid());
+  buf->st_rdev = 0;
+  buf->st_size = static_cast<off_t>(st.size);
+  buf->st_atim.tv_sec = static_cast<time_t>(st.atime_sec);
+  buf->st_atim.tv_nsec = st.atime_nsec;
+  buf->st_mtim.tv_sec = static_cast<time_t>(st.mtime_sec);
+  buf->st_mtim.tv_nsec = st.mtime_nsec;
+  buf->st_ctim.tv_sec = static_cast<time_t>(st.ctime_sec);
+  buf->st_ctim.tv_nsec = st.ctime_nsec;
+  buf->st_blksize = 4096;
+  buf->st_blocks = static_cast<blkcnt_t>((st.size + 511) / 512);
+  if (native_out != nullptr) {
+    *native_out = __wince_native_file_attr{};
+    if (native_ext != nullptr) {
+      native_out->attributes = native_ext->attributes;
+      native_out->reserved = native_ext->kind;
+      native_out->creation_ticks = native_ext->creation_filetime;
+      native_out->access_ticks = native_ext->access_filetime;
+      native_out->write_ticks = native_ext->write_filetime;
+      native_out->file_size = native_ext->size;
+    }
+    if (native_out->attributes == 0) {
+      // Synthetic object: synthesize from the POSIX result.
+      uint32_t attrs = 0x80u; // NORMAL
+      if ((st.mode & 0170000u) == 0040000u)
+        attrs = 0x10u; // DIRECTORY
+      else if ((st.mode & 0200u) == 0)
+        attrs = 0x01u; // READONLY
+      native_out->attributes = attrs;
+    }
+    if (native_out->creation_ticks == 0 && st.has_btime)
+      native_out->creation_ticks = filetime_ticks(st.btime_sec, st.btime_nsec);
+    if (native_out->access_ticks == 0)
+      native_out->access_ticks = filetime_ticks(st.atime_sec, st.atime_nsec);
+    if (native_out->write_ticks == 0)
+      native_out->write_ticks = filetime_ticks(st.mtime_sec, st.mtime_nsec);
+    if (native_out->file_size == 0 && st.size > 0)
+      native_out->file_size = static_cast<uint64_t>(st.size);
+  }
+  return 0;
+}
+
+} // namespace
+
+int __wince_stat_ex(const char *path, int follow, void *stat_out,
+                    __wince_native_file_attr *native_out) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (path == nullptr || stat_out == nullptr) {
+    LIBC_NAMESPACE::libc_errno = EFAULT;
+    return -1;
+  }
+  StatResult st;
+  int rc = stat_at_flags(AT_FDCWD_VALUE, path, &st, follow != 0);
+  if (rc != 0) {
+    LIBC_NAMESPACE::libc_errno = rc;
+    return -1;
+  }
+  // Native side: resolve link markers first when following, so
+  // the native attributes are the target's, not the marker's.
+  WinceStatExt ext{};
+  const WinceStatExt *ext_ptr = nullptr;
+  if (follow != 0) {
+    int error = 0;
+    char *resolved = resolve_path(path, &error);
+    if (resolved != nullptr) {
+      for (int depth = 0; depth < 8; ++depth) {
+        char target[1024];
+        if (link_read_resolved(resolved, target, sizeof(target)) != 3)
+          break;
+        char *next = link_target_resolved(resolved, target, &error);
+        if (next == nullptr)
+          break;
+        heap_free(resolved);
+        resolved = next;
+      }
+      if (__wince_stat_ext(-1, resolved, &ext) == 0)
+        ext_ptr = &ext;
+      heap_free(resolved);
+    }
+  } else if (__wince_stat_ext(-1, path, &ext) == 0) {
+    ext_ptr = &ext;
+  }
+  return fill_stat_ex(st, ext_ptr, stat_out, native_out);
+}
+
+int __wince_fstat_ex(int fd, void *stat_out,
+                     __wince_native_file_attr *native_out) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (stat_out == nullptr) {
+    LIBC_NAMESPACE::libc_errno = EFAULT;
+    return -1;
+  }
+  StatResult st;
+  int rc = stat_fd(fd, &st);
+  if (rc != 0) {
+    LIBC_NAMESPACE::libc_errno = rc;
+    return -1;
+  }
+  WinceStatExt ext{};
+  const WinceStatExt *ext_ptr =
+      __wince_stat_ext(fd, nullptr, &ext) == 0 ? &ext : nullptr;
+  return fill_stat_ex(st, ext_ptr, stat_out, native_out);
 }
 
 } // extern "C"

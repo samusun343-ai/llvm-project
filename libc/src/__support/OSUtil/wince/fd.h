@@ -100,6 +100,12 @@ enum class FdKind : uint8_t {
   // itself reads/writes the files directly; no socket, no copy
   // thread in the child.  `path` is the proxy base.
   PIPE_FILE,
+  // Virtual console sink (complete.cpp): a screen buffer with
+  // codepage conversion.  `sock` holds the console id + 1.
+  // Reached through weak hooks like EXT, so programs that never
+  // open a console do not pull complete.cpp in through the fd
+  // table (the spawn/identity paths reference it directly).
+  VIRTUAL_CONSOLE,
 };
 
 enum class OpenAccess : uint8_t { READ, WRITE, RDWR };
@@ -177,6 +183,9 @@ int fd_setfl(int fd, int flags);
 int fd_record_lock(int fd, int type, int64_t start, int64_t len);
 // BSD flock: operation is LOCK_SH/EX/UN (|LOCK_NB), values 1/2/8/4.
 int fd_flock(int fd, int operation);
+// lockf: cmd F_ULOCK0/F_LOCK1/F_TLOCK2/F_TEST3; len relative to
+// the current offset.  0 or errno.
+int fd_lockf(int fd, int cmd, int64_t len);
 
 // Opt-in spawn/fd tracing for wedge diagnosis: when the
 // WINCE_TRACE_FILE environment variable names a file, the
@@ -198,6 +207,19 @@ ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock);
 // readable and writable (a pipe end is bidirectional here: the
 // parent proxy bridges both directions).
 ErrorOr<int> fd_alloc_pipe_file(const char *base);
+// Pipe-file end with explicit direction/access.  reversed=false is
+// the child side (reads <base>.in, writes <base>.out, EOF marker
+// <base>.out.eof on close); reversed=true is the parent side of an
+// async spawn pipe (reads <base>.out, writes <base>.in, EOF marker
+// <base>.in.eof on close).  readable/writable are the fd's access;
+// a write-only end still holds the read handle internally so the
+// data files stay open, it just reports EBADF on read.
+ErrorOr<int> fd_alloc_pipe_file_ex(const char *base, bool reversed,
+                                   bool readable, bool writable);
+// Allocate a VIRTUAL_CONSOLE fd for console `id` (complete.cpp).
+ErrorOr<int> fd_alloc_console(uintptr_t console_id);
+// Console id + 1 behind a VIRTUAL_CONSOLE fd, 0 otherwise.
+uintptr_t fd_console_id(int fd);
 // Poll/select readiness for PIPE_FILE fds (other kinds: the
 // caller decides).  write=true asks writability (always true
 // for a live pipe end).
@@ -270,6 +292,11 @@ int marker_kind(const char *resolved);
 // Link markers (kind 3 symlink, 4 hard link): creation, target
 // read, and target resolution against the link's directory.
 int symlink_create_resolved(const char *target, const char *resolved);
+// Declared target kind form (__wince_symlink): is_dir is recorded
+// in the marker header so a dangling link still knows its kind.
+int symlink_create_resolved_kind(const char *target, const char *resolved,
+                                 bool is_dir);
+bool symlink_is_dir_resolved(const char *resolved);
 int hardlink_create_resolved(const char *target, const char *resolved);
 int link_read_resolved(const char *resolved, char *target, size_t cap);
 char *link_target_resolved(const char *resolved, const char *target,

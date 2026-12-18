@@ -18,10 +18,14 @@
 
 #include "src/__support/OSUtil/wince/fd.h"
 
+#include "src/__support/OSUtil/wince/contracts.h"
+
 #include "hdr/errno_macros.h"
 #include "src/__support/OSUtil/wince/api.h"
 #include "src/__support/OSUtil/wince/errno.h"
 #include "src/__support/OSUtil/wince/heap.h"
+#include "src/__support/OSUtil/wince/partial_link.h"
+#include "src/__support/OSUtil/wince/partial_lock.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
 #include "src/string/memory_utils/inline_memcpy.h"
@@ -47,17 +51,43 @@ __attribute__((weak)) int __wince_socket_set_nonblock(uintptr_t sock,
 // plus notifications the fd table owes it.  Weak so programs that
 // use none of those do not pull ext.cpp in; an EXT fd can only
 // exist when that layer is linked.
+// Canonical signatures live in ext_shim.h.  This side previously
+// declared a four-argument read/write while ext.cpp defined five
+// (nonblock before error), so &error landed in the nonblock slot.
 __attribute__((weak)) int64_t __wince_ext_read(uintptr_t id, void *buf,
-                                               size_t count, int *error);
+                                               size_t count, int nonblock,
+                                               int *error);
 __attribute__((weak)) int64_t __wince_ext_write(uintptr_t id,
                                                 const void *buf,
-                                                size_t count, int *error);
+                                                size_t count, int nonblock,
+                                                int *error);
 __attribute__((weak)) int __wince_ext_close(uintptr_t id);
+// Mount-table rewrite (posix2_mount_ns.cpp) and landlock check
+// (posix2_security.cpp), consulted by resolve_path()/open.  Weak:
+// programs that never mount/restrict pull neither in.
+__attribute__((weak)) char *__wince_posix2_mount_rewrite(const char *resolved,
+                                                         int *readonly_out);
+__attribute__((weak)) int __wince_posix2_path_check(const char *resolved,
+                                                    int write_access);
 __attribute__((weak)) void __wince_ext_fd_closed(int fd);
 __attribute__((weak)) int __wince_ext_open_special(const char *resolved,
                                                    int flags, int *error);
 __attribute__((weak)) void __wince_trace(const char *event, int32_t a,
                                          int32_t b);
+// Weak hooks into the virtual console (complete.cpp), same
+// pull-in discipline as the ext hooks above.
+__attribute__((weak)) int64_t __wince_console_read(uintptr_t id, void *buf,
+                                                   size_t count, int nonblock,
+                                                   int *error);
+__attribute__((weak)) int64_t __wince_console_write(uintptr_t id,
+                                                    const void *buf,
+                                                    size_t count, int *error);
+__attribute__((weak)) int __wince_console_close(uintptr_t id);
+// Weak hooks into the Partial layer (partial.cpp): RLIMIT_NOFILE /
+// RLIMIT_FSIZE gates and rusage I/O accounting.
+__attribute__((weak)) int __wince_partial_check_nofile(int open_count);
+__attribute__((weak)) int __wince_partial_check_fsize(int64_t end_offset);
+__attribute__((weak)) void __wince_partial_note_io(size_t bytes, int write);
 }
 
 namespace {
@@ -85,8 +115,9 @@ struct FdEntry {
   bool writable = false;
   bool shutdown_rd = false; // SOCKET only
   bool shutdown_wr = false; // SOCKET only
-  HANDLE pipe_in = nullptr; // PIPE_FILE only: <base>.in read handle
-  int64_t pipe_offset = 0;  // PIPE_FILE only: .in read position
+  HANDLE pipe_in = nullptr; // PIPE_FILE only: read-side data handle
+  int64_t pipe_offset = 0;  // PIPE_FILE only: read position
+  bool pipe_reversed = false; // PIPE_FILE parent side (see fd.h)
   void *heartbeat = nullptr; // PIPE_FILE only: PipeHeartbeat*
 };
 
@@ -187,6 +218,7 @@ void clear_entry(FdEntry &e) {
   e.shutdown_wr = false;
   e.pipe_in = nullptr;
   e.pipe_offset = 0;
+  e.pipe_reversed = false;
   e.heartbeat = nullptr;
 }
 
@@ -215,6 +247,7 @@ FlockEntry flock_table[MAX_LOCKS];
 void drop_rec_locks(const char *path) {
   if (path == nullptr)
     return;
+  partial_lockf_drop(path);
   for (int i = 0; i < MAX_LOCKS; ++i)
     if (rec_locks[i].path != nullptr && str_eq(rec_locks[i].path, path)) {
       heap_free(rec_locks[i].path);
@@ -225,6 +258,7 @@ void drop_rec_locks(const char *path) {
 void drop_flocks(void *desc) {
   if (desc == nullptr)
     return;
+  partial_flock_release(desc);
   for (int i = 0; i < MAX_LOCKS; ++i)
     if (flock_table[i].desc == desc) {
       heap_free(flock_table[i].path);
@@ -327,12 +361,17 @@ int dispose_detached(int fd, FdEntry &e) {
     trace_event("dispose-sock-end", fd, rc);
   } else if (e.kind == FdKind::EXT && __wince_ext_close != nullptr) {
     rc = __wince_ext_close(e.sock);
+  } else if (e.kind == FdKind::VIRTUAL_CONSOLE &&
+             __wince_console_close != nullptr) {
+    rc = __wince_console_close(e.sock);
   } else if (e.kind == FdKind::PIPE_FILE) {
-    // Last reference: EOF for the parent's reader.  The data
-    // is already in <base>.out (writes append synchronously),
-    // so the marker can go out immediately.
-    if (e.path != nullptr)
-      pipe_touch_marker(e.path, ".out.eof");
+    // Last reference: EOF for the peer's reader.  The data is
+    // already in the write-side file (writes append
+    // synchronously), so the marker can go out immediately.
+    // A read-only end sends no EOF: it never wrote, and the
+    // peer's EOF is the writer end's close, not this one.
+    if (e.path != nullptr && e.writable)
+      pipe_touch_marker(e.path, e.pipe_reversed ? ".in.eof" : ".out.eof");
     if (e.pipe_in != nullptr)
       ::CloseHandle(e.pipe_in);
     if (e.handle != nullptr)
@@ -409,6 +448,15 @@ char *normalise_absolute(const char *joined, int *error) {
 }
 
 int alloc_fd() {
+  if (__wince_partial_check_nofile != nullptr) {
+    int open_count = 0;
+    for (int i = 0; i < MAX_FDS; ++i)
+      if (fd_table[i].kind != FdKind::FREE &&
+          fd_table[i].kind != FdKind::RESERVED)
+        ++open_count;
+    if (__wince_partial_check_nofile(open_count) != 0)
+      return -1;
+  }
   lock_fd_table();
   int fd = -1;
   for (int i = 0; i < MAX_FDS; ++i)
@@ -814,7 +862,23 @@ int chroot_path(const char *path) {
   return 0;
 }
 
-char *resolve_path(const char *path, int *error) {
+namespace {
+// Virtual mount table (posix2_mount_ns.cpp): rewrite a resolved
+// path through the longest matching mountpoint.  Weak hook, so
+// mount-free programs pull nothing in.
+char *apply_mounts(char *resolved) {
+  if (resolved == nullptr || __wince_posix2_mount_rewrite == nullptr)
+    return resolved;
+  int readonly = 0;
+  char *rewritten = __wince_posix2_mount_rewrite(resolved, &readonly);
+  if (rewritten == nullptr)
+    return resolved;
+  heap_free(resolved);
+  return rewritten;
+}
+} // namespace
+
+char *resolve_path_unmounted(const char *path, int *error) {
   if (path == nullptr || path[0] == '\0') {
     *error = ENOENT;
     return nullptr;
@@ -836,6 +900,10 @@ char *resolve_path(const char *path, int *error) {
   return join_resolve(cwd(), path, error);
 }
 
+char *resolve_path(const char *path, int *error) {
+  return apply_mounts(resolve_path_unmounted(path, error));
+}
+
 char *resolve_at(int dirfd, const char *path, int *error) {
   if (path == nullptr || path[0] == '\0') {
     *error = ENOENT;
@@ -851,7 +919,7 @@ char *resolve_at(int dirfd, const char *path, int *error) {
     *error = ENOTDIR;
     return nullptr;
   }
-  return join_resolve(fd_table[dirfd].path, path, error);
+  return apply_mounts(join_resolve(fd_table[dirfd].path, path, error));
 }
 
 WCHAR *resolved_to_utf16(const char *resolved, int *error) {
@@ -1053,8 +1121,15 @@ namespace {
 
 // Open an already-resolved path with POSIX flags.  Takes
 // ownership of `resolved` only on success.
+// native_access: verbatim CreateFileW desired-access mask when
+// != ~0u (__wince_open_ex access_mode); native_flags: FILE_FLAG_*
+// bits ORed into the CreateFileW flags; backup_semantics:
+// FILE_FLAG_BACKUP_SEMANTICS (directory open with any access).
 ErrorOr<int> open_resolved(char *resolved, int flags,
-                           int share_mode = -1, uint32_t attributes = 0) {
+                           int share_mode = -1, uint32_t attributes = 0,
+                           uint32_t native_access = ~uint32_t(0),
+                           uint32_t native_flags = 0,
+                           bool backup_semantics = false) {
   // Link markers: follow unless O_NOFOLLOW.  Depth-guarded.
   {
     char target[1024];
@@ -1070,7 +1145,9 @@ ErrorOr<int> open_resolved(char *resolved, int flags,
       if (next == nullptr)
         return Error(error);
       ++link_depth;
-      auto result = open_resolved(next, flags, share_mode, attributes);
+      auto result = open_resolved(next, flags, share_mode, attributes,
+                                  native_access, native_flags,
+                                  backup_semantics);
       --link_depth;
       if (result.has_value())
         heap_free(resolved);
@@ -1203,7 +1280,8 @@ ErrorOr<int> open_resolved(char *resolved, int flags,
 
   if (is_dir) {
     heap_free(wide);
-    if ((flags & O_ACCMODE_V) != O_RDONLY_V || (flags & O_TRUNC_V) != 0)
+    if (((flags & O_ACCMODE_V) != O_RDONLY_V && !backup_semantics) ||
+        (flags & O_TRUNC_V) != 0)
       return Error(EISDIR);
     if ((flags & (O_CREAT_V | O_EXCL_V)) == (O_CREAT_V | O_EXCL_V))
       return Error(EEXIST);
@@ -1221,7 +1299,9 @@ ErrorOr<int> open_resolved(char *resolved, int flags,
   }
 
   DWORD access = 0;
-  switch (flags & O_ACCMODE_V) {
+  if (native_access != ~uint32_t(0))
+    access = native_access;
+  else switch (flags & O_ACCMODE_V) {
   case O_RDONLY_V:
     access = GENERIC_READ;
     break;
@@ -1252,6 +1332,7 @@ ErrorOr<int> open_resolved(char *resolved, int flags,
                                : static_cast<DWORD>(share_mode);
   DWORD create_attrs = attributes != 0 ? static_cast<DWORD>(attributes)
                                        : FILE_ATTRIBUTE_NORMAL;
+  create_attrs |= native_flags; // FILE_FLAG_* (__wince_open_ex)
   HANDLE handle = ::CreateFileW(wide, access, share, nullptr, disposition,
                                 create_attrs, nullptr);
   heap_free(wide);
@@ -1284,6 +1365,17 @@ ErrorOr<int> fd_open_flags(int dirfd, const char *path, int flags) {
   char *resolved = resolve_at(dirfd, path, &error);
   if (resolved == nullptr)
     return Error(error);
+  if (__wince_posix2_path_check != nullptr) {
+    // Landlock rules + fanotify permission events (posix2_security.cpp).
+    int write_access =
+        (flags & O_ACCMODE_V) != O_RDONLY_V || (flags & O_CREAT_V) != 0 ||
+        (flags & O_TRUNC_V) != 0;
+    int denied = __wince_posix2_path_check(resolved, write_access);
+    if (denied != 0) {
+      heap_free(resolved);
+      return Error(denied);
+    }
+  }
   auto fd = open_resolved(resolved, flags);
   if (!fd.has_value())
     heap_free(resolved);
@@ -1385,17 +1477,29 @@ IoResult fd_read(int fd, void *buf, size_t count) {
     if (__wince_ext_read == nullptr)
       return {0, EBADF};
     int error = 0;
-    int64_t n = __wince_ext_read(e.sock, buf, count, &error);
+    int64_t n = __wince_ext_read(e.sock, buf, count, e.nonblock ? 1 : 0,
+                                   &error);
     if (n < 0)
       return {0, error != 0 ? error : EIO};
     return {static_cast<size_t>(n), 0};
   }
   if (e.kind == FdKind::DIR)
     return {0, EISDIR};
+  if (e.kind == FdKind::VIRTUAL_CONSOLE) {
+    if (__wince_console_read == nullptr)
+      return {0, EBADF};
+    int error = 0;
+    int64_t n = __wince_console_read(e.sock, buf, count,
+                                     e.nonblock ? 1 : 0, &error);
+    if (n < 0)
+      return {0, error != 0 ? error : EIO};
+    return {static_cast<size_t>(n), 0};
+  }
   if (e.kind == FdKind::PIPE_FILE) {
-    // Tail <base>.in; EOF when the parent closes its end
-    // (<base>.in.eof).  Blocking semantics by polling, as
-    // there is no waitable object for file growth here.
+    // Tail the read-side file; EOF when the peer closes its
+    // write end (the matching .eof marker).  Blocking semantics
+    // by polling, as there is no waitable object for file
+    // growth here.
     for (;;) {
       ::SetFilePointer(e.pipe_in, static_cast<int32_t>(e.pipe_offset),
                        nullptr, FILE_BEGIN);
@@ -1407,7 +1511,9 @@ IoResult fd_read(int fd, void *buf, size_t count) {
         e.pipe_offset += got;
         return {got, 0};
       }
-      if (e.path != nullptr && pipe_marker_exists(e.path, ".in.eof"))
+      if (e.path != nullptr &&
+          pipe_marker_exists(e.path,
+                             e.pipe_reversed ? ".out.eof" : ".in.eof"))
         return {0, 0}; // EOF
       if (e.nonblock)
         return {0, EAGAIN};
@@ -1440,6 +1546,8 @@ IoResult fd_read(int fd, void *buf, size_t count) {
       break; // EOF
     done += got;
   }
+  if (__wince_partial_note_io != nullptr && done > 0)
+    __wince_partial_note_io(done, 0);
   return {done, 0};
 }
 
@@ -1488,7 +1596,8 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
     if (__wince_ext_write == nullptr)
       return {0, EBADF};
     int error = 0;
-    int64_t n = __wince_ext_write(e.sock, buf, count, &error);
+    int64_t n = __wince_ext_write(e.sock, buf, count,
+                                    e.nonblock ? 1 : 0, &error);
     if (n < 0)
       return {0, error != 0 ? error : EIO};
     return {static_cast<size_t>(n), 0};
@@ -1505,6 +1614,15 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
       return r;
     }
     return {count, 0}; // discard
+  }
+  if (e.kind == FdKind::VIRTUAL_CONSOLE) {
+    if (__wince_console_write == nullptr)
+      return {0, EBADF};
+    int error = 0;
+    int64_t n = __wince_console_write(e.sock, buf, count, &error);
+    if (n < 0)
+      return {0, error != 0 ? error : EIO};
+    return {static_cast<size_t>(n), 0};
   }
   if (e.kind == FdKind::DEBUG_OUT) {
     const char *p = static_cast<const char *>(buf);
@@ -1530,6 +1648,15 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
   }
   if (e.kind != FdKind::FILE)
     return {0, EBADF};
+  if (__wince_partial_check_fsize != nullptr) {
+    auto pos = fd_seek(fd, 0, e.append ? 2 : 1);
+    if (pos.has_value()) {
+      int limit_rc = __wince_partial_check_fsize(
+          pos.value() + static_cast<int64_t>(count));
+      if (limit_rc != 0)
+        return {0, limit_rc};
+    }
+  }
   if (e.append)
     ::SetFilePointer(e.handle, 0, nullptr, FILE_END);
   size_t done = 0;
@@ -1547,6 +1674,8 @@ IoResult fd_write(int fd, const void *buf, size_t count) {
       return done > 0 ? IoResult{done, 0} : IoResult{0, ENOSPC};
     done += put;
   }
+  if (__wince_partial_note_io != nullptr && done > 0)
+    __wince_partial_note_io(done, 1);
   return {done, 0};
 }
 
@@ -1802,6 +1931,7 @@ int fd_record_lock(int fd, int type, int64_t start, int64_t len) {
       (type != 0 && type != 1 && type != 2)) // F_RDLCK/F_WRLCK/F_UNLCK
     return EINVAL;
   if (type == 2) {
+    partial_record_lock(fd_table[fd].path, 2, start, len, false);
     int64_t ustart = start;
     int64_t uend = len == 0 ? -1 : ustart + len;
     for (int i = 0; i < MAX_LOCKS; ++i) {
@@ -1817,6 +1947,12 @@ int fd_record_lock(int fd, int type, int64_t start, int64_t len) {
       }
     }
     return 0;
+  }
+  {
+    int cross = partial_record_lock(fd_table[fd].path, type, start, len,
+                                    false);
+    if (cross != 0)
+      return cross;
   }
   for (int i = 0; i < MAX_LOCKS; ++i) {
     if (rec_locks[i].path != nullptr)
@@ -1847,41 +1983,29 @@ int fd_flock(int fd, int operation) {
   }
   void *desc = fd_table[fd].refcount;
   const char *path = fd_table[fd].path != nullptr ? fd_table[fd].path : "";
-  if (type == 8) { // LOCK_UN
-    drop_flocks(desc);
-    return 0;
+  // Cross-process advisory registry (partial_lock.cpp); the
+  // process-local table above is retained only for cleanup
+  // bookkeeping compatibility.
+  return partial_flock(desc, path, operation);
+}
+
+int fd_lockf(int fd, int cmd, int64_t len) {
+  if (!fd_is_open(fd))
+    return EBADF;
+  if (cmd < 0 || cmd > 3)
+    return EINVAL;
+  if (fd_table[fd].path == nullptr)
+    return EINVAL;
+  auto pos = fd_seek(fd, 0, 1 /* SEEK_CUR */);
+  int64_t start = pos.has_value() ? pos.value() : 0;
+  int64_t length = len;
+  if (length < 0) {
+    start += length;
+    length = -length;
+    if (start < 0)
+      return EINVAL;
   }
-  for (;;) {
-    bool conflict = false;
-    for (int i = 0; i < MAX_LOCKS; ++i) {
-      FlockEntry &e = flock_table[i];
-      if (e.desc == nullptr || e.desc == desc || !str_eq(e.path, path))
-        continue;
-      if (type == 2 || e.type == 2)
-        conflict = true;
-    }
-    if (!conflict)
-      break;
-    if ((operation & 4) != 0) // LOCK_NB
-      return EWOULDBLOCK;
-    ::Sleep(10); // blocking flock: poll (no wait queue in fd layer)
-  }
-  for (int i = 0; i < MAX_LOCKS; ++i)
-    if (flock_table[i].desc == desc) {
-      flock_table[i].type = type; // convert existing lock
-      return 0;
-    }
-  for (int i = 0; i < MAX_LOCKS; ++i) {
-    if (flock_table[i].desc != nullptr)
-      continue;
-    flock_table[i].path = str_dup(path);
-    if (flock_table[i].path == nullptr)
-      return ENOMEM;
-    flock_table[i].desc = desc;
-    flock_table[i].type = type;
-    return 0;
-  }
-  return ENOLCK;
+  return partial_lockf(fd_table[fd].path, cmd, start, length);
 }
 
 ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock) {
@@ -1899,12 +2023,21 @@ ErrorOr<int> fd_alloc_socket(uintptr_t sock, bool nonblock) {
 }
 
 ErrorOr<int> fd_alloc_pipe_file(const char *base) {
+  return fd_alloc_pipe_file_ex(base, false, true, true);
+}
+
+ErrorOr<int> fd_alloc_pipe_file_ex(const char *base, bool reversed,
+                                   bool readable, bool writable) {
   int fd = alloc_fd();
   if (fd < 0)
     return Error(EMFILE);
   char in_path[MAX_PATH_UTF8], out_path[MAX_PATH_UTF8];
-  if (!pipe_path_into(in_path, sizeof(in_path), base, ".in") ||
-      !pipe_path_into(out_path, sizeof(out_path), base, ".out")) {
+  // Read side first, write side second, whichever files those
+  // are for this end's direction.
+  if (!pipe_path_into(in_path, sizeof(in_path), base,
+                      reversed ? ".out" : ".in") ||
+      !pipe_path_into(out_path, sizeof(out_path), base,
+                      reversed ? ".in" : ".out")) {
     release_reservation(fd);
     return Error(ENAMETOOLONG);
   }
@@ -1926,7 +2059,22 @@ ErrorOr<int> fd_alloc_pipe_file(const char *base) {
   fd_table[fd].handle = out_handle;
   fd_table[fd].pipe_in = in_handle;
   fd_table[fd].pipe_offset = 0;
+  fd_table[fd].pipe_reversed = reversed;
   fd_table[fd].path = copy;
+  fd_table[fd].flags =
+      readable && writable ? O_RDWR_V : writable ? O_WRONLY_V : O_RDONLY_V;
+  fd_table[fd].readable = readable;
+  fd_table[fd].writable = writable;
+  return fd;
+}
+
+ErrorOr<int> fd_alloc_console(uintptr_t console_id) {
+  int fd = alloc_fd();
+  if (fd < 0)
+    return Error(EMFILE);
+  clear_entry(fd_table[fd]);
+  fd_table[fd].kind = FdKind::VIRTUAL_CONSOLE;
+  fd_table[fd].sock = console_id;
   fd_table[fd].flags = O_RDWR_V;
   fd_table[fd].readable = true;
   fd_table[fd].writable = true;
@@ -1938,12 +2086,15 @@ bool fd_pipe_ready(int fd, bool write) {
     return false;
   if (write)
     return fd_table[fd].writable;
+  if (!fd_table[fd].readable)
+    return false;
   FdEntry &e = fd_table[fd];
   DWORD size = ::SetFilePointer(e.pipe_in, 0, nullptr, FILE_END);
   if (size != INVALID_SET_FILE_POINTER &&
       static_cast<int64_t>(size) > e.pipe_offset)
     return true;
-  return e.path != nullptr && pipe_marker_exists(e.path, ".in.eof");
+  return e.path != nullptr &&
+         pipe_marker_exists(e.path, e.pipe_reversed ? ".out.eof" : ".in.eof");
 }
 
 ErrorOr<uintptr_t> fd_socket(int fd) {
@@ -1973,6 +2124,12 @@ ErrorOr<int> fd_alloc_ext(uintptr_t ext_id, int flags, bool readable,
   fd_table[fd].readable = readable;
   fd_table[fd].writable = writable;
   return fd;
+}
+
+uintptr_t fd_console_id(int fd) {
+  if (!fd_is_open(fd) || fd_table[fd].kind != FdKind::VIRTUAL_CONSOLE)
+    return 0;
+  return fd_table[fd].sock;
 }
 
 ErrorOr<uintptr_t> fd_ext_id(int fd) {
@@ -2043,6 +2200,13 @@ int detach_dir_fd(int fd, char **path_out) {
 }
 
 int unlink_resolved(const char *resolved) {
+  {
+    int link_rc = partial_link_before_unlink(resolved);
+    if (link_rc == 1)
+      return 0;
+    if (link_rc < 0)
+      return -link_rc;
+  }
   sweep_pending_deletes(false);
   int error = 0;
   WCHAR *wide = resolved_to_utf16(resolved, &error);
@@ -2198,6 +2362,8 @@ int rename_resolved(const char *resolved_old, const char *resolved_new) {
   heap_free(wide_old);
   heap_free(wide_new);
 
+  if (!same)
+    partial_link_before_rename(resolved_old, resolved_new);
   if (same) {
     // Renaming onto itself succeeds (and must not delete it).
     if (old_attrs != INVALID_FILE_ATTRIBUTES)
@@ -2739,8 +2905,9 @@ bool read_link_marker(const char *resolved, char *target, size_t cap,
   if (!ok || got == 0)
     return false;
   buf[got] = '\0';
-  const char *prefixes[2] = {".wince-symlink 1\n", ".wince-hardlink 1\n"};
-  for (int i = 0; i < 2; ++i) {
+  const char *prefixes[3] = {".wince-symlink 1\n", ".wince-hardlink 1\n",
+                             ".wince-symlink-dir 1\n"};
+  for (int i = 0; i < 3; ++i) {
     size_t plen = str_len(prefixes[i]);
     bool match = got > plen;
     for (size_t j = 0; match && j < plen; ++j)
@@ -2756,14 +2923,14 @@ bool read_link_marker(const char *resolved, char *target, size_t cap,
       return false;
     inline_memcpy(target, src, n);
     target[n] = '\0';
-    *kind = i == 0 ? 3 : 4;
+    *kind = i == 1 ? 4 : 3; // symlink and symlink-dir are both kind 3
     return true;
   }
   return false;
 }
 
 int link_create_resolved(const char *target, const char *resolved,
-                         bool hard) {
+                         bool hard, bool is_dir = false) {
   int error = 0;
   WCHAR *wide = resolved_to_utf16(resolved, &error);
   if (wide == nullptr)
@@ -2773,7 +2940,9 @@ int link_create_resolved(const char *target, const char *resolved,
   if (attrs != INVALID_FILE_ATTRIBUTES)
     return EEXIST;
   char text[1200];
-  const char *prefix = hard ? ".wince-hardlink 1\n" : ".wince-symlink 1\n";
+  const char *prefix = hard    ? ".wince-hardlink 1\n"
+                       : is_dir ? ".wince-symlink-dir 1\n"
+                                : ".wince-symlink 1\n";
   size_t pos = 0;
   for (const char *p = prefix; *p != '\0'; ++p)
     text[pos++] = *p;
@@ -2786,11 +2955,58 @@ int link_create_resolved(const char *target, const char *resolved,
 
 } // namespace
 
+int symlink_create_resolved_kind(const char *target, const char *resolved,
+                                 bool is_dir) {
+  int rc = link_create_resolved(target, resolved, false, is_dir);
+  if (rc == 0) {
+    int error = 0;
+    char *target_resolved = link_target_resolved(resolved, target, &error);
+    if (target_resolved != nullptr) {
+      partial_link_created(3, target_resolved, resolved);
+      heap_free(target_resolved);
+    }
+  }
+  return rc;
+}
 int symlink_create_resolved(const char *target, const char *resolved) {
-  return link_create_resolved(target, resolved, false);
+  return symlink_create_resolved_kind(target, resolved, false);
+}
+bool symlink_is_dir_resolved(const char *resolved) {
+  char target[1024];
+  int kind = 0;
+  if (!read_link_marker(resolved, target, sizeof(target), &kind) || kind != 3)
+    return false;
+  // read_link_marker accepts both headers; tell them apart by
+  // re-reading the header bytes through marker_kind's reader path:
+  // a dir link's target read succeeds either way, so check the
+  // raw prefix directly.
+  int error = 0;
+  WCHAR *wide = resolved_to_utf16(resolved, &error);
+  if (wide == nullptr)
+    return false;
+  HANDLE h = ::CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  heap_free(wide);
+  if (h == INVALID_HANDLE_VALUE)
+    return false;
+  char buf[32];
+  DWORD got = 0;
+  BOOL ok = ::ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+  ::CloseHandle(h);
+  if (!ok)
+    return false;
+  buf[got] = '\0';
+  const char *prefix = ".wince-symlink-dir 1\n";
+  for (size_t i = 0; prefix[i] != '\0'; ++i)
+    if (buf[i] != prefix[i])
+      return false;
+  return true;
 }
 int hardlink_create_resolved(const char *target, const char *resolved) {
-  return link_create_resolved(target, resolved, true);
+  int rc = link_create_resolved(target, resolved, true);
+  if (rc == 0)
+    partial_link_created(4, target, resolved);
+  return rc;
 }
 
 // Read a link marker target.  Returns kind (3/4) or 0.
@@ -3260,6 +3476,228 @@ int __wince_open(const char *path, int flags, int mode, int share_mode,
     return -1;
   }
   return fd.value();
+}
+
+
+// __wince_open plus native access_mode / FILE_FLAG_* / QoS
+// (contracts.h).  Translation, bit by bit -- unknown or
+// unhonorable bits are EINVAL/EPERM, never dropped:
+//   access_mode: passed verbatim as the CreateFileW desired
+//     access for regular files; the descriptor's readable/
+//     writable/append are derived from it (GENERIC_READ/
+//     FILE_READ_DATA -> read, GENERIC_WRITE/FILE_WRITE_DATA ->
+//     write, FILE_APPEND_DATA -> append+write, GENERIC_ALL/
+//     MAXIMUM_ALLOWED -> read+write).  Execute-only and zero
+//     access open for metadata/execute and do not become read
+//     access; combined with create/truncate they are EINVAL.
+//   custom_flags: WRITE_THROUGH/NO_BUFFERING/RANDOM_ACCESS/
+//     SEQUENTIAL_SCAN/DELETE_ON_CLOSE/OPEN_NO_RECALL pass to
+//     CreateFileW (hints and native semantics alike; a device
+//     rejection surfaces as the open error); OVERLAPPED ->
+//     O_NONBLOCK descriptor; OPEN_REPARSE_POINT -> O_NOFOLLOW;
+//     BACKUP_SEMANTICS -> directory open with any access;
+//     POSIX_SEMANTICS (case-sensitive names) cannot be honored
+//     on this filesystem -> EINVAL; FIRST_PIPE_INSTANCE is for
+//     named pipes, not file open -> EINVAL.  DELETE_ON_CLOSE on
+//     a synthetic device/fifo/directory is EINVAL (no native
+//     file object to delete on close).
+//   security_qos_flags: SECURITY_SQOS_PRESENT with anonymous or
+//     identification level is honored (single-user identity);
+//     impersonation/delegation -> EPERM; a level or tracking
+//     bit without SQOS_PRESENT, EFFECTIVE_ONLY without an
+//     impersonation level, or unknown bits -> EINVAL.
+int __wince_open_ex(const char *path, int flags, int mode,
+                    const __wince_open_ex_options *options) {
+  using namespace LIBC_NAMESPACE::wince;
+  auto fail = [](int error) {
+    LIBC_NAMESPACE::libc_errno = error;
+    return -1;
+  };
+  if (path == nullptr || options == nullptr)
+    return fail(EFAULT);
+  if ((options->present & ~0x1Fu) != 0)
+    return fail(EINVAL);
+  int share_mode = (options->present & 1u) != 0 ? options->share_mode : -1;
+  uint32_t attributes =
+      (options->present & 2u) != 0 ? options->attributes : 0;
+  if ((options->present & 16u) != 0) {
+    uint32_t qos = options->security_qos_flags;
+    constexpr uint32_t SQOS_PRESENT = 0x00100000u;
+    constexpr uint32_t KNOWN_QOS = SQOS_PRESENT | 0x00030000u /* level */ |
+                                   0x00040000u /* context tracking */ |
+                                   0x00080000u /* effective only */;
+    if ((qos & ~KNOWN_QOS) != 0)
+      return fail(EINVAL);
+    if (qos != 0 && (qos & SQOS_PRESENT) == 0)
+      return fail(EINVAL);
+    uint32_t level = (qos >> 16) & 0x3u; // 0 anon, 1 ident, 2 imp, 3 deleg
+    if ((qos & SQOS_PRESENT) != 0 && level >= 2)
+      return fail(EPERM);
+    if ((qos & 0x00080000u) != 0 && level < 2)
+      return fail(EINVAL);
+  }
+  uint32_t native_access = ~uint32_t(0);
+  bool readable = (flags & O_ACCMODE_V) != O_WRONLY_V;
+  bool writable = (flags & O_ACCMODE_V) != O_RDONLY_V;
+  if ((options->present & 4u) != 0) {
+    uint32_t access = options->access_mode;
+    constexpr uint32_t KNOWN_ACCESS =
+        0x80000000u /* GENERIC_READ */ | 0x40000000u /* GENERIC_WRITE */ |
+        0x20000000u /* GENERIC_EXECUTE */ | 0x10000000u /* GENERIC_ALL */ |
+        0x02000000u /* MAXIMUM_ALLOWED */ |
+        0x01000000u /* ACCESS_SYSTEM_SECURITY */ |
+        0x00100000u /* SYNCHRONIZE */ | 0x00080000u /* WRITE_OWNER */ |
+        0x00040000u /* WRITE_DAC */ | 0x00020000u /* READ_CONTROL */ |
+        0x00010000u /* DELETE */ | 0x000001FFu /* FILE_* specific */;
+    if ((access & ~KNOWN_ACCESS) != 0)
+      return fail(EINVAL);
+    bool read = (access & (0x80000000u | 0x10000000u | 0x02000000u |
+                           0x00000001u /* FILE_READ_DATA */)) != 0;
+    bool write = (access & (0x40000000u | 0x10000000u | 0x02000000u |
+                            0x00000002u /* FILE_WRITE_DATA */)) != 0;
+    bool append = (access & 0x00000004u /* FILE_APPEND_DATA */) != 0;
+    if (!read && !write && !append &&
+        (flags & (O_CREAT_V | O_TRUNC_V)) != 0)
+      return fail(EINVAL);
+    readable = read;
+    writable = write || append;
+    flags &= ~O_ACCMODE_V;
+    flags |= read && writable ? O_RDWR_V
+             : writable       ? O_WRONLY_V
+                              : O_RDONLY_V;
+    if (append)
+      flags |= O_APPEND_V;
+    native_access = access;
+  }
+  uint32_t native_flags = 0;
+  bool backup_semantics = false;
+  bool delete_on_close = false;
+  if ((options->present & 8u) != 0) {
+    uint32_t custom = options->custom_flags;
+    constexpr uint32_t WRITE_THROUGH = 0x80000000u;
+    constexpr uint32_t OVERLAPPED = 0x40000000u;
+    constexpr uint32_t NO_BUFFERING = 0x20000000u;
+    constexpr uint32_t RANDOM_ACCESS = 0x10000000u;
+    constexpr uint32_t SEQUENTIAL_SCAN = 0x08000000u;
+    constexpr uint32_t DELETE_ON_CLOSE = 0x04000000u;
+    constexpr uint32_t BACKUP_SEMANTICS = 0x02000000u;
+    constexpr uint32_t POSIX_SEMANTICS = 0x01000000u;
+    constexpr uint32_t OPEN_REPARSE_POINT = 0x00200000u;
+    constexpr uint32_t OPEN_NO_RECALL = 0x00100000u;
+    constexpr uint32_t FIRST_PIPE_INSTANCE = 0x00080000u;
+    constexpr uint32_t KNOWN_CUSTOM =
+        WRITE_THROUGH | OVERLAPPED | NO_BUFFERING | RANDOM_ACCESS |
+        SEQUENTIAL_SCAN | DELETE_ON_CLOSE | BACKUP_SEMANTICS |
+        POSIX_SEMANTICS | OPEN_REPARSE_POINT | OPEN_NO_RECALL |
+        FIRST_PIPE_INSTANCE;
+    if ((custom & ~KNOWN_CUSTOM) != 0)
+      return fail(EINVAL);
+    if ((custom & (POSIX_SEMANTICS | FIRST_PIPE_INSTANCE)) != 0)
+      return fail(EINVAL);
+    native_flags = custom & (WRITE_THROUGH | NO_BUFFERING | RANDOM_ACCESS |
+                             SEQUENTIAL_SCAN | DELETE_ON_CLOSE |
+                             OPEN_NO_RECALL);
+    if ((custom & OVERLAPPED) != 0)
+      flags |= O_NONBLOCK_V;
+    if ((custom & OPEN_REPARSE_POINT) != 0)
+      flags |= O_NOFOLLOW_V;
+    backup_semantics = (custom & BACKUP_SEMANTICS) != 0;
+    delete_on_close = (custom & DELETE_ON_CLOSE) != 0;
+  }
+  // Share/attributes validation and creation-mode handling are
+  // __wince_open's; reuse it when no native access/flags need the
+  // open_resolved path, so the two cannot drift.
+  if (native_access == ~uint32_t(0) && native_flags == 0 &&
+      !backup_semantics)
+    return __wince_open(path, flags, mode, share_mode, attributes);
+  if (share_mode < -1 ||
+      (share_mode >= 0 &&
+       (static_cast<uint32_t>(share_mode) &
+        ~(FILE_SHARE_READ | FILE_SHARE_WRITE)) != 0))
+    return fail(EINVAL);
+  constexpr uint32_t KNOWN_ATTRS = 0x00000001u | 0x00000002u | 0x00000004u |
+                                   0x00000020u | 0x00000080u;
+  if ((attributes & ~KNOWN_ATTRS) != 0)
+    return fail(EINVAL);
+  uint32_t attrs = attributes;
+  if ((flags & O_CREAT_V) != 0 && (mode & 0200) == 0)
+    attrs |= 0x00000001u;
+  if ((attrs & 0x00000080u) != 0 && (attrs & ~0x00000080u) != 0)
+    attrs &= ~0x00000080u;
+  int error = 0;
+  char *resolved = resolve_at(AT_FDCWD_VALUE, path, &error);
+  if (resolved == nullptr)
+    return fail(error);
+  if (delete_on_close && marker_kind(resolved) != 0) {
+    heap_free(resolved);
+    return fail(EINVAL);
+  }
+  auto fd = open_resolved(resolved, flags, share_mode, attrs, native_access,
+                          native_flags, backup_semantics);
+  if (!fd.has_value()) {
+    heap_free(resolved);
+    return fail(fd.error());
+  }
+  if (delete_on_close && fd_kind(fd.value()) != FdKind::FILE) {
+    // Synthetic device or directory: no native object carries
+    // delete-on-close.  The open itself had no side effect on
+    // those kinds (create/truncate of a device is not a thing),
+    // so close and report honestly.
+    fd_close(fd.value());
+    return fail(EINVAL);
+  }
+  // The descriptor's access is the mask's, not the POSIX bits':
+  // execute-only/metadata opens are neither readable nor writable.
+  fd_table[fd.value()].readable = readable;
+  fd_table[fd.value()].writable = writable;
+  return fd.value();
+}
+
+// seek + transfer as one fd-table operation (FileExt::seek_read /
+// seek_write): cursor ends after the bytes transferred; append
+// descriptors append on write and the offset is ignored there.
+int64_t __wince_seek_read(int fd, void *buf, size_t len, uint64_t offset) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (offset > static_cast<uint64_t>(INT64_MAX)) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
+    return -1;
+  }
+  auto sought = fd_seek(fd, static_cast<int64_t>(offset), 0);
+  if (!sought.has_value()) {
+    LIBC_NAMESPACE::libc_errno = sought.error();
+    return -1;
+  }
+  IoResult result = fd_read(fd, buf, len);
+  if (result.error != 0) {
+    LIBC_NAMESPACE::libc_errno = result.error;
+    return -1;
+  }
+  return static_cast<int64_t>(result.value);
+}
+int64_t __wince_seek_write(int fd, const void *buf, size_t len,
+                           uint64_t offset) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (fd < 0 || fd >= MAX_FDS || fd_table[fd].kind == FdKind::FREE) {
+    LIBC_NAMESPACE::libc_errno = EBADF;
+    return -1;
+  }
+  if (!fd_table[fd].append) {
+    if (offset > static_cast<uint64_t>(INT64_MAX)) {
+      LIBC_NAMESPACE::libc_errno = EINVAL;
+      return -1;
+    }
+    auto sought = fd_seek(fd, static_cast<int64_t>(offset), 0);
+    if (!sought.has_value()) {
+      LIBC_NAMESPACE::libc_errno = sought.error();
+      return -1;
+    }
+  }
+  IoResult result = fd_write(fd, buf, len);
+  if (result.error != 0) {
+    LIBC_NAMESPACE::libc_errno = result.error;
+    return -1;
+  }
+  return static_cast<int64_t>(result.value);
 }
 
 } // extern "C"

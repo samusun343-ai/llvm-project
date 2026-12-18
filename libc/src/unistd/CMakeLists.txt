@@ -797,3 +797,38 @@ add_entrypoint_object(
   DEPENDS
     .${LIBC_TARGET_OS}.getpwuid
 )
+
+add_entrypoint_object(
+  wince_fork_broker_exec
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.wince_fork_broker_exec
+)
+
+add_entrypoint_object(
+  wince_fork_broker_exit
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.wince_fork_broker_exit
+)
+
+add_entrypoint_object(
+  wince_fork_broker_chdir
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.wince_fork_broker_chdir
+)
+
+add_entrypoint_object(
+  wince_fork_broker_dup2
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.wince_fork_broker_dup2
+)
+
+add_entrypoint_object(
+  wince_fork_broker_close
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.wince_fork_broker_close
+)

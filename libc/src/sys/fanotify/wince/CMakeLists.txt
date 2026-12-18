@@ -1,0 +1,43 @@
+# WinCE entrypoints (POSIX completion surface, posix2.h).
+
+add_entrypoint_object(
+  fanotify_init
+  SRCS
+    fanotify_init.cpp
+  HDRS
+    ../fanotify_init.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  fanotify_mark
+  SRCS
+    fanotify_mark.cpp
+  HDRS
+    ../fanotify_mark.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)

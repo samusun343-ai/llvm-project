@@ -546,6 +546,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1086,6 +1088,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1104,6 +1108,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1122,6 +1128,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1141,6 +1149,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.osutil
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1161,6 +1171,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1180,6 +1192,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1199,6 +1213,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1218,6 +1234,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1237,6 +1255,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1256,6 +1276,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1275,6 +1297,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1294,6 +1318,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1313,6 +1339,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1332,6 +1360,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1351,6 +1381,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1370,6 +1402,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1389,6 +1423,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1408,6 +1444,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1427,6 +1465,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1446,6 +1486,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1465,6 +1507,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1484,6 +1528,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1503,6 +1549,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1522,6 +1570,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1541,6 +1591,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1560,6 +1612,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1579,6 +1633,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1598,6 +1654,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1617,6 +1675,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1636,6 +1696,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1655,6 +1717,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1674,6 +1738,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1693,6 +1759,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1712,6 +1780,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1731,6 +1801,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1750,6 +1822,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1769,6 +1843,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1788,6 +1864,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1807,6 +1885,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1826,6 +1906,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1845,6 +1927,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1864,6 +1948,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1883,6 +1969,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1902,6 +1990,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1921,6 +2011,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1940,6 +2032,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1959,6 +2053,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1978,6 +2074,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -1997,6 +2095,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2016,6 +2116,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2035,6 +2137,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2054,6 +2158,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2073,6 +2179,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2092,6 +2200,8 @@ add_entrypoint_object(
     libc.src.__support.OSUtil.wince.ext_impl
     libc.src.__support.OSUtil.wince.fd
     libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
     libc.src.__support.OSUtil.wince.process
     libc.src.__support.common
     libc.src.__support.libc_errno
@@ -2104,6 +2214,227 @@ add_entrypoint_object(
     symlinkat.cpp
   HDRS
     ../symlinkat.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  wince_fork_broker_exec
+  SRCS
+    wince_fork_broker_exec.cpp
+  HDRS
+    ../wince_fork_broker_exec.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  wince_fork_broker_exit
+  SRCS
+    wince_fork_broker_exit.cpp
+  HDRS
+    ../wince_fork_broker_exit.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  wince_fork_broker_chdir
+  SRCS
+    wince_fork_broker_chdir.cpp
+  HDRS
+    ../wince_fork_broker_chdir.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  wince_fork_broker_dup2
+  SRCS
+    wince_fork_broker_dup2.cpp
+  HDRS
+    ../wince_fork_broker_dup2.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  wince_fork_broker_close
+  SRCS
+    wince_fork_broker_close.cpp
+  HDRS
+    ../wince_fork_broker_close.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.posix2
+    libc.src.__support.OSUtil.wince.posix2_impl
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  execl
+  SRCS
+    execl.cpp
+  HDRS
+    ../execl.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  execlp
+  SRCS
+    execlp.cpp
+  HDRS
+    ../execlp.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  execvpe
+  SRCS
+    execvpe.cpp
+  HDRS
+    ../execvpe.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  execveat
+  SRCS
+    execveat.cpp
+  HDRS
+    ../execveat.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  fexecve
+  SRCS
+    fexecve.cpp
+  HDRS
+    ../fexecve.h
+  DEPENDS
+    libc.hdr.errno_macros
+    libc.src.__support.OSUtil.osutil
+    libc.src.__support.OSUtil.wince.ext
+    libc.src.__support.OSUtil.wince.ext_impl
+    libc.src.__support.OSUtil.wince.fd
+    libc.src.__support.OSUtil.wince.posix
+    libc.src.__support.OSUtil.wince.process
+    libc.src.__support.common
+    libc.src.__support.libc_errno
+    libc.src.__support.macros.config
+)
+
+add_entrypoint_object(
+  lockf
+  SRCS
+    lockf.cpp
+  HDRS
+    ../lockf.h
   DEPENDS
     libc.hdr.errno_macros
     libc.src.__support.OSUtil.osutil

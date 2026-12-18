@@ -26,17 +26,22 @@ LLVM_LIBC_FUNCTION(int, sigwaitinfo, (const sigset_t *set, siginfo_t *info)) {
 wince::ext::SigSet in{};
   if (set != nullptr)
     __builtin_memcpy(&in, set, sizeof(in));
-  int sig = 0;
-  int rc = wince::ext::sigtimedwait_impl(&in, &sig, 0, 0, false);
+  wince::ext::SigInfo info_out{};
+  int rc = wince::ext::sigwaitinfo_impl(&in, &info_out, 0, 0, false);
   if (rc != 0) {
     libc_errno = rc;
     return -1;
   }
   if (info != nullptr) {
     __builtin_memset(info, 0, sizeof(*info));
-    info->si_signo = sig;
+    info->si_signo = info_out.signo;
+    info->si_code = info_out.code;
+    info->si_pid = info_out.pid;
+    info->si_uid = info_out.uid;
+    info->si_value.sival_int = info_out.value;
+    info->si_status = info_out.status;
   }
-  return sig;
+  return info_out.signo;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

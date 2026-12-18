@@ -180,3 +180,24 @@ add_entrypoint_object(
 )
 
 endif()
+
+add_entrypoint_object(
+  clone
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.clone
+)
+
+add_entrypoint_object(
+  unshare
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.unshare
+)
+
+add_entrypoint_object(
+  setns
+  ALIAS
+  DEPENDS
+    .${LIBC_TARGET_OS}.setns
+)

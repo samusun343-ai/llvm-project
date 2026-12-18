@@ -6,13 +6,13 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// POSIX extension surface: thin entrypoint over the WinCE OS
-// layer (src/__support/OSUtil/wince/ext.cpp), which carries the
-// emulation semantics and their stated limits.
+// POSIX completion surface: thin entrypoint over the WinCE OS
+// layer (src/__support/OSUtil/wince/posix2_*.cpp), which carries
+// the emulation semantics and their stated limits (posix2.h).
 
 #include "src/unistd/fork.h"
-
 #include "hdr/errno_macros.h"
+#include "src/__support/OSUtil/wince/posix2.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
 #include "src/__support/macros/config.h"
@@ -21,11 +21,16 @@
 namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(pid_t, fork, ()) {
-// No address-space duplication exists on this device; fork is
-  // the one POSIX primitive that cannot be emulated.  Use
-  // posix_spawn.
-  libc_errno = ENOSYS;
-  return -1;
+  // Broker child (posix2_fork.cpp): real child pid, inherited
+  // cwd/env/fds, waitpid/kill/job control; the child does not
+  // resume here with a copy of memory (stated limit, posix2.h).
+  int32_t pid = 0;
+  int rc = wince::posix2::fork_impl(&pid, false);
+  if (rc != 0) {
+    libc_errno = rc;
+    return -1;
+  }
+  return pid;
 }
 
 } // namespace LIBC_NAMESPACE_DECL

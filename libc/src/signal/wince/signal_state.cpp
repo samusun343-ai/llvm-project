@@ -16,6 +16,38 @@
 #include "src/stdlib/abort_utils.h"
 
 extern "C" [[noreturn]] void __wince_exit_process(int code);
+// Cooperative job control (posix2_debug.cpp): default SIGSTOP
+// family stops this process at a checkpoint until SIGCONT.
+extern "C" __attribute__((weak)) void __wince_posix2_stop_self(int sig);
+extern "C" __attribute__((weak)) void *__wince_altstack_top();
+extern "C" __attribute__((weak)) void __wince_altstack_leave();
+extern "C" __attribute__((weak)) int __wince_partial_sigqueue_take(
+    int sig, int *value, int32_t *pid, uint32_t *uid, int *code);
+// Call handler(sig, info, nullptr) on an alternate stack top.
+// ARM AAPCS: r0=handler r1=sig r2=info r3=top.
+#if defined(__arm__) || defined(__thumb__)
+__attribute__((naked)) static void call_on_altstack(
+    void (*handler)(int, void *, void *), int sig, void *info,
+    void *top) {
+  __asm__ volatile(
+      "push {r4, lr}\n"
+      "mov r4, sp\n"
+      "mov sp, r3\n"
+      "mov r3, r0\n"
+      "mov r0, r1\n"
+      "mov r1, r2\n"
+      "mov r2, #0\n"
+      "blx r3\n"
+      "mov sp, r4\n"
+      "pop {r4, pc}\n");
+}
+#else
+static void call_on_altstack(void (*handler)(int, void *, void *),
+                             int sig, void *info, void *top) {
+  (void)top;
+  handler(sig, info, nullptr);
+}
+#endif
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -54,12 +86,45 @@ int signal_raise(int sig) {
         sigset_add(signal_mask, s);
     if ((flags & SA_NODEFER) == 0)
       sigset_add(signal_mask, sig);
-    if ((flags & SA_SIGINFO) != 0) {
-      siginfo_t info{};
-      info.si_signo = sig;
-      using SigactionHandler = void (*)(int, siginfo_t *, void *);
-      reinterpret_cast<SigactionHandler>(
-          reinterpret_cast<void *>(handler))(sig, &info, nullptr);
+    siginfo_t info{};
+    info.si_signo = sig;
+    info.si_code = 0; // SI_USER
+    if (__wince_partial_sigqueue_take != nullptr) {
+      int value = 0;
+      int32_t sender = 0;
+      uint32_t uid = 0;
+      int code = 0;
+      if (__wince_partial_sigqueue_take(sig, &value, &sender, &uid,
+                                        &code)) {
+        info.si_code = code;
+        info.si_pid = sender;
+        info.si_uid = uid;
+        info.si_value.sival_int = value;
+        info.si_status = value;
+      }
+    }
+    using SigactionHandler = void (*)(int, siginfo_t *, void *);
+    auto *sa_handler = reinterpret_cast<SigactionHandler>(
+        reinterpret_cast<void *>(handler));
+    void *alt_top = nullptr;
+    if ((flags & SA_ONSTACK) != 0 && __wince_altstack_top != nullptr)
+      alt_top = __wince_altstack_top();
+    if (alt_top != nullptr) {
+      // SA_ONSTACK: the handler really runs on the alternate
+      // stack (sp switched for the call, restored after).
+      if ((flags & SA_SIGINFO) != 0)
+        call_on_altstack(
+            reinterpret_cast<void (*)(int, void *, void *)>(sa_handler),
+            sig, &info, alt_top);
+      else
+        call_on_altstack(
+            reinterpret_cast<void (*)(int, void *, void *)>(
+                reinterpret_cast<void *>(handler)),
+            sig, nullptr, alt_top);
+      if (__wince_altstack_leave != nullptr)
+        __wince_altstack_leave();
+    } else if ((flags & SA_SIGINFO) != 0) {
+      sa_handler(sig, &info, nullptr);
     } else {
       handler(sig);
     }
@@ -79,6 +144,16 @@ int signal_raise(int sig) {
   case SIGWINCH:
   case SIGCONT:
     return 0; // Default action is to ignore.
+  case SIGSTOP:
+  case SIGTSTP:
+  case SIGTTIN:
+  case SIGTTOU:
+    // Default action is to stop.  Without posix2 linked there is
+    // no checkpoint machinery, so this degrades to ignore rather
+    // than the old terminate-by-default.
+    if (__wince_posix2_stop_self != nullptr)
+      __wince_posix2_stop_self(sig);
+    return 0;
   case SIGABRT:
     abort_utils::abort();
   default:

@@ -84,4 +84,11 @@ set(TARGET_PUBLIC_HEADERS
     libc.include.ifaddrs
     libc.include.net_if
     libc.include.pty
+    # POSIX completion surface: ptrace is generated from its yaml;
+    # the rest are handwritten sysroot extension headers
+    # (wince-sysroot/ext-include/: sys/event.h, mqueue.h, aio.h,
+    # sys/mount.h, sys/namespace.h, linux/bpf.h, linux/io_uring.h,
+    # linux/seccomp.h, linux/landlock.h, sys/fanotify.h,
+    # linux/perf_event.h, wince/fork_broker.h).
+    libc.include.sys_ptrace
 )

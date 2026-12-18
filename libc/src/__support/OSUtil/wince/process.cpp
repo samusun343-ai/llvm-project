@@ -17,6 +17,9 @@
 
 #include "hdr/errno_macros.h"
 #include "src/__support/OSUtil/wince/api.h"
+#include "src/__support/OSUtil/wince/complete.h"
+#include "src/__support/OSUtil/wince/contracts.h"
+#include "src/__support/libc_errno.h"
 #include "src/__support/OSUtil/wince/errno.h"
 #include "src/__support/OSUtil/wince/fd.h"
 #include "src/__support/OSUtil/wince/heap.h"
@@ -30,6 +33,8 @@
 // during __wince_libc_init, before any user code, and the
 // EnvironmentManager behind setenv is safe to touch then.
 extern "C" int setenv(const char *name, const char *value, int overwrite);
+extern "C" int unsetenv(const char *name);
+extern "C" int umask(int mask);
 // Strong, not weak: a weak reference to a public symbol creates
 // a COFF weak-external definition that satisfies the symbol, so
 // the archive member defining environ is never extracted and
@@ -43,6 +48,30 @@ extern "C" int setenv(const char *name, const char *value, int overwrite);
 extern "C" char **environ;
 extern "C" char *getenv(const char *name);
 extern "C" int raise(int sig);
+// posix2 hooks (weak): job control / cooperative signal queue,
+// broker-child entry, debug-agent start.  See posix2.h items 1/5/11.
+extern "C" {
+__attribute__((weak)) int __wince_posix2_job_signal(int32_t pid, int sig);
+__attribute__((weak)) int __wince_posix2_job_event(int32_t pid, int *sig_out,
+                                                   int consume);
+__attribute__((weak)) void __wince_posix2_broker_check(void);
+__attribute__((weak)) void __wince_posix2_agent_start(void);
+}
+// Weak hooks into the Partial layer (partial.cpp): descriptor v2
+// blob (identity/rlimits/affinity/prctl), RLIMIT_NPROC gate, and
+// rusage child accounting.  Weak so spawn-only programs do not
+// pull the ext layer in.
+extern "C" __attribute__((weak)) int __wince_partial_desc_write(
+    unsigned char *out, int cap);
+// apply_identity=0 when a WSPX tail already installed the resolved
+// child identity (the WSP2 identity is the parent's and must not
+// clobber it or a pre-exec setuid).
+extern "C" __attribute__((weak)) void __wince_partial_desc_apply(
+    const unsigned char *data, int len, int apply_identity);
+extern "C" __attribute__((weak)) int __wince_partial_check_nproc(
+    int child_count);
+extern "C" __attribute__((weak)) void __wince_partial_note_child(
+    int32_t pid, int64_t elapsed_ns, int status);
 
 namespace LIBC_NAMESPACE_DECL {
 namespace wince {
@@ -264,7 +293,32 @@ struct Child {
   char *descriptor = nullptr; // descriptor file to clean up on reap
   int32_t pgid = 0;
   int32_t sid = 0;
+  // Async-pipe bases (spawn extension): pipe files to delete on
+  // reap.  Proxy bases: heap array of pipe-proxy bases whose
+  // proxy threads watch `process`; kept so pid detach can move
+  // the watch to its internal duplicate handle.
+  char *async_bases[3] = {nullptr, nullptr, nullptr};
+  char **proxy_bases = nullptr;
+  size_t proxy_base_count = 0;
+  uint32_t native_pid = 0; // CreateProcess process_id, for detach
+  uint32_t start_tick = 0; // spawn tick, for rusage child accounting
 };
+
+// Children detached through __wince_pid_detach_handle: the
+// caller owns the process handle and waitpid no longer knows
+// the pid, but descriptor/async-pipe cleanup still has to
+// happen when the child exits.  An internal duplicate handle
+// watches for exit; sweep_detached() (called from spawn, wait
+// and detach) does the cleanup opportunistically.
+struct DetachedChild {
+  int32_t pid = 0; // 0 = free slot
+  HANDLE watch = nullptr;
+  char *descriptor = nullptr;
+  char *async_bases[3] = {nullptr, nullptr, nullptr};
+  char **proxy_bases = nullptr;
+  size_t proxy_base_count = 0;
+};
+DetachedChild detached_children[64];
 
 Child children[MAX_CHILDREN];
 // Native (untruncated) exit codes, retained after reap so
@@ -289,6 +343,9 @@ bool self_session_leader = false;
 // Own synthetic pid: 0 until allocated from the device-wide
 // registry below or supplied by the spawn descriptor.
 int32_t self_pid_state = 0;
+thread_local SpawnOverride next_spawn_override{};
+thread_local bool next_spawn_override_set = false;
+thread_local int32_t spawn_parent_pid_override = 0;
 
 // --- synthetic pid registry ---------------------------------------
 // The device has no GetCurrentProcessId (verified against the
@@ -806,6 +863,60 @@ void attach_child_to_proxy(const char *base, HANDLE process) {
   unlock_proxy_registry();
 }
 
+// Delete the four files of a pipe base and free the base.
+void delete_pipe_base(char *base) {
+  if (base == nullptr)
+    return;
+  const char *suffixes[] = {".in", ".out", ".in.eof", ".out.eof", ".alive"};
+  for (const char *suffix : suffixes) {
+    char *path = proxy_path(base, suffix);
+    if (path != nullptr) {
+      proxy_delete(path);
+      heap_free(path);
+    }
+  }
+  heap_free(base);
+}
+
+void free_proxy_bases(char **bases, size_t count) {
+  for (size_t i = 0; i < count; ++i)
+    heap_free(bases[i]);
+  heap_free(bases);
+}
+
+// Opportunistic cleanup of detached children that have exited
+// (see DetachedChild).  Called from spawn/wait/detach; never
+// blocks.  Records the native exit code like reap does, so
+// __wince_child_native_exit_code keeps working after detach.
+void sweep_detached() {
+  for (auto &entry : detached_children) {
+    if (entry.pid == 0 || entry.watch == nullptr)
+      continue;
+    if (::WaitForSingleObject(entry.watch, 0) != WAIT_OBJECT_0)
+      continue;
+    DWORD code = 127;
+    ::GetExitCodeProcess(entry.watch, &code);
+    lock_registry();
+    native_exits[native_exit_next].pid = entry.pid;
+    native_exits[native_exit_next].code = code;
+    native_exit_next = (native_exit_next + 1) % 64;
+    // Claim the slot under the lock so a concurrent sweep does
+    // not clean it twice.
+    DetachedChild claimed = entry;
+    entry = DetachedChild{};
+    unlock_registry();
+    detach_child_from_proxies(claimed.watch);
+    ::CloseHandle(claimed.watch);
+    if (claimed.descriptor != nullptr) {
+      unlink_resolved(claimed.descriptor);
+      heap_free(claimed.descriptor);
+    }
+    for (char *base : claimed.async_bases)
+      delete_pipe_base(base);
+    free_proxy_bases(claimed.proxy_bases, claimed.proxy_base_count);
+  }
+}
+
 // Proxy fds awaiting close by waitpid (after reap).
 int deferred_proxy_fds[128];
 volatile int32_t deferred_proxy_count = 0;
@@ -1078,10 +1189,14 @@ int start_pipe_proxy(int pipe_fd, int target, char **base_out) {
 // and writes the proxy files directly (fd.cpp); the parent
 // proxy bridges files <-> pipe socket.  Best effort
 // (descriptor application cannot report).
-void install_pipe_proxy_fd(const char *base, int target_fd) {
+void install_pipe_proxy_fd(const char *base, int target_fd, int flags = 0) {
   if (base == nullptr || base[0] == '\0')
     return;
-  auto fd = fd_alloc_pipe_file(base);
+  // flags carries the access mode for async pipes (0 = the
+  // historical bidirectional pipe-proxy end).
+  bool readable = flags == 0 || (flags & O_ACCMODE_V) != O_WRONLY_V;
+  bool writable = flags == 0 || (flags & O_ACCMODE_V) != O_RDONLY_V;
+  auto fd = fd_alloc_pipe_file_ex(base, false, readable, writable);
   if (!fd.has_value())
     return;
   if (fd.value() != target_fd) {
@@ -1090,13 +1205,138 @@ void install_pipe_proxy_fd(const char *base, int target_fd) {
   }
 }
 
+void install_console_fd(int target_fd, uint32_t codepage) {
+  int fd = __wince_console_open(-1);
+  if (fd < 0)
+    return;
+  if (codepage != 0)
+    __wince_console_set_codepage(fd, codepage);
+  if (fd != target_fd) {
+    fd_dup(fd, 0, target_fd);
+    fd_close(fd);
+  }
+}
+
 } // namespace
 
 // --- spawnattr ------------------------------------------------------------
+// Rust base-contract setters (contracts.h) have no room in the
+// 32-byte SpawnAttr (reserved1[0]=creation flags, [1]=spawn ext),
+// so their state lives in this side registry keyed by the attr
+// address, owning copies of the chroot path / quoting modes.
+// spawnattr_init/destroy clear the entry, so address reuse cannot
+// inherit stale state.  proc_spawn snapshots it under the
+// registry lock and merges it with any __wince_spawn_ext; setting
+// the same field through both mechanisms is EINVAL at spawn.
+namespace {
+struct SpawnAttrSide {
+  const SpawnAttr *attr = nullptr;
+  bool has_show_window = false;
+  int32_t show_window = 0;
+  bool desktop_set = false;
+  char *chroot = nullptr;      // owned copy
+  uint8_t *quoting = nullptr;  // owned copy, parallel to argv
+  size_t quoting_len = 0;
+  SpawnAttrSide *next = nullptr;
+};
+SpawnAttrSide *spawnattr_sides = nullptr;
+
+SpawnAttrSide *spawnattr_side_find_locked(const SpawnAttr *attr) {
+  for (SpawnAttrSide *s = spawnattr_sides; s != nullptr; s = s->next)
+    if (s->attr == attr)
+      return s;
+  return nullptr;
+}
+SpawnAttrSide *spawnattr_side_get_locked(const SpawnAttr *attr) {
+  SpawnAttrSide *s = spawnattr_side_find_locked(attr);
+  if (s != nullptr)
+    return s;
+  s = static_cast<SpawnAttrSide *>(heap_alloc(sizeof(SpawnAttrSide)));
+  if (s == nullptr)
+    return nullptr;
+  *s = SpawnAttrSide{};
+  s->attr = attr;
+  s->next = spawnattr_sides;
+  spawnattr_sides = s;
+  return s;
+}
+void spawnattr_side_free_locked(SpawnAttrSide *s) {
+  heap_free(s->chroot);
+  heap_free(s->quoting);
+  heap_free(s);
+}
+void spawnattr_side_clear(const SpawnAttr *attr) {
+  if (attr == nullptr)
+    return;
+  lock_registry();
+  SpawnAttrSide **link = &spawnattr_sides;
+  while (*link != nullptr) {
+    if ((*link)->attr == attr) {
+      SpawnAttrSide *dead = *link;
+      *link = dead->next;
+      spawnattr_side_free_locked(dead);
+      break;
+    }
+    link = &(*link)->next;
+  }
+  unlock_registry();
+}
+struct SpawnAttrSideSnapshot {
+  bool has_show_window = false;
+  int32_t show_window = 0;
+  bool desktop_set = false;
+  char *chroot = nullptr;     // owned copy or nullptr
+  uint8_t *quoting = nullptr; // owned copy or nullptr
+  size_t quoting_len = 0;
+};
+int spawnattr_side_snapshot(const SpawnAttr *attr,
+                            SpawnAttrSideSnapshot *out) {
+  *out = SpawnAttrSideSnapshot{};
+  if (attr == nullptr)
+    return 0;
+  lock_registry();
+  SpawnAttrSide *s = spawnattr_side_find_locked(attr);
+  if (s != nullptr) {
+    out->has_show_window = s->has_show_window;
+    out->show_window = s->show_window;
+    out->desktop_set = s->desktop_set;
+    if (s->chroot != nullptr) {
+      out->chroot = str_dup(s->chroot);
+      if (out->chroot == nullptr) {
+        unlock_registry();
+        return ENOMEM;
+      }
+    }
+    if (s->quoting != nullptr && s->quoting_len > 0) {
+      out->quoting =
+          static_cast<uint8_t *>(heap_alloc(s->quoting_len));
+      if (out->quoting == nullptr) {
+        heap_free(out->chroot);
+        out->chroot = nullptr;
+        unlock_registry();
+        return ENOMEM;
+      }
+      inline_memcpy(out->quoting, s->quoting, s->quoting_len);
+      out->quoting_len = s->quoting_len;
+    }
+  }
+  unlock_registry();
+  return 0;
+}
+void spawnattr_side_snapshot_free(SpawnAttrSideSnapshot *snap) {
+  heap_free(snap->chroot);
+  heap_free(snap->quoting);
+  snap->chroot = nullptr;
+  snap->quoting = nullptr;
+  snap->quoting_len = 0;
+}
+} // namespace
+
 
 int spawnattr_init(SpawnAttr *attr) {
   if (attr == nullptr)
     return EINVAL;
+  spawnattr_side_clear(attr);
   for (size_t i = 0; i < sizeof(SpawnAttr); ++i)
     reinterpret_cast<unsigned char *>(attr)[i] = 0;
   return 0;
@@ -1105,7 +1345,8 @@ int spawnattr_init(SpawnAttr *attr) {
 int spawnattr_destroy(SpawnAttr *attr) {
   if (attr == nullptr)
     return EINVAL;
-  return 0; // no owned resources
+  spawnattr_side_clear(attr);
+  return 0;
 }
 
 int spawnattr_setflags(SpawnAttr *attr, int16_t flags) {
@@ -1266,6 +1507,7 @@ constexpr uint32_t DESC_FILE = 3;
 constexpr uint32_t DESC_TCP = 4;
 constexpr uint32_t DESC_DIR = 5;
 constexpr uint32_t DESC_DUP_OF = 6;
+constexpr uint32_t DESC_CONSOLE = 7; // port = codepage
 
 struct DescFd {
   int32_t target;
@@ -1364,6 +1606,22 @@ struct ByteReader {
   }
 };
 
+// Child state resolved from the spawn extension (complete.h)
+// plus identity inheritance, serialised at the descriptor tail
+// after the pgid/sid fields.  Older child readers stop before
+// it; the magic/version lets this reader tell "absent" (old
+// parent: identity stays zero) from "present".
+struct DescriptorExt {
+  int32_t ruid = 0, euid = 0, rgid = 0, egid = 0;
+  int32_t groups[32] = {0};
+  uint32_t group_count = 1;
+  const char *chroot = nullptr;     // resolved real path or nullptr
+  const char *cwd_visible = nullptr; // cwd inside chroot, when set
+  uint32_t async_mask = 0;
+  const __wince_pre_exec_action *pre_exec = nullptr;
+  uint32_t pre_exec_count = 0;
+};
+
 namespace {
 
 // Write the descriptor to a fresh temp file; returns its resolved
@@ -1372,7 +1630,8 @@ int32_t parent_pid_for_child();
 char *write_descriptor(const char *spawn_cwd, char *const *envp,
                        const DescFd *fds, size_t fd_count,
                        int32_t child_pid, int32_t child_pgid,
-                       int32_t child_sid, int *error) {
+                       int32_t child_sid, const DescriptorExt &ext,
+                       int *error) {
   ByteBuf buf;
   buf.append("WSP1", 4);
   buf.u32(static_cast<uint32_t>(parent_pid_for_child()));
@@ -1401,6 +1660,47 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
   buf.i32(child_sid);
   buf.i32(proc_self_pgid());
   buf.i32(proc_self_sid());
+  // Extension tail (see DescriptorExt): virtual identity,
+  // chroot, async-pipe mask, pre-exec actions.
+  buf.append("WSPX", 4);
+  buf.u32(1); // version
+  buf.i32(ext.ruid);
+  buf.i32(ext.euid);
+  buf.i32(ext.rgid);
+  buf.i32(ext.egid);
+  buf.u32(ext.group_count);
+  for (uint32_t i = 0; i < ext.group_count; ++i)
+    buf.i32(ext.groups[i]);
+  buf.str(ext.chroot);
+  buf.str(ext.cwd_visible);
+  buf.u32(ext.async_mask);
+  buf.u32(ext.pre_exec_count);
+  for (uint32_t i = 0; i < ext.pre_exec_count; ++i) {
+    const __wince_pre_exec_action &action = ext.pre_exec[i];
+    buf.u32(action.type);
+    buf.i32(action.a);
+    buf.i32(action.b);
+    buf.str(action.s);
+    buf.u32(action.group_count);
+    for (uint32_t j = 0; j < action.group_count; ++j)
+      buf.i32(action.groups[j]);
+  }
+  // Trailing v2 blob (older readers stop above): virtual
+  // identity / rlimits / affinity / prctl from the Partial
+  // layer, when linked.
+  if (__wince_partial_desc_write != nullptr) {
+    int need = __wince_partial_desc_write(nullptr, 0);
+    if (need > 0 && need < 65536) {
+      auto *blob = static_cast<unsigned char *>(heap_alloc(need));
+      if (blob != nullptr &&
+          __wince_partial_desc_write(blob, need) == need) {
+        buf.append("WSP2", 4);
+        buf.u32(static_cast<uint32_t>(need));
+        buf.append(blob, static_cast<size_t>(need));
+      }
+      heap_free(blob);
+    }
+  }
   if (buf.oom) {
     heap_free(buf.data);
     *error = ENOMEM;
@@ -1492,7 +1792,10 @@ char *write_descriptor(const char *spawn_cwd, char *const *envp,
 // The pid a spawned child should report as its parent: our own
 // synthetic identity, allocated from the device-wide registry
 // when this process was launcher-started.
-int32_t parent_pid_for_child() { return ensure_self_pid(); }
+int32_t parent_pid_for_child() {
+  return spawn_parent_pid_override != 0 ? spawn_parent_pid_override
+                                        : ensure_self_pid();
+}
 
 // Describe one parent fd as a descriptor entry for `target`.
 // Returns 0 or an errno value.  Socket fds start their proxy here
@@ -1566,6 +1869,13 @@ int describe_fd(int src, int32_t target, DescFd *out) {
     out->path = str_dup(path);
     return out->path != nullptr ? 0 : ENOMEM;
   }
+  case FdKind::VIRTUAL_CONSOLE: {
+    out->kind = DESC_CONSOLE;
+    uint32_t cp = 65001;
+    __wince_console_get_codepage(src, &cp);
+    out->port = cp;
+    return 0;
+  }
   case FdKind::SOCKET: {
     char *base = nullptr;
     int rc = start_pipe_proxy(src, target, &base);
@@ -1581,8 +1891,25 @@ int describe_fd(int src, int32_t target, DescFd *out) {
 
 // Quote one command-line token with the inverse of the crt argv
 // splitter's rules.  Appends to `buf` (UTF-8; converted later).
-bool append_quoted(ByteBuf *buf, const char *token) {
-  bool quote = token[0] == '\0';
+// mode is the spawn extension's quote_mode: 0=default (quote
+// when needed), 1=always, 2=never (verbatim), 3=backslash-escape
+// space/tab/quote/backslash with no surrounding quotes (for
+// foreign parsers; our crt splitter does not unescape, so the
+// child argv then differs -- the caller's stated choice).
+bool append_quoted(ByteBuf *buf, const char *token, int mode = 0) {
+  if (mode == 2)
+    return buf->append(token, str_len(token));
+  if (mode == 3) {
+    if (token[0] == '\0')
+      return buf->append("\"\"", 2);
+    for (const char *p = token; *p != '\0'; ++p) {
+      if (*p == ' ' || *p == '\t' || *p == '"' || *p == '\\')
+        buf->append("\\", 1);
+      buf->append(p, 1);
+    }
+    return !buf->oom;
+  }
+  bool quote = mode == 1 || token[0] == '\0';
   for (const char *p = token; *p != '\0'; ++p)
     if (*p == ' ' || *p == '\t' || *p == '"')
       quote = true;
@@ -1754,10 +2081,382 @@ char *resolve_program(const char *path, const char *spawn_cwd,
 
 } // namespace
 
+namespace {
+
+// Create a fresh async-pipe base (temp files, no proxy thread:
+// both ends are PIPE_FILE fds, parent reversed).  Returns the
+// heap base or nullptr.
+char *make_async_pipe_base() {
+  char dir_buf[512];
+  const char *dir = proxy_temp_dir(dir_buf, sizeof(dir_buf));
+  static volatile int32_t async_seq = 0;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    int32_t seq = ::InterlockedIncrement(&async_seq);
+    char name[64];
+    size_t pos = 0;
+    const char *prefix = ".wince-async-";
+    for (const char *q = prefix; *q != '\0'; ++q)
+      name[pos++] = *q;
+    uint32_t numbers[2] = {::GetTickCount(), static_cast<uint32_t>(seq)};
+    for (int k = 0; k < 2; ++k) {
+      char digits[12];
+      int nd = 0;
+      uint32_t v = numbers[k];
+      do {
+        digits[nd++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      } while (v != 0);
+      while (nd > 0)
+        name[pos++] = digits[--nd];
+      if (k == 0)
+        name[pos++] = '-';
+    }
+    name[pos] = '\0';
+    char *base = path_join(dir, name);
+    if (base == nullptr)
+      return nullptr;
+    char *in_path = proxy_path(base, ".in");
+    bool fresh = in_path != nullptr && !proxy_file_exists(in_path);
+    heap_free(in_path);
+    if (!fresh) {
+      heap_free(base);
+      continue;
+    }
+    char *out_path = proxy_path(base, ".out");
+    if (out_path != nullptr) {
+      proxy_touch(out_path);
+      heap_free(out_path);
+    }
+    in_path = proxy_path(base, ".in");
+    if (in_path != nullptr) {
+      proxy_touch(in_path);
+      heap_free(in_path);
+    }
+    return base;
+  }
+  return nullptr;
+}
+
+// Lexical normalisation of an absolute path (fold "." and
+// "..", clamp at "/"), without touching the fd layer's chroot
+// prefix: the pre-exec simulation works in the child's root,
+// not the parent's.
+char *normalize_abs(const char *path) {
+  size_t len = str_len(path);
+  char *work = static_cast<char *>(heap_alloc(len + 2));
+  if (work == nullptr)
+    return nullptr;
+  size_t out_len = 0;
+  work[out_len++] = '/';
+  size_t i = 0;
+  while (i < len) {
+    while (i < len && (path[i] == '/' || path[i] == '\\'))
+      ++i;
+    size_t start = i;
+    while (i < len && path[i] != '/' && path[i] != '\\')
+      ++i;
+    size_t comp = i - start;
+    if (comp == 0 || (comp == 1 && path[start] == '.'))
+      continue;
+    if (comp == 2 && path[start] == '.' && path[start + 1] == '.') {
+      if (out_len > 1) {
+        --out_len;
+        while (out_len > 1 && work[out_len - 1] != '/')
+          --out_len;
+        if (out_len > 1)
+          --out_len;
+      }
+      continue;
+    }
+    if (out_len > 1)
+      work[out_len++] = '/';
+    inline_memcpy(work + out_len, path + start, comp);
+    out_len += comp;
+  }
+  work[out_len] = '\0';
+  return work;
+}
+
+// Resolve the spawn extension + identity inheritance into
+// DescriptorExt, validating privilege and pre-exec actions
+// against a simulated child identity/root so a doomed spawn
+// fails here, in the parent, with an errno -- not silently in
+// the child's libc init.  `effective_cwd` is the resolved spawn
+// cwd.  Returns 0 or an errno value; chroot_resolved /
+// cwd_visible_out are heap strings the caller frees.
+int resolve_spawn_ext(const __wince_spawn_ext *ext, int spawn_flags,
+                      const char *effective_cwd, DescriptorExt *out,
+                      char **chroot_resolved, char **cwd_visible_out) {
+  *chroot_resolved = nullptr;
+  *cwd_visible_out = nullptr;
+  auto has = [ext](uint32_t flag, size_t field_end) {
+    return ext != nullptr && (ext->flags & flag) != 0 &&
+           ext->size >= field_end;
+  };
+  // Identity inheritance: r/e from the parent, groups copied.
+  out->ruid = complete::identity_ruid();
+  out->euid = complete::identity_euid();
+  out->rgid = complete::identity_rgid();
+  out->egid = complete::identity_egid();
+  int groups_rc = complete::identity_getgroups(32, out->groups);
+  out->group_count =
+      groups_rc > 0 ? static_cast<uint32_t>(groups_rc) : 0;
+  if ((spawn_flags & SPAWN_RESETIDS) != 0) {
+    out->euid = out->ruid;
+    out->egid = out->rgid;
+  }
+  int32_t parent_euid = complete::identity_euid();
+  if (has(WINCE_SPAWN_EXT_UID,
+          offsetof(__wince_spawn_ext, uid) + sizeof(int32_t))) {
+    if (parent_euid != 0 && ext->uid != complete::identity_ruid() &&
+        ext->uid != complete::identity_suid())
+      return EPERM;
+    out->ruid = out->euid = ext->uid;
+  }
+  if (has(WINCE_SPAWN_EXT_GID,
+          offsetof(__wince_spawn_ext, gid) + sizeof(int32_t))) {
+    if (parent_euid != 0 && ext->gid != complete::identity_rgid() &&
+        ext->gid != complete::identity_sgid())
+      return EPERM;
+    out->rgid = out->egid = ext->gid;
+  }
+  if (has(WINCE_SPAWN_EXT_GROUPS,
+          offsetof(__wince_spawn_ext, group_count) + sizeof(uint32_t))) {
+    if (parent_euid != 0) {
+      // Unprivileged: only a subset of the parent's groups.
+      for (uint32_t i = 0; i < ext->group_count; ++i) {
+        bool member = ext->groups[i] == complete::identity_egid();
+        for (uint32_t j = 0; j < out->group_count && !member; ++j)
+          member = out->groups[j] == ext->groups[i];
+        if (!member)
+          return EPERM;
+      }
+    }
+    for (uint32_t i = 0; i < ext->group_count; ++i)
+      out->groups[i] = ext->groups[i];
+    out->group_count = ext->group_count;
+  }
+  if (has(WINCE_SPAWN_EXT_ASYNC_PIPES,
+          offsetof(__wince_spawn_ext, async_pipe_mask) + sizeof(uint32_t)))
+    out->async_mask = ext->async_pipe_mask;
+  // Chroot: privileged, must exist, and the spawn cwd (a real
+  // path) must be inside it -- silently re-basing an outside
+  // cwd to "/" would hide a caller error, so it is EINVAL.
+  if (has(WINCE_SPAWN_EXT_CHROOT,
+          offsetof(__wince_spawn_ext, chroot_path) + sizeof(const char *))) {
+    if (parent_euid != 0)
+      return EPERM;
+    int error = 0;
+    char *resolved = resolve_path(ext->chroot_path, &error);
+    if (resolved == nullptr)
+      return error;
+    bool is_dir = false;
+    if (!file_exists_resolved(resolved, &is_dir)) {
+      heap_free(resolved);
+      return ENOENT;
+    }
+    if (!is_dir) {
+      heap_free(resolved);
+      return ENOTDIR;
+    }
+    size_t root_len = str_len(resolved);
+    const char *visible = nullptr;
+    if (str_eq(effective_cwd, resolved)) {
+      visible = "/";
+    } else if (root_len == 1 && resolved[0] == '/') {
+      visible = effective_cwd;
+    } else {
+      bool under = true;
+      for (size_t i = 0; i < root_len; ++i)
+        if (effective_cwd[i] != resolved[i])
+          under = false;
+      if (under && effective_cwd[root_len] == '/')
+        visible = effective_cwd + root_len;
+    }
+    if (visible == nullptr) {
+      heap_free(resolved);
+      return EINVAL;
+    }
+    *cwd_visible_out = str_dup(visible);
+    if (*cwd_visible_out == nullptr) {
+      heap_free(resolved);
+      return ENOMEM;
+    }
+    *chroot_resolved = resolved;
+    out->chroot = resolved;
+    out->cwd_visible = *cwd_visible_out;
+  }
+  // Pre-exec actions: simulate identity/root/cwd.
+  if (has(WINCE_SPAWN_EXT_PRE_EXEC,
+          offsetof(__wince_spawn_ext, pre_exec_count) + sizeof(uint32_t))) {
+    out->pre_exec = ext->pre_exec;
+    out->pre_exec_count = ext->pre_exec_count;
+    int32_t sim_ruid = out->ruid, sim_euid = out->euid;
+    int32_t sim_rgid = out->rgid, sim_egid = out->egid;
+    // Simulated root (real path) and cwd (visible path).
+    char *sim_root = str_dup(out->chroot != nullptr ? out->chroot : "/");
+    char *sim_cwd = str_dup(out->cwd_visible != nullptr
+                                ? out->cwd_visible
+                                : effective_cwd);
+    if (sim_root == nullptr || sim_cwd == nullptr) {
+      heap_free(sim_root);
+      heap_free(sim_cwd);
+      return ENOMEM;
+    }
+    int rc = 0;
+    for (uint32_t i = 0; i < ext->pre_exec_count && rc == 0; ++i) {
+      const __wince_pre_exec_action &action = ext->pre_exec[i];
+      switch (action.type) {
+      case WINCE_PRE_EXEC_SETUID:
+        if (sim_euid != 0 && action.a != sim_ruid && action.a != sim_euid)
+          rc = EPERM;
+        else
+          sim_ruid = sim_euid = action.a;
+        break;
+      case WINCE_PRE_EXEC_SETGID:
+        if (sim_euid != 0 && action.a != sim_rgid && action.a != sim_egid)
+          rc = EPERM;
+        else
+          sim_rgid = sim_egid = action.a;
+        break;
+      case WINCE_PRE_EXEC_SETGROUPS:
+        if (sim_euid != 0)
+          rc = EPERM;
+        break;
+      case WINCE_PRE_EXEC_CHROOT: {
+        if (sim_euid != 0) {
+          rc = EPERM;
+          break;
+        }
+        // Resolve inside the simulated root/cwd, check, then
+        // the simulated root moves and cwd resets to "/".
+        int error = 0;
+        char *joined = nullptr;
+        if (action.s[0] == '/') {
+          joined = path_join(sim_root, action.s + 1);
+        } else {
+          char *base = path_join(sim_root, sim_cwd[0] == '/' &&
+                                                    sim_cwd[1] != '\0'
+                                                ? sim_cwd + 1
+                                                : sim_cwd);
+          joined = base != nullptr ? path_join(base, action.s) : nullptr;
+          heap_free(base);
+        }
+        (void)error;
+        char *resolved =
+            joined != nullptr ? normalize_abs(joined) : nullptr;
+        heap_free(joined);
+        if (resolved == nullptr) {
+          rc = ENOMEM;
+          break;
+        }
+        bool is_dir = false;
+        if (!file_exists_resolved(resolved, &is_dir))
+          rc = ENOENT;
+        else if (!is_dir)
+          rc = ENOTDIR;
+        else {
+          heap_free(sim_root);
+          sim_root = resolved;
+          resolved = nullptr;
+          heap_free(sim_cwd);
+          sim_cwd = str_dup("/");
+          if (sim_cwd == nullptr)
+            rc = ENOMEM;
+        }
+        heap_free(resolved);
+        break;
+      }
+      case WINCE_PRE_EXEC_CHDIR: {
+        int error = 0;
+        (void)error;
+        char *visible = nullptr;
+        if (action.s[0] == '/') {
+          visible = normalize_abs(action.s);
+        } else {
+          char *joined = path_join(sim_cwd, action.s);
+          visible = joined != nullptr ? normalize_abs(joined) : nullptr;
+          heap_free(joined);
+        }
+        if (visible == nullptr) {
+          rc = ENOMEM;
+          break;
+        }
+        char *real = str_eq(sim_root, "/")
+                         ? str_dup(visible)
+                         : path_join(sim_root, visible[0] == '/' &&
+                                                       visible[1] != '\0'
+                                                   ? visible + 1
+                                                   : visible);
+        bool is_dir = false;
+        if (real == nullptr)
+          rc = ENOMEM;
+        else if (!file_exists_resolved(real, &is_dir))
+          rc = ENOENT;
+        else if (!is_dir)
+          rc = ENOTDIR;
+        else {
+          heap_free(sim_cwd);
+          sim_cwd = visible;
+          visible = nullptr;
+        }
+        heap_free(real);
+        heap_free(visible);
+        break;
+      }
+      case WINCE_PRE_EXEC_SETENV: {
+        bool has_eq = false;
+        for (const char *q = action.s; *q != '\0'; ++q)
+          if (*q == '=' && q != action.s)
+            has_eq = true;
+        if (!has_eq)
+          rc = EINVAL;
+        break;
+      }
+      default:
+        break; // shape already validated by the setter
+      }
+    }
+    heap_free(sim_root);
+    heap_free(sim_cwd);
+    if (rc != 0)
+      return rc;
+  }
+  return 0;
+}
+
+} // namespace
+
+void proc_set_next_spawn_override(const SpawnOverride *override) {
+  if (override == nullptr) {
+    next_spawn_override_set = false;
+    return;
+  }
+  next_spawn_override = *override;
+  next_spawn_override_set = true;
+}
+
 int proc_spawn(int32_t *pid_out, const char *path,
                const SpawnFileActions *actions, const SpawnAttr *attr,
                char *const *argv, char *const *envp, bool search_path) {
   wince_trace("spawn-begin", 0, 0);
+  SpawnOverride override{};
+  bool have_override = next_spawn_override_set;
+  if (have_override) {
+    override = next_spawn_override;
+    next_spawn_override_set = false;
+  }
+  if (__wince_partial_check_nproc != nullptr) {
+    lock_registry();
+    int child_count = 0;
+    for (int i = 0; i < MAX_CHILDREN; ++i)
+      if (children[i].pid != 0)
+        ++child_count;
+    unlock_registry();
+    int limit_rc = __wince_partial_check_nproc(child_count);
+    if (limit_rc != 0)
+      return limit_rc;
+  }
   if (path == nullptr || path[0] == '\0')
     return EINVAL;
   if (actions != nullptr && actions->magic != ACTIONS_MAGIC)
@@ -1770,10 +2469,90 @@ int proc_spawn(int32_t *pid_out, const char *path,
     return EINVAL;
   if ((flags & SPAWN_SETSID) != 0 && (flags & SPAWN_SETPGROUP) != 0)
     return EINVAL; // a new session already implies a new group
-  // RESETIDS: uid/gid are 0 for everyone.  SETSIGDEF/SETSIGMASK:
-  // the child starts with default dispositions and an empty mask
-  // by construction.  USEVFORK: a hint, accepted.  SETSID and
-  // SETPGROUP are resolved once the child pid is allocated.
+  // RESETIDS: child euid/egid become the parent's real ids
+  // (virtual identity, complete.cpp); an explicit ext uid/gid
+  // overrides it.  SETSIGDEF/SETSIGMASK: the child starts with
+  // default dispositions and an empty mask by construction.
+  // USEVFORK: a hint, accepted.  SETSID and SETPGROUP are
+  // resolved once the child pid is allocated.
+  sweep_detached();
+  const __wince_spawn_ext *user_ext =
+      __wince_posix_spawnattr_get_ext(attr);
+  if (user_ext != nullptr &&
+      __wince_posix_spawnattr_set_ext(
+          const_cast<SpawnAttr *>(attr), user_ext) != 0)
+    return libc_errno != 0 ? libc_errno : EINVAL;
+  // Merge the Rust-contract side state (show window / desktop /
+  // chroot / per-argument quoting) with the caller's spawn ext.
+  // The merged copy is what the rest of proc_spawn reads; the
+  // caller's struct is only written back for async_pipe_parent_fd.
+  SpawnAttrSideSnapshot side;
+  int side_rc = spawnattr_side_snapshot(attr, &side);
+  if (side_rc != 0)
+    return side_rc;
+  struct SideGuard {
+    SpawnAttrSideSnapshot *snap;
+    ~SideGuard() { spawnattr_side_snapshot_free(snap); }
+  } side_guard{&side};
+  __wince_spawn_ext merged_ext{};
+  const __wince_spawn_ext *ext = nullptr;
+  {
+    auto user_has = [user_ext](uint32_t flag, size_t field_end) {
+      return user_ext != nullptr && (user_ext->flags & flag) != 0 &&
+             user_ext->size >= field_end;
+    };
+    if (side.has_show_window &&
+        user_has(WINCE_SPAWN_EXT_SHOW_WINDOW,
+                 offsetof(__wince_spawn_ext, show_window) +
+                     sizeof(int32_t)))
+      return EINVAL; // set through both mechanisms
+    if (side.chroot != nullptr &&
+        user_has(WINCE_SPAWN_EXT_CHROOT,
+                 offsetof(__wince_spawn_ext, chroot_path) +
+                     sizeof(const char *)))
+      return EINVAL;
+    bool quoting_active = false;
+    for (size_t i = 0; i < side.quoting_len; ++i)
+      quoting_active = quoting_active || side.quoting[i] != 0;
+    if (quoting_active &&
+        user_has(WINCE_SPAWN_EXT_RAW_CMDLINE,
+                 offsetof(__wince_spawn_ext, raw_command_line) +
+                     sizeof(const char *)))
+      return EINVAL; // raw command line replaces argv quoting
+    if (user_ext != nullptr) {
+      size_t copy = user_ext->size < sizeof(merged_ext)
+                        ? user_ext->size
+                        : sizeof(merged_ext);
+      inline_memcpy(&merged_ext, user_ext, copy);
+      merged_ext.size = sizeof(merged_ext);
+      ext = &merged_ext;
+    }
+    if (side.has_show_window) {
+      merged_ext.size = sizeof(merged_ext);
+      merged_ext.flags |= WINCE_SPAWN_EXT_SHOW_WINDOW;
+      merged_ext.show_window = side.show_window;
+      ext = &merged_ext;
+    }
+    if (side.chroot != nullptr) {
+      merged_ext.size = sizeof(merged_ext);
+      merged_ext.flags |= WINCE_SPAWN_EXT_CHROOT;
+      merged_ext.chroot_path = side.chroot;
+      ext = &merged_ext;
+    }
+  }
+  auto ext_has = [ext](uint32_t flag, size_t field_end) {
+    return ext != nullptr && (ext->flags & flag) != 0 &&
+           ext->size >= field_end;
+  };
+  if (ext_has(WINCE_SPAWN_EXT_ASYNC_PIPES,
+              offsetof(__wince_spawn_ext, async_pipe_parent_fd) +
+                  sizeof(int32_t) * 3))
+    for (int i = 0; i < 3; ++i) {
+      merged_ext.async_pipe_parent_fd[i] = -1;
+      if (user_ext != nullptr)
+        const_cast<__wince_spawn_ext *>(user_ext)
+            ->async_pipe_parent_fd[i] = -1;
+    }
 
 
   // Evaluate file actions in order against a virtual fd map.
@@ -1981,29 +2760,95 @@ int proc_spawn(int32_t *pid_out, const char *path,
   // registered, and burning preserves that.
   int32_t child_pid = 0;
   if (result == 0)
-    child_pid = allocate_synthetic_pid();
+    child_pid = have_override && override.use_child_pid
+                    ? override.child_pid
+                    : allocate_synthetic_pid();
   int32_t child_pgid = proc_self_pgid();
   int32_t child_sid = proc_self_sid();
+  if (have_override && override.use_pgid_sid) {
+    child_pgid = override.pgid;
+    child_sid = override.sid;
+  }
+  spawn_parent_pid_override =
+      have_override && override.use_parent_pid ? override.parent_pid : 0;
   if ((flags & SPAWN_SETSID) != 0) {
     child_pgid = child_pid;
     child_sid = child_pid;
   } else if ((flags & SPAWN_SETPGROUP) != 0) {
     child_pgid = attr->pgroup != 0 ? attr->pgroup : child_pid;
   }
+  DescriptorExt desc_ext;
+  char *chroot_resolved = nullptr;
+  char *cwd_visible = nullptr;
+  char *async_bases[3] = {nullptr, nullptr, nullptr};
+  int async_parent_fds[3] = {-1, -1, -1};
+  auto cleanup_async = [&]() {
+    for (int i = 0; i < 3; ++i) {
+      if (async_parent_fds[i] >= 0)
+        fd_close(async_parent_fds[i]);
+      async_parent_fds[i] = -1;
+      delete_pipe_base(async_bases[i]);
+      async_bases[i] = nullptr;
+    }
+  };
+  if (result == 0)
+    result = resolve_spawn_ext(ext, flags, effective_cwd, &desc_ext,
+                               &chroot_resolved, &cwd_visible);
+  if (result == 0 && desc_ext.async_mask != 0) {
+    for (int i = 0; i < 3 && result == 0; ++i) {
+      if ((desc_ext.async_mask & (1u << i)) == 0)
+        continue;
+      if (desc_find(i) != nullptr) {
+        result = EINVAL; // file action already owns this std fd
+        break;
+      }
+      char *base = make_async_pipe_base();
+      if (base == nullptr) {
+        result = ENOMEM;
+        break;
+      }
+      async_bases[i] = base;
+      auto parent_fd = fd_alloc_pipe_file_ex(base, true, i != 0, i == 0);
+      if (!parent_fd.has_value()) {
+        result = parent_fd.error();
+        break;
+      }
+      async_parent_fds[i] = parent_fd.value();
+      DescFd entry{};
+      entry.target = i;
+      entry.kind = DESC_TCP;
+      entry.flags = i == 0 ? O_RDONLY_V : O_WRONLY_V;
+      entry.path = str_dup(base);
+      if (entry.path == nullptr) {
+        result = ENOMEM;
+        break;
+      }
+      result = desc_set(entry);
+    }
+    if (result != 0)
+      cleanup_async();
+  }
   if (result == 0) {
     int error = 0;
     descriptor_path = write_descriptor(descriptor_cwd, effective_envp,
                                        desc_fds, desc_count, child_pid,
-                                       child_pgid, child_sid, &error);
+                                       child_pgid, child_sid, desc_ext,
+                                       &error);
     if (descriptor_path == nullptr)
       result = error;
   }
+  heap_free(chroot_resolved);
+  heap_free(cwd_visible);
   // Keep the pipe-proxy bases so the child process handle
   // can be attached to their proxies after CreateProcess.
   char *proxy_bases[MAX_DESC_FDS];
   size_t proxy_base_count = 0;
   for (size_t i = 0; i < desc_count; ++i)
-    if (desc_fds[i].kind == DESC_TCP && desc_fds[i].path != nullptr)
+    if (desc_fds[i].kind == DESC_TCP && desc_fds[i].path != nullptr &&
+        !(desc_fds[i].target >= 0 && desc_fds[i].target < 3 &&
+          (desc_ext.async_mask & (1u << desc_fds[i].target)) != 0 &&
+          async_bases[desc_fds[i].target] != nullptr &&
+          str_eq(desc_fds[i].path, async_bases[desc_fds[i].target])))
       proxy_bases[proxy_base_count++] = str_dup(desc_fds[i].path);
   auto free_proxy_bases = [&]() {
     for (size_t i = 0; i < proxy_base_count; ++i)
@@ -2014,6 +2859,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
     heap_free(desc_fds[i].path);
 
   if (result != 0) {
+    cleanup_async();
     free_proxy_bases();
     heap_free(program);
     heap_free(spawn_cwd);
@@ -2024,13 +2870,37 @@ int proc_spawn(int32_t *pid_out, const char *path,
     return result;
   }
 
-  // Command line: argv[1..] quoted, plus the descriptor trailer.
+  // Command line: argv[1..] quoted (or the ext raw command
+  // line verbatim), plus the descriptor trailer.
   ByteBuf cmd;
-  if (argv != nullptr) {
+  if (ext_has(WINCE_SPAWN_EXT_RAW_CMDLINE,
+              offsetof(__wince_spawn_ext, raw_command_line) +
+                  sizeof(const char *))) {
+    cmd.append(ext->raw_command_line, str_len(ext->raw_command_line));
+  } else if (argv != nullptr) {
+    int quote_mode =
+        ext_has(WINCE_SPAWN_EXT_QUOTE_MODE,
+                offsetof(__wince_spawn_ext, quote_mode) + sizeof(int32_t))
+            ? ext->quote_mode
+            : 0;
     for (size_t i = 1; argv[i] != nullptr; ++i) {
       if (cmd.len > 0)
         cmd.append(" ", 1);
-      append_quoted(&cmd, argv[i]);
+      // Per-argument Rust modes override the ext global mode for
+      // the arguments they cover: 0 normal, 1 raw, 2 force quotes
+      // (append_quoted modes 0, 2, 1 respectively).  Index 0 is
+      // the program, which travels as CreateProcessW's module
+      // name, not in this command line.
+      int mode = quote_mode;
+      if (i < side.quoting_len) {
+        if (side.quoting[i] == 1)
+          mode = 2;
+        else if (side.quoting[i] == 2)
+          mode = 1;
+        else if (side.quoting[i] == 0)
+          mode = 0;
+      }
+      append_quoted(&cmd, argv[i], mode);
     }
   }
   if (descriptor_path != nullptr) {
@@ -2055,6 +2925,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       heap_free(descriptor_path);
     }
     free_proxy_bases();
+    cleanup_async();
     return ENOMEM;
   }
 
@@ -2075,6 +2946,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       heap_free(descriptor_path);
     }
     free_proxy_bases();
+    cleanup_async();
     return ENOMEM;
   }
   __wince_utf8_to_utf16(cmd_wide, cmd_units + 1,
@@ -2083,6 +2955,11 @@ int proc_spawn(int32_t *pid_out, const char *path,
 
   WINCE_STARTUPINFO startup{};
   startup.cb = sizeof(startup);
+  if (ext_has(WINCE_SPAWN_EXT_SHOW_WINDOW,
+              offsetof(__wince_spawn_ext, show_window) + sizeof(int32_t))) {
+    startup.flags |= 0x1; // STARTF_USESHOWWINDOW
+    startup.show_window = static_cast<uint16_t>(ext->show_window);
+  }
   WINCE_PROCESS_INFORMATION info{};
   // lpCurrentDirectory must be nullptr: this CE build rejects any
   // non-null value with ERROR_INVALID_PARAMETER (measured on
@@ -2118,9 +2995,22 @@ int proc_spawn(int32_t *pid_out, const char *path,
     // A program that vanished between the existence check and
     // CreateProcess is still ENOENT to the caller.
     free_proxy_bases();
+    cleanup_async();
     return translated != 0 ? translated : EIO;
   }
 
+  if (have_override && override.detach) {
+    // Daemon helper: not waitable by this parent.
+    ::CloseHandle(info.process);
+    ::CloseHandle(info.thread);
+    if (descriptor_path != nullptr)
+      heap_free(descriptor_path);
+    free_proxy_bases();
+    wince_trace("spawn-detached", child_pid, 0);
+    if (pid_out != nullptr)
+      *pid_out = child_pid;
+    return 0;
+  }
   lock_registry();
   Child *slot = nullptr;
   for (int i = 0; i < MAX_CHILDREN; ++i)
@@ -2138,6 +3028,7 @@ int proc_spawn(int32_t *pid_out, const char *path,
       heap_free(descriptor_path);
     }
     free_proxy_bases();
+    cleanup_async();
     return EAGAIN;
   }
   int32_t pid = child_pid;
@@ -2148,6 +3039,22 @@ int proc_spawn(int32_t *pid_out, const char *path,
   slot->descriptor = descriptor_path;
   slot->pgid = child_pgid;
   slot->sid = child_sid;
+  slot->native_pid = info.process_id;
+  for (int i = 0; i < 3; ++i) {
+    slot->async_bases[i] = async_bases[i];
+    async_bases[i] = nullptr;
+  }
+  if (proxy_base_count > 0) {
+    slot->proxy_bases = static_cast<char **>(
+        heap_alloc(proxy_base_count * sizeof(char *)));
+    if (slot->proxy_bases != nullptr) {
+      for (size_t i = 0; i < proxy_base_count; ++i)
+        slot->proxy_bases[i] = proxy_bases[i];
+      slot->proxy_base_count = proxy_base_count;
+      proxy_base_count = 0; // ownership moved; free_proxy_bases no-op
+    }
+  }
+  slot->start_tick = ::GetTickCount();
   unlock_registry();
 
   wince_trace("attach-begin", pid, 0);
@@ -2155,6 +3062,13 @@ int proc_spawn(int32_t *pid_out, const char *path,
     attach_child_to_proxy(proxy_bases[i], info.process);
   wince_trace("attach-end", pid, 0);
   free_proxy_bases();
+  if (user_ext != nullptr &&
+      ext_has(WINCE_SPAWN_EXT_ASYNC_PIPES,
+              offsetof(__wince_spawn_ext, async_pipe_parent_fd) +
+                  sizeof(int32_t) * 3))
+    for (int i = 0; i < 3; ++i)
+      const_cast<__wince_spawn_ext *>(user_ext)
+          ->async_pipe_parent_fd[i] = async_parent_fds[i];
   wince_trace("spawn-created", pid, 0);
   if (pid_out != nullptr)
     *pid_out = pid;
@@ -2180,6 +3094,7 @@ bool child_exited(Child *child, DWORD *exit_code) {
 
 int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
   wince_trace("wait-begin", pid, options);
+  sweep_detached();
   int32_t wait_polls = 0;
   constexpr int WNOHANG_V = 1;
   constexpr int WUNTRACED_V = 2;
@@ -2232,7 +3147,11 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       int32_t reaped_pid = exited->pid;
       int encoded = exited->killed_sig != 0
                         ? exited->killed_sig
-                        : static_cast<int>((exit_code & 0xffu) << 8);
+                        : static_cast<int>(
+                          ((exit_code & 0xffu) != 0
+                               ? (exit_code & 0xffu)
+                               : (exit_code != 0 ? 0xffu : 0u))
+                          << 8);
       detach_child_from_proxies(exited->process);
       ::CloseHandle(exited->process);
       ::CloseHandle(exited->thread);
@@ -2252,7 +3171,26 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       exited->descriptor = nullptr;
       exited->pgid = 0;
       exited->sid = 0;
+      char *async_bases[3] = {exited->async_bases[0], exited->async_bases[1],
+                              exited->async_bases[2]};
+      char **proxy_bases = exited->proxy_bases;
+      size_t proxy_base_count = exited->proxy_base_count;
+      uint32_t start_tick = exited->start_tick;
+      exited->async_bases[0] = exited->async_bases[1] =
+          exited->async_bases[2] = nullptr;
+      exited->proxy_bases = nullptr;
+      exited->proxy_base_count = 0;
+      exited->start_tick = 0;
       unlock_registry();
+      for (char *base : async_bases)
+        delete_pipe_base(base);
+      free_proxy_bases(proxy_bases, proxy_base_count);
+      if (__wince_partial_note_child != nullptr)
+        __wince_partial_note_child(
+            reaped_pid,
+            static_cast<int64_t>(::GetTickCount() - start_tick) *
+                1000000LL,
+            encoded);
       wince_trace("wait-reap", reaped_pid,
                   static_cast<int32_t>(exit_code));
       drain_proxy_fd_closes();
@@ -2261,6 +3199,43 @@ int32_t proc_waitpid(int32_t pid, int *status, int options, int *error) {
       return reaped_pid;
     }
     unlock_registry();
+    // Job-control events (WUNTRACED/WCONTINUED): a stopped or
+    // continued child is reported without reaping it.
+    if (((options & WUNTRACED_V) != 0 || (options & WCONTINUED_V) != 0) &&
+        __wince_posix2_job_event != nullptr) {
+      lock_registry();
+      int32_t event_pid = 0;
+      int event_status = 0;
+      for (int i = 0; i < MAX_CHILDREN; ++i) {
+        Child *child = &children[i];
+        if (child->pid == 0)
+          continue;
+        if (wanted_pid != 0 && child->pid != wanted_pid)
+          continue;
+        if (wanted_pgid != 0 && child->pgid != wanted_pgid)
+          continue;
+        int sig = 0;
+        int event = __wince_posix2_job_event(child->pid, &sig, 0);
+        if (event == 1 && (options & WUNTRACED_V) != 0) {
+          __wince_posix2_job_event(child->pid, &sig, 1);
+          event_pid = child->pid;
+          event_status = (sig << 8) | 0x7f; // WIFSTOPPED
+          break;
+        }
+        if (event == 2 && (options & WCONTINUED_V) != 0) {
+          __wince_posix2_job_event(child->pid, &sig, 1);
+          event_pid = child->pid;
+          event_status = 0xffff; // WIFCONTINUED
+          break;
+        }
+      }
+      unlock_registry();
+      if (event_pid != 0) {
+        if (status != nullptr)
+          *status = event_status;
+        return event_pid;
+      }
+    }
     if ((options & WNOHANG_V) != 0)
       return 0;
     if ((++wait_polls % 200) == 0)
@@ -2284,8 +3259,18 @@ int kill_child(Child *child, int sig) {
               // it succeeds and changes nothing, as on POSIX
   if (sig == 0)
     return 0;
-  if (sig != SIGKILL_V && sig != SIGTERM_V)
+  if (sig != SIGKILL_V && sig != SIGTERM_V) {
+    // Job control (SIGSTOP/SIGCONT family) and cooperative signal
+    // queue for children linking posix2 (broker children always
+    // do); -1 means the child has no agent, so the honest ENOSYS
+    // for a foreign child stays.
+    if (__wince_posix2_job_signal != nullptr) {
+      int rc = __wince_posix2_job_signal(child->pid, sig);
+      if (rc >= 0)
+        return rc;
+    }
     return ENOSYS; // no asynchronous delivery mechanism
+  }
   if (!::TerminateProcess(child->process,
                           static_cast<DWORD>(128 + sig)))
     return last_errno();
@@ -2309,7 +3294,8 @@ int proc_kill(int32_t pid, int sig) {
     return proc_killpg(0, sig); // caller's process group
   if (pid == -1) {
     // Broadcast: every registered child, then self.
-    if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V)
+    if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V &&
+        __wince_posix2_job_signal == nullptr)
       return ENOSYS;
     lock_registry();
     int rc = ESRCH;
@@ -2338,7 +3324,8 @@ int proc_killpg(int32_t pgrp, int sig) {
     return EINVAL;
   if (pgrp == 0)
     pgrp = proc_self_pgid();
-  if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V) {
+  if (sig != 0 && sig != SIGKILL_V && sig != SIGTERM_V &&
+      __wince_posix2_job_signal == nullptr) {
     // No asynchronous delivery to children; self delivery via
     // raise() is possible when we are in the group.  A group
     // with no members at all is ESRCH whatever the signal:
@@ -2641,7 +3628,12 @@ void proc_apply_spawn_descriptor(const char *path) {
       break;
     }
     case DESC_TCP:
-      install_pipe_proxy_fd(fd_path_str, target);
+      // flags carries async-pipe access (0 = bidirectional
+      // pipe-proxy end, the historical form).
+      install_pipe_proxy_fd(fd_path_str, target, flags);
+      break;
+    case DESC_CONSOLE:
+      install_console_fd(target, port);
       break;
     case DESC_DUP_OF:
       // Share the already-installed source description (2>&1,
@@ -2675,7 +3667,135 @@ void proc_apply_spawn_descriptor(const char *path) {
         parent_sid_state = psid;
     }
   }
+  // Extension tail (DescriptorExt): virtual identity, chroot,
+  // pre-exec actions.  Absent in descriptors from older parents
+  // (identity then stays zero).  Applied after cwd/env/fds so
+  // descriptor paths open in the real filesystem before any
+  // chroot; failures here cannot reach the parent (the spawn
+  // already succeeded), so the parent validated everything it
+  // could and this is best-effort by construction.
+  bool wspx_seen = false;
+  if (reader.ok && reader.pos + 4 <= reader.len &&
+      reader.data[reader.pos] == 'W' && reader.data[reader.pos + 1] == 'S' &&
+      reader.data[reader.pos + 2] == 'P' &&
+      reader.data[reader.pos + 3] == 'X') {
+    reader.pos += 4;
+    wspx_seen = true;
+    uint32_t version = reader.u32();
+    if (version == 1) {
+      int32_t ruid = reader.i32();
+      int32_t euid = reader.i32();
+      int32_t rgid = reader.i32();
+      int32_t egid = reader.i32();
+      uint32_t group_count = reader.u32();
+      int32_t groups[32] = {0};
+      if (group_count > 32)
+        group_count = 32;
+      for (uint32_t i = 0; i < group_count; ++i)
+        groups[i] = reader.i32();
+      char *chroot = reader.str();
+      char *cwd_visible = reader.str();
+      reader.u32(); // async mask: informational in the child
+      uint32_t pre_exec_count = reader.u32();
+      if (reader.ok) {
+        complete::identity_install(ruid, euid, rgid, egid, groups,
+                                   static_cast<int>(group_count));
+        if (chroot != nullptr && chroot[0] != '\0') {
+          if (chroot_path(chroot)) {
+            if (cwd_visible != nullptr && cwd_visible[0] != '\0')
+              chdir_path(cwd_visible);
+          }
+        }
+        for (uint32_t i = 0; i < pre_exec_count && reader.ok; ++i) {
+          uint32_t type = reader.u32();
+          int32_t a = reader.i32();
+          int32_t b = reader.i32();
+          char *str = reader.str();
+          uint32_t action_groups_count = reader.u32();
+          int32_t action_groups[32] = {0};
+          if (action_groups_count > 32)
+            action_groups_count = 32;
+          for (uint32_t j = 0; j < action_groups_count; ++j)
+            action_groups[j] = reader.i32();
+          if (reader.ok) {
+            switch (type) {
+            case WINCE_PRE_EXEC_CHDIR:
+              if (str != nullptr)
+                chdir_path(str);
+              break;
+            case WINCE_PRE_EXEC_CHROOT:
+              if (str != nullptr && chroot_path(str))
+                chdir_path("/");
+              break;
+            case WINCE_PRE_EXEC_SETUID:
+              complete::identity_setuid(a);
+              break;
+            case WINCE_PRE_EXEC_SETGID:
+              complete::identity_setgid(a);
+              break;
+            case WINCE_PRE_EXEC_SETGROUPS:
+              complete::identity_setgroups(
+                  static_cast<int>(action_groups_count), action_groups);
+              break;
+            case WINCE_PRE_EXEC_UMASK:
+              umask(a);
+              break;
+            case WINCE_PRE_EXEC_SETENV:
+              if (str != nullptr) {
+                char *eq = nullptr;
+                for (char *q = str; *q != '\0'; ++q)
+                  if (*q == '=') {
+                    eq = q;
+                    break;
+                  }
+                if (eq != nullptr && eq != str) {
+                  *eq = '\0';
+                  setenv(str, eq + 1, 1);
+                }
+              }
+              break;
+            case WINCE_PRE_EXEC_UNSETENV:
+              if (str != nullptr)
+                unsetenv(str);
+              break;
+            case WINCE_PRE_EXEC_CLOSE:
+              fd_close(a);
+              break;
+            case WINCE_PRE_EXEC_DUP2:
+              if (a != b)
+                fd_dup(a, 0, b);
+              break;
+            default:
+              break;
+            }
+          }
+          heap_free(str);
+        }
+      }
+      heap_free(chroot);
+      heap_free(cwd_visible);
+    }
+  }
+  if (reader.ok && reader.pos + 8 <= reader.len &&
+      __wince_partial_desc_apply != nullptr) {
+    char magic2[4] = {0, 0, 0, 0};
+    reader.take(magic2, 4);
+    uint32_t blob_len = reader.u32();
+    if (reader.ok && magic2[0] == 'W' && magic2[1] == 'S' &&
+        magic2[2] == 'P' && magic2[3] == '2' &&
+        reader.pos + blob_len <= reader.len)
+      __wince_partial_desc_apply(data + reader.pos,
+                                 static_cast<int>(blob_len), wspx_seen ? 0 : 1);
+  }
   heap_free(data);
+  // Fork-broker children never reach main: the broker loop runs
+  // here and exits the process.  Other spawned children start the
+  // cooperative debug/job agent so ptrace/job control can reach
+  // them.  Both weak: spawn-only programs pull neither in.
+  if (__wince_posix2_broker_check != nullptr)
+    __wince_posix2_broker_check();
+  if (__wince_posix2_agent_start != nullptr)
+    __wince_posix2_agent_start();
 }
 
 } // namespace wince
@@ -2685,16 +3805,26 @@ void proc_apply_spawn_descriptor(const char *path) {
 // Returns 0 and stores the code, or -1 when unknown.
 extern "C" int __wince_child_native_exit_code(int32_t pid, uint32_t *code) {
   using namespace LIBC_NAMESPACE::wince;
-  if (code == nullptr)
+  if (code == nullptr) {
+    LIBC_NAMESPACE::libc_errno = EINVAL;
     return -1;
+  }
+  // Detached children record their native code in native_exits
+  // when swept; sweep first so an exited detached child reports
+  // here too (extra capability vs the rust contract wording,
+  // which only promises the code before detach -- see
+  // CONTRACTS.md).
+  sweep_detached();
   lock_registry();
   Child *child = find_child(pid);
   if (child != nullptr) {
     DWORD exit_code = 0;
     bool exited = child_exited(child, &exit_code);
     unlock_registry();
-    if (!exited)
+    if (!exited) {
+      LIBC_NAMESPACE::libc_errno = ECHILD;
       return -1;
+    }
     *code = exit_code;
     return 0;
   }
@@ -2706,6 +3836,7 @@ extern "C" int __wince_child_native_exit_code(int32_t pid, uint32_t *code) {
     }
   }
   unlock_registry();
+  LIBC_NAMESPACE::libc_errno = ECHILD;
   return -1;
 }
 
@@ -2731,6 +3862,81 @@ void *__wince_pid_to_handle(int32_t pid) {
   void *handle = child != nullptr ? child->process : nullptr;
   unlock_registry();
   return handle;
+}
+
+// Detach: transfer ownership of the child's process handle to
+// the caller (who must CloseHandle it).  The child leaves the
+// registry, so waitpid reports ECHILD for it afterwards --
+// that is what detach means.  Descriptor/async-pipe cleanup
+// and pipe-proxy death watching still need an internal handle:
+// DuplicateHandle on a process handle wedged the device during
+// child startup (see ParentProxy), so the watch handle comes
+// from OpenProcess on the native pid, resolved at runtime
+// from coredll (no new import).  If OpenProcess is unavailable
+// or fails, detach fails with nullptr and the registry is
+// untouched.  Unknown/reaped/self pids return nullptr.
+void *__wince_pid_detach_handle(int32_t pid) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (pid <= 0)
+    return nullptr;
+  sweep_detached();
+  using OpenProcessFn = HANDLE (*)(DWORD, BOOL, DWORD);
+  static OpenProcessFn open_process = nullptr;
+  static volatile int32_t open_process_state = 0;
+  if (open_process_state == 0) {
+    static const WCHAR coredll[] = {'c', 'o', 'r', 'e', 'd', 'l', 'l', '.',
+                                    'd', 'l', 'l', 0};
+    HANDLE module = ::GetModuleHandleW(coredll);
+    if (module != nullptr)
+      open_process = reinterpret_cast<OpenProcessFn>(
+          ::GetProcAddressA(module, "OpenProcess"));
+    ::InterlockedExchange(&open_process_state, open_process != nullptr ? 1 : 2);
+  }
+  if (open_process == nullptr)
+    return nullptr;
+  lock_registry();
+  Child *child = find_child(pid);
+  if (child == nullptr || child->native_pid == 0) {
+    unlock_registry();
+    return nullptr;
+  }
+  // PROCESS_QUERY_INFORMATION | SYNCHRONIZE; CE access masks
+  // accept the combined value, and same-access semantics are
+  // what WaitForSingleObject/GetExitCodeProcess need.
+  HANDLE watch = open_process(0x00100000u | 0x0400u, 0, child->native_pid);
+  if (watch == nullptr) {
+    unlock_registry();
+    return nullptr;
+  }
+  DetachedChild *entry = nullptr;
+  for (auto &candidate : detached_children)
+    if (candidate.pid == 0) {
+      entry = &candidate;
+      break;
+    }
+  if (entry == nullptr) {
+    unlock_registry();
+    ::CloseHandle(watch);
+    return nullptr;
+  }
+  HANDLE process = child->process;
+  HANDLE thread = child->thread;
+  entry->pid = pid;
+  entry->watch = watch;
+  entry->descriptor = child->descriptor;
+  for (int i = 0; i < 3; ++i)
+    entry->async_bases[i] = child->async_bases[i];
+  entry->proxy_bases = child->proxy_bases;
+  entry->proxy_base_count = child->proxy_base_count;
+  *child = Child{};
+  unlock_registry();
+  ::CloseHandle(thread);
+  // Pipe proxies watched the transferred handle value; move
+  // them to the watch handle before the caller can close it.
+  detach_child_from_proxies(process);
+  for (size_t i = 0; i < entry->proxy_base_count; ++i)
+    attach_child_to_proxy(entry->proxy_bases[i], watch);
+  return process;
 }
 
 // Record native CREATE_* flags in the spawn attributes (OR is
@@ -2778,6 +3984,199 @@ int __wince_posix_spawnattr_set_creation_flags(void *attr, uint32_t flags) {
   spawn_attr->reserved1[0] =
       reinterpret_cast<void *>(static_cast<uintptr_t>(flags));
   return 0;
+}
+
+
+// --- rust spawn-attribute setters (side registry, above) ----------
+// All return 0 or an errno value directly.
+int __wince_posix_spawnattr_set_show_window(void *attr, uint16_t cmd_show) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (attr == nullptr || cmd_show > 11)
+    return EINVAL;
+  lock_registry();
+  SpawnAttrSide *side =
+      spawnattr_side_get_locked(static_cast<const SpawnAttr *>(attr));
+  if (side == nullptr) {
+    unlock_registry();
+    return ENOMEM;
+  }
+  side->has_show_window = true;
+  side->show_window = cmd_show;
+  unlock_registry();
+  return 0;
+}
+
+int __wince_posix_spawnattr_set_desktop(void *attr, const char *desktop) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (attr == nullptr || desktop == nullptr)
+    return EINVAL;
+  // Single desktop on this device class.  The accepted spellings
+  // are the empty name and the conventional desktop names; the
+  // native name itself is not verified on device (CONTRACTS.md),
+  // and any other name is an error rather than a silent spawn on
+  // the one desktop that exists.
+  if (!str_eq(desktop, "") && !str_eq(desktop, "Default") &&
+      !str_eq(desktop, "WinSta0\\Default"))
+    return EINVAL;
+  lock_registry();
+  SpawnAttrSide *side =
+      spawnattr_side_get_locked(static_cast<const SpawnAttr *>(attr));
+  if (side == nullptr) {
+    unlock_registry();
+    return ENOMEM;
+  }
+  side->desktop_set = true;
+  unlock_registry();
+  return 0;
+}
+
+int __wince_posix_spawnattr_set_chroot(void *attr, const char *dir) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (attr == nullptr || dir == nullptr || dir[0] == '\0')
+    return EINVAL;
+  int error = 0;
+  char *resolved = resolve_path(dir, &error);
+  if (resolved == nullptr)
+    return error;
+  bool is_dir = false;
+  if (!file_exists_resolved(resolved, &is_dir)) {
+    heap_free(resolved);
+    return ENOENT;
+  }
+  if (!is_dir) {
+    heap_free(resolved);
+    return ENOTDIR;
+  }
+  // Store the caller's spelling; resolve_spawn_ext re-resolves
+  // (and re-checks privilege / cwd containment) at spawn time.
+  heap_free(resolved);
+  char *copy = str_dup(dir);
+  if (copy == nullptr)
+    return ENOMEM;
+  lock_registry();
+  SpawnAttrSide *side =
+      spawnattr_side_get_locked(static_cast<const SpawnAttr *>(attr));
+  if (side == nullptr) {
+    unlock_registry();
+    heap_free(copy);
+    return ENOMEM;
+  }
+  heap_free(side->chroot);
+  side->chroot = copy;
+  unlock_registry();
+  return 0;
+}
+
+int __wince_posix_spawnattr_set_arg_quoting(void *attr,
+                                            const uint8_t *modes,
+                                            size_t len) {
+  using namespace LIBC_NAMESPACE::wince;
+  if (attr == nullptr || (len > 0 && modes == nullptr) || len > 4096)
+    return EINVAL;
+  for (size_t i = 0; i < len; ++i)
+    if (modes[i] > 2)
+      return EINVAL;
+  uint8_t *copy = nullptr;
+  if (len > 0) {
+    copy = static_cast<uint8_t *>(heap_alloc(len));
+    if (copy == nullptr)
+      return ENOMEM;
+    LIBC_NAMESPACE::inline_memcpy(copy, modes, len);
+  }
+  lock_registry();
+  SpawnAttrSide *side =
+      spawnattr_side_get_locked(static_cast<const SpawnAttr *>(attr));
+  if (side == nullptr) {
+    unlock_registry();
+    heap_free(copy);
+    return ENOMEM;
+  }
+  heap_free(side->quoting);
+  side->quoting = copy;
+  side->quoting_len = len;
+  unlock_registry();
+  return 0;
+}
+
+// Remove the spawn descriptor trailer
+//   " --wince-spawn-desc=<path>"  (path quoted iff it needed it)
+// plus the trailing padding spaces proc_spawn adds to make the
+// command-line length a multiple of 4.  Two-call: null/too-small
+// out writes nothing and returns the required length incl. NUL.
+// A null cmdline is the empty command line (required length 1).
+size_t __wince_strip_descriptor_tokens(const uint16_t *cmdline,
+                                       uint16_t *out, size_t capacity) {
+  if (cmdline == nullptr) {
+    if (out != nullptr && capacity >= 1)
+      out[0] = 0;
+    return 1;
+  }
+  size_t len = 0;
+  while (cmdline[len] != 0)
+    ++len;
+  size_t end = len;
+  while (end > 0 && cmdline[end - 1] == ' ')
+    --end;
+  // Find the trailer: it is the last token, so scan for the
+  // marker and require everything after it to be one token
+  // (quoted or unquoted, no unquoted space).
+  static const char marker[] = "--wince-spawn-desc=";
+  constexpr size_t marker_len = sizeof(marker) - 1;
+  size_t cut = end;
+  for (size_t i = 0; i + marker_len <= end; ++i) {
+    bool match = true;
+    for (size_t j = 0; j < marker_len; ++j)
+      if (cmdline[i + j] != static_cast<uint16_t>(marker[j])) {
+        match = false;
+        break;
+      }
+    if (!match)
+      continue;
+    // Must start a token: at the start or after a space.
+    if (i > 0 && cmdline[i - 1] != ' ')
+      continue;
+    size_t pos = i + marker_len;
+    bool ok = pos < end;
+    if (ok && cmdline[pos] == '"') {
+      ++pos;
+      bool closed = false;
+      while (pos < end) {
+        if (cmdline[pos] == '\\' && pos + 1 < end) {
+          pos += 2;
+          continue;
+        }
+        if (cmdline[pos] == '"') {
+          closed = true;
+          ++pos;
+          break;
+        }
+        ++pos;
+      }
+      ok = closed && pos == end;
+    } else {
+      while (pos < end) {
+        if (cmdline[pos] == ' ' || cmdline[pos] == '"') {
+          ok = false;
+          break;
+        }
+        ++pos;
+      }
+      ok = ok && pos == end;
+    }
+    if (ok) {
+      cut = i;
+      while (cut > 0 && cmdline[cut - 1] == ' ')
+        --cut;
+      break;
+    }
+  }
+  size_t required = cut + 1;
+  if (out == nullptr || capacity < required)
+    return required;
+  for (size_t i = 0; i < cut; ++i)
+    out[i] = cmdline[i];
+  out[cut] = 0;
+  return required;
 }
 
 } // extern "C"

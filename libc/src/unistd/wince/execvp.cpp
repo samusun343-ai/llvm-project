@@ -22,7 +22,7 @@ namespace LIBC_NAMESPACE_DECL {
 
 LLVM_LIBC_FUNCTION(int, execvp, (const char *file, char *const *argv)) {
 extern char **environ;
-  int rc = wince::ext::execve_impl(file, argv, environ);
+  int rc = wince::ext::execvp_impl(file, argv, environ);
   libc_errno = rc;
   return -1;
 }

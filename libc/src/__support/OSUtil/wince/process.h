@@ -170,6 +170,21 @@ int spawn_actions_addchdir(SpawnFileActions *actions, const char *path);
 // for `path` (search_path=true, posix_spawnp).  Returns 0 and
 // stores the synthetic child pid, or an errno value (ENOENT when
 // the program does not exist).
+// One-shot overrides for the next proc_spawn on this thread
+// (exec keeps the virtual pid/ppid/pgid/sid; daemon detaches so
+// the helper is not waitable by the parent).
+struct SpawnOverride {
+  int32_t child_pid = 0;
+  int32_t parent_pid = 0;
+  int32_t pgid = 0;
+  int32_t sid = 0;
+  bool use_child_pid = false;
+  bool use_parent_pid = false;
+  bool use_pgid_sid = false;
+  bool detach = false;
+};
+void proc_set_next_spawn_override(const SpawnOverride *override);
+
 int proc_spawn(int32_t *pid_out, const char *path,
                const SpawnFileActions *actions, const SpawnAttr *attr,
                char *const *argv, char *const *envp, bool search_path);

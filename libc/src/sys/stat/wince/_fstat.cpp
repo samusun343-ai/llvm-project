@@ -13,6 +13,7 @@
 
 #include "src/__support/OSUtil/wince/posix.h"
 #include "hdr/types/struct_stat.h"
+#include "src/__support/OSUtil/wince/complete.h"
 #include "hdr/errno_macros.h"
 #include "src/__support/common.h"
 #include "src/__support/libc_errno.h"
@@ -27,8 +28,11 @@ int fill_public_stat(const wince::StatResult &st, struct stat *buf) {
   buf->st_ino = static_cast<ino_t>(st.ino);
   buf->st_mode = static_cast<mode_t>(st.mode);
   buf->st_nlink = static_cast<nlink_t>(st.nlink);
-  buf->st_uid = 0;
-  buf->st_gid = 0;
+  // Virtual identity (complete.cpp), as statx reports: no
+  // per-file owner storage exists, so the effective ids are the
+  // honest owner for every file this layer presents.
+  buf->st_uid = static_cast<uid_t>(wince::complete::identity_euid());
+  buf->st_gid = static_cast<gid_t>(wince::complete::identity_egid());
   buf->st_rdev = 0;
   buf->st_size = static_cast<off_t>(st.size);
   buf->st_atim.tv_sec = static_cast<time_t>(st.atime_sec);

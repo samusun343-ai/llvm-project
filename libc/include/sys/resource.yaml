@@ -32,3 +32,12 @@ functions:
     arguments:
       - type: int
       - type: struct rusage *
+  - name: prlimit
+    standards:
+      - linux
+    return_type: int
+    arguments:
+      - type: pid_t
+      - type: int
+      - type: const struct rlimit *
+      - type: struct rlimit *
