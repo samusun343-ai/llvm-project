@@ -337,10 +337,14 @@ int ebpf_verify(const EbpfInsn *insns, uint32_t count, char *log,
     uint8_t cls = insn.code & 0x07;
     if (cls == 0x05 || cls == 0x06) { // JMP / JMP32
       uint8_t op = insn.code & 0xf0;
-      if (op == 0x90) { // CALL: helper id in imm
+      // eBPF jump ops: CALL is 0x80 (0x85 with class), EXIT is
+      // 0x90 (0x95).  These were swapped, so a plain
+      // mov64/exit program ran EXIT as a helper call and fell
+      // off the end returning -1 (measured retval=4294967295).
+      if (op == 0x80) { // CALL: helper id in imm
         if (insn.imm < 0 || insn.imm > 200)
           return fail("helper id out of range");
-      } else if (op != 0x90 && op != 0xa0) { // not CALL/EXIT
+      } else if (op != 0x90) { // not EXIT
         int64_t target = static_cast<int64_t>(i) + 1 + insn.off;
         if (target < 0 || target >= count)
           return fail("jump target out of range");
@@ -408,9 +412,9 @@ int64_t ebpf_run(BpfProg *prog, void *ctx, size_t ctx_size) {
       regs[dst] = cls == 0x04 ? (result & 0xffffffffu) : result;
     } else if (cls == 0x05 || cls == 0x06) { // JMP / JMP32
       uint8_t op = insn.code & 0xf0;
-      if (op == 0xa0) // EXIT
+      if (op == 0x90) // EXIT (0x95 with class; CALL is 0x85)
         return static_cast<int64_t>(regs[0]);
-      if (op == 0x90) { // CALL helper
+      if (op == 0x80) { // CALL helper
         switch (insn.imm) {
         case 1: { // map_lookup_elem(map, key)
           BpfMap *map = map_of_fd(static_cast<int>(regs[1]));

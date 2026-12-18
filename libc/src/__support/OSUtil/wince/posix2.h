@@ -225,7 +225,8 @@ int aio_fsync_impl(int op, AioCbView *cb);
 int aio_error_impl(AioCbView *cb);   // 0, EINPROGRESS, or errno
 int aio_return_impl(AioCbView *cb, int64_t *result);
 int aio_cancel_impl(int fd, AioCbView *cb); // AIO_CANCELED etc.
-int aio_suspend_impl(AioCbView *const *list, int n, int64_t deadline_ns,
+int aio_suspend_impl(AioCbView *const *list, int n,
+                     int64_t timeout_ns /*relative, POSIX timespec*/,
                      bool has_timeout);
 int lio_listio_impl(int mode, AioCbView *const *list, int n, int sigev_kind,
                     int sigev_sig, void (*sigev_fn)(void *), void *sigev_arg);
@@ -246,7 +247,7 @@ char *mount_rewrite(const char *resolved, int *readonly_out);
 // --- 7. unshare / setns -------------------------------------------------------
 int unshare_impl(int flags);
 int setns_impl(int fd, int nstype);
-int namespace_fd_impl(int nstype); // descriptor fd for current ns, -errno
+int namespace_fd_impl(int nstype, int flags); // descriptor fd, -errno
 
 // --- 8. bpf -------------------------------------------------------------------
 int bpf_impl(int cmd, void *attr, unsigned size, int *error);

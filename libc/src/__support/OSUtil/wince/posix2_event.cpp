@@ -1163,9 +1163,15 @@ int aio_cancel_impl(int fd, AioCbView *cb) {
     return AIO_ALLDONE_V;
   return any_running ? AIO_NOTCANCELED_V : AIO_CANCELED_V;
 }
-int aio_suspend_impl(AioCbView *const *list, int n, int64_t deadline_ns,
+int aio_suspend_impl(AioCbView *const *list, int n, int64_t timeout_ns,
                      bool has_timeout) {
   checkpoint();
+  // timeout_ns is the caller's relative timespec (POSIX
+  // aio_suspend), not an absolute monotonic deadline: comparing
+  // monotonic_ns() against it directly expires instantly once
+  // uptime exceeds the timeout (measured: EAGAIN with the read
+  // still queued, rbuf empty).  Anchor it here, like kevent.
+  int64_t deadline_ns = monotonic_ns() + timeout_ns;
   for (;;) {
     bool all_done = true;
     for (int i = 0; i < n; ++i) {

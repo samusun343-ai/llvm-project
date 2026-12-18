@@ -55,6 +55,9 @@ Mount *mounts = nullptr;
 bool mounts_loaded = false;
 bool mounts_private = false;
 thread_local bool in_mount_rewrite = false;
+// Mount excluded from rewriting while resolving a mountpoint
+// path for umount/remount (see find_mountpoint below).
+thread_local const Mount *rewrite_exclude = nullptr;
 volatile int32_t tmpfs_counter = 0;
 
 char *mount_file_path() {
@@ -184,6 +187,8 @@ Mount *find_mount(const char *resolved) {
   Mount *best = nullptr;
   size_t best_len = 0;
   for (Mount *mount = mounts; mount != nullptr; mount = mount->next) {
+    if (mount == rewrite_exclude)
+      continue;
     if (!path_under(resolved, mount->target))
       continue;
     size_t len = str_len(mount->target);
@@ -193,6 +198,30 @@ Mount *find_mount(const char *resolved) {
     }
   }
   return best;
+}
+
+// The mount whose mountpoint `target` names, or nullptr.
+// Resolving the target normally rewrites the mountpoint itself
+// through its own mount to the backing source, so the result
+// never equals the stored target and umount/remount always
+// failed EINVAL (measured: bind and tmpfs both).  Resolve once
+// per candidate with that candidate excluded from rewriting:
+// parent mounts still rewrite (nested mountpoints keep working),
+// the candidate's own mount does not.
+Mount *find_mountpoint(const char *target) {
+  for (Mount *mount = mounts; mount != nullptr; mount = mount->next) {
+    rewrite_exclude = mount;
+    int error = 0;
+    char *resolved = resolve_path(target, &error);
+    rewrite_exclude = nullptr;
+    if (resolved == nullptr)
+      continue;
+    bool match = str_eq(resolved, mount->target);
+    heap_free(resolved);
+    if (match)
+      return mount;
+  }
+  return nullptr;
 }
 
 int populate_synthetic(const char *dir, const char *fstype) {
@@ -285,8 +314,10 @@ int mount_impl(const char *source, const char *target, const char *fstype,
   }
 
   if ((flags & MS_REMOUNT_V) != 0) {
-    Mount *mount = find_mount(resolved_target);
-    if (mount == nullptr || !str_eq(mount->target, resolved_target)) {
+    // resolved_target was rewritten through the mount itself;
+    // identify the mountpoint by name instead (find_mountpoint).
+    Mount *mount = find_mountpoint(target);
+    if (mount == nullptr) {
       heap_free(resolved_target);
       return EINVAL;
     }
@@ -361,16 +392,15 @@ int umount2_impl(const char *target, int flags) {
   if (target == nullptr)
     return EINVAL;
   load_mounts();
-  int error = 0;
-  char *resolved = resolve_path(target, &error);
-  if (resolved == nullptr)
-    return error;
-  Mount **link = &mounts;
-  while (*link != nullptr && !str_eq((*link)->target, resolved))
-    link = &(*link)->next;
-  heap_free(resolved);
-  if (*link == nullptr)
+  // Identify by mountpoint name, not by resolved path: resolving
+  // rewrites the mountpoint through its own mount to the backing
+  // source, which never equals the stored target.
+  Mount *mount = find_mountpoint(target);
+  if (mount == nullptr)
     return EINVAL; // not a mountpoint
+  Mount **link = &mounts;
+  while (*link != mount)
+    link = &(*link)->next;
   Mount *dead = *link;
   *link = dead->next;
   heap_free(dead->target);
@@ -481,7 +511,7 @@ int unshare_impl(int flags) {
   return 0;
 }
 
-int namespace_fd_impl(int nstype) {
+int namespace_fd_impl(int nstype, int flags) {
   checkpoint();
   int slot = ns_slot(nstype);
   if (slot < 0)
@@ -506,7 +536,8 @@ int namespace_fd_impl(int nstype) {
   obj->destroy = ns_destroy;
   obj->read = ns_read;
   obj->ready = ns_ready;
-  return alloc_object_fd(obj, O_CLOEXEC_V, false, false, nullptr);
+  return alloc_object_fd(obj, flags & O_CLOEXEC_V, false, false,
+                         nullptr);
 }
 
 int setns_impl(int fd, int nstype) {
@@ -567,4 +598,82 @@ extern "C" int __wince_posix2_set_hostname(const char *name, size_t len) {
     tmp[i] = name[i];
   tmp[len] = '\0';
   return LIBC_NAMESPACE::wince::posix2::internal::ns_set_hostname(tmp);
+}
+// /proc/self/ns/<type> (and /proc/<own-pid>/ns/<type>) open,
+// via ext.cpp's weak open-special hook: returns a namespace
+// descriptor fd for setns, -1 with *error set, or -2 when the
+// path is not a namespace path.  namespace_fd_impl existed but
+// nothing called it, so the standard setns idiom
+// open("/proc/self/ns/uts") failed ENOENT (measured).  Another
+// process's namespaces are not fabricable from this layer's
+// per-process registries, so a foreign pid is ENOENT, stated.
+extern "C" int __wince_posix2_namespace_open(const char *resolved,
+                                             int flags, int *error) {
+  using namespace LIBC_NAMESPACE::wince;
+  using namespace LIBC_NAMESPACE::wince::posix2::internal;
+  // Locate "/proc/" then require "<self|own-pid>/ns/<name>" to
+  // the end of the path (resolved may carry a chroot prefix).
+  const char *proc = nullptr;
+  for (const char *p = resolved; *p != '\0'; ++p) {
+    const char *needle = "/proc/";
+    size_t i = 0;
+    while (needle[i] != '\0' && p[i] == needle[i])
+      ++i;
+    if (needle[i] == '\0')
+      proc = p + i;
+  }
+  if (proc == nullptr)
+    return -2;
+  const char *rest = nullptr;
+  if (str_prefix(proc, "self/ns/")) {
+    rest = proc + 8;
+  } else {
+    // Numeric pid: only our own namespaces exist here.
+    int64_t pid = 0;
+    const char *p = proc;
+    bool digits = false;
+    while (*p >= '0' && *p <= '9') {
+      pid = pid * 10 + (*p - '0');
+      ++p;
+      digits = true;
+    }
+    if (!digits || !str_prefix(p, "/ns/"))
+      return -2;
+    if (pid != proc_self_pid()) {
+      *error = ENOENT;
+      return -1;
+    }
+    rest = p + 4;
+  }
+  struct NsName {
+    const char *name;
+    int flag;
+  };
+  const NsName names[] = {{"mnt", 0x00020000},    {"uts", 0x04000000},
+                          {"ipc", 0x08000000},    {"user", 0x10000000},
+                          {"pid", 0x20000000},    {"net", 0x40000000},
+                          {"cgroup", 0x02000000}};
+  int nstype = 0;
+  for (const NsName &entry : names)
+    if (str_eq(rest, entry.name))
+      nstype = entry.flag;
+  if (nstype == 0) {
+    *error = ENOENT;
+    return -1;
+  }
+  if ((flags & O_DIRECTORY_V) != 0) {
+    *error = ENOTDIR;
+    return -1;
+  }
+  if ((flags & O_ACCMODE_V) != 0) { // O_RDONLY only, as on Linux
+    *error = EINVAL;
+    return -1;
+  }
+  int fd = LIBC_NAMESPACE::wince::posix2::namespace_fd_impl(nstype,
+                                                             flags);
+  if (fd < 0) {
+    *error = -fd;
+    return -1;
+  }
+  return fd;
 }

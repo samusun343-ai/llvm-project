@@ -220,6 +220,11 @@ int32_t proc_self_sid();
 // Number of registered children that have exited but not been
 // reaped (SIGCHLD/signalfd/sigwait backing).
 int proc_exited_child_count();
+// True when pid is a registered child that has exited but not
+// been reaped.  proc_kill(pid, 0) deliberately succeeds for such
+// a zombie (POSIX existence), so it cannot answer "is the child
+// still running"; liveness polls (fork broker) use this instead.
+bool proc_child_exited(int32_t pid);
 
 // Apply a spawn descriptor file (child side, called from
 // __wince_libc_init before static initialisers run).  Best effort:

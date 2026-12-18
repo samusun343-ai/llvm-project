@@ -184,8 +184,13 @@ bool rewrite_marker(const char *link_path, const char *new_target) {
     text[pos++] = *p;
   text[pos++] = '\n';
   text[pos] = '\0';
+  // O_NOFOLLOW: open the marker file itself.  Without it the
+  // open follows the marker to its target -- after unlink moved
+  // the original to the backing file that target no longer
+  // exists (ENOENT, marker never rewritten, hard link dangles),
+  // and on rename it would truncate the target's content.
   auto fd = fd_open_flags(AT_FDCWD_VALUE, link_path,
-                          O_WRONLY_V | O_TRUNC_V);
+                          O_WRONLY_V | O_TRUNC_V | O_NOFOLLOW_V);
   if (!fd.has_value())
     return false;
   IoResult r = fd_write(fd.value(), text, pos);

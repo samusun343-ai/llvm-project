@@ -105,8 +105,12 @@ int broker_command(Broker *broker, const char *cmd, size_t cmd_len) {
       break;
     }
     heap_free(data);
-    // Broker died without answering (killed): report ESRCH.
-    if (proc_kill(broker->pid, 0) == ESRCH) {
+    // Broker died without answering (killed/crashed): report
+    // ESRCH at once.  proc_kill(pid, 0) cannot detect this -- it
+    // succeeds for an unreaped zombie by design -- so poll the
+    // exited state directly; the wait status stays for the
+    // caller's waitpid.
+    if (proc_child_exited(broker->pid)) {
       rc = ESRCH;
       break;
     }
@@ -236,7 +240,11 @@ int fork_impl(int32_t *pid_out, bool vfork_semantics) {
     for (;;) {
       if (done_path != nullptr && file_exists(done_path))
         break;
-      if (proc_kill(pid, 0) == ESRCH)
+      // Broker exited without writing done (killed/crashed):
+      // release the vfork parent instead of hanging forever.
+      // proc_kill(pid, 0) succeeds for zombies, so it can never
+      // observe this; proc_child_exited can.
+      if (proc_child_exited(pid))
         break;
       ::Sleep(2);
     }
@@ -582,8 +590,20 @@ int split_lines(char *cmd, char **lines, int max_lines) {
 
 extern "C" void __wince_posix2_broker_check(void) {
   using namespace LIBC_NAMESPACE::wince::posix2;
-  const char *dir = getenv("WINCE_FORK_BROKER");
-  if (dir == nullptr || dir[0] == '\0')
+  const char *marker = getenv("WINCE_FORK_BROKER");
+  if (marker == nullptr || marker[0] == '\0')
+    return;
+  // Copy the control directory BEFORE clearing the marker:
+  // getenv returns a pointer into the environ entry, and the
+  // descriptor applier installed that entry with setenv, so
+  // overwriting it frees the old string and the replacement
+  // allocation reuses the block -- the value's first byte (the
+  // leading '/' of the directory) is overwritten with the new
+  // entry's NUL, leaving dir == "" and the broker polling
+  // "/cmd" forever while the parent times out (measured:
+  // broker_exec ETIMEDOUT, vfork/clone helpers hung).
+  char *dir = internal::str_dup(marker);
+  if (dir == nullptr)
     return;
   // The marker must not leak into exec'd children as a broker
   // marker for them; broker_exec passes envp explicitly, and the

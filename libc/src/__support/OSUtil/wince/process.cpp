@@ -2970,9 +2970,25 @@ int proc_spawn(int32_t *pid_out, const char *path,
   // startup wedge (total 61 passes, 62 wedges, 63 wedges,
   // 64 passes).  Pad with trailing spaces, which argv
   // splitting ignores, to a multiple of 4.
-  while ((cmd.len % 4) != 0)
-    cmd.append(" ", 1);
-  cmd.append("", 1); // NUL
+  // The length that matters is the UTF-16 command line handed
+  // to CreateProcessW, so pad by UTF-16 units, not UTF-8
+  // bytes: with a non-ASCII argument (a Japanese path is
+  // 3 bytes -> 1 unit per character) byte-length padding
+  // leaves the wide length on a wedging residue -- for
+  // アプリ, byte length % 4 == 0 but wide length % 4 == 2,
+  // the 62 class -- and the child wedges before main.
+  cmd.append("", 1); // NUL, so the unit count can be taken
+  if (!cmd.oom) {
+    size_t units = __wince_utf8_to_utf16_len(
+        reinterpret_cast<const char *>(cmd.data));
+    size_t pad = (4 - (units % 4)) % 4;
+    if (pad != 0) {
+      cmd.len -= 1; // drop the NUL; re-added after the padding
+      for (size_t i = 0; i < pad; ++i)
+        cmd.append(" ", 1);
+      cmd.append("", 1); // NUL
+    }
+  }
   if (cmd.oom) {
     heap_free(cmd.data);
     heap_free(program);
@@ -3501,6 +3517,15 @@ int proc_exited_child_count() {
   }
   unlock_registry();
   return n;
+}
+
+bool proc_child_exited(int32_t pid) {
+  lock_registry();
+  Child *child = find_child(pid);
+  DWORD exit_code = 0;
+  bool exited = child != nullptr && child_exited(child, &exit_code);
+  unlock_registry();
+  return exited;
 }
 
 int32_t proc_getppid() { return parent_pid; }

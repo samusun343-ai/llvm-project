@@ -70,13 +70,15 @@ LLVM_LIBC_FUNCTION(int, aio_suspend,
                    : LIBC_NAMESPACE::wince::posix2::AioCbView{};
     ptrs[i] = list[i] != nullptr ? &views[i] : nullptr;
   }
-  int64_t deadline = 0;
+  // POSIX timeout is relative; the impl anchors it to the
+  // monotonic clock (it is not an absolute deadline).
+  int64_t timeout_ns = 0;
   if (timeout != nullptr) {
     const auto *ts = reinterpret_cast<const int64_t *>(timeout);
-    deadline = ts[0] * 1000000000LL + ts[1];
+    timeout_ns = ts[0] * 1000000000LL + ts[1];
   }
   int rc = LIBC_NAMESPACE::wince::posix2::aio_suspend_impl(
-      ptrs, n, deadline, timeout != nullptr);
+      ptrs, n, timeout_ns, timeout != nullptr);
   if (rc != 0) { libc_errno = rc; return -1; }
   return 0;
 }

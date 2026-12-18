@@ -82,6 +82,11 @@ __attribute__((weak)) int __wince_posix2_set_hostname(const char *name,
 __attribute__((weak)) int __wince_posix2_seccomp_prctl(int option,
                                                        unsigned long arg2,
                                                        unsigned long arg3);
+// /proc/self/ns/<type> open (posix2_mount_ns.cpp): fd, -1 with
+// *error set, or -2 when the path is not a namespace path.
+__attribute__((weak)) int __wince_posix2_namespace_open(const char *resolved,
+                                                        int flags,
+                                                        int *error);
 }
 
 namespace LIBC_NAMESPACE_DECL {
@@ -2393,6 +2398,18 @@ extern "C" int __wince_ext_open_special(const char *resolved, int flags,
         return false;
     return true;
   };
+  // /proc/self/ns/<type>: namespace descriptor for setns.
+  if (__wince_posix2_namespace_open != nullptr) {
+    int ns_error = 0;
+    int ns_fd = __wince_posix2_namespace_open(resolved, flags, &ns_error);
+    if (ns_fd >= 0)
+      return ns_fd;
+    if (ns_fd == -1) {
+      *error = ns_error != 0 ? ns_error : EIO;
+      return -1;
+    }
+    // -2: not a namespace path, fall through.
+  }
   if (ends_with(resolved, "/dev/ptmx")) {
     int fd = posix_openpt_impl(O_RDWR_V | O_NOCTTY_V |
                                (flags & (O_CLOEXEC_V | O_NONBLOCK_V)));
