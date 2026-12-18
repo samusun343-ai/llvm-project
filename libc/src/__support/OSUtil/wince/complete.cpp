@@ -81,7 +81,7 @@ void mem_zero(void *dst, size_t n) {
 // heap/fd/process layers.
 struct LazyLock {
   CRITICAL_SECTION cs;
-  volatile int32_t state = 0; // 0=uninit 1=initing 2=ready
+  volatile int32_t state; // 0=uninit 1=initing 2=ready
   void lock() {
     if (state != 2) {
       if (::InterlockedCompareExchange(&state, 1, 0) == 0) {
@@ -103,10 +103,10 @@ struct LazyLock {
 
 namespace {
 struct Identity {
-  int32_t ruid = 0, euid = 0, suid = 0;
-  int32_t rgid = 0, egid = 0, sgid = 0;
-  int32_t groups[32] = {0};
-  int group_count = 1;
+  int32_t ruid, euid, suid;
+  int32_t rgid, egid, sgid;
+  int32_t groups[32];
+  int group_count; // 0 means the default single group 0
 };
 Identity identity;
 LazyLock identity_lock;
@@ -279,7 +279,7 @@ int identity_getgroups(int size, int32_t *list) {
   if (size < 0)
     return -EINVAL;
   identity_lock.lock();
-  int count = identity.group_count;
+  int count = identity.group_count == 0 ? 1 : identity.group_count;
   if (size == 0) {
     identity_lock.unlock();
     return count;
@@ -771,26 +771,26 @@ constexpr int CONSOLE_SCROLLBACK = 256;
 constexpr int CONSOLE_INPUT_CAP = 4096;
 
 struct Console {
-  bool used = false;
-  bool is_default = false;
-  int refcount = 0; // open fds
-  int cols = CONSOLE_DEFAULT_COLS;
-  int rows = CONSOLE_DEFAULT_ROWS;
-  __wince_console_cell *cells = nullptr; // rows * cols
+  bool used;
+  bool is_default;
+  int refcount; // open fds
+  int cols;
+  int rows;
+  __wince_console_cell *cells; // rows * cols
   // Scrollback ring: whole lines, oldest first from sb_start.
-  __wince_console_cell *scrollback = nullptr; // CONSOLE_SCROLLBACK * cols
-  int sb_start = 0;
-  int sb_count = 0;
-  int cursor_x = 0;
-  int cursor_y = 0;
-  int saved_x = 0;
-  int saved_y = 0;
-  uint16_t attr = 7; // fg 7, bg 0
-  uint32_t codepage = 65001;
+  __wince_console_cell *scrollback; // CONSOLE_SCROLLBACK * cols
+  int sb_start;
+  int sb_count;
+  int cursor_x;
+  int cursor_y;
+  int saved_x;
+  int saved_y;
+  uint16_t attr; // fg 7, bg 0
+  uint32_t codepage;
   // Input queue (UTF-16 units, ring).
   uint16_t input[CONSOLE_INPUT_CAP];
-  int input_head = 0;
-  int input_count = 0;
+  int input_head;
+  int input_count;
   // std::os::wince::console state (default console only in
   // practice): title and ENABLE_* mode masks.  Modes start at 0
   // (raw: no echo, no line buffering) so __wince_console_open
@@ -845,6 +845,10 @@ uintptr_t console_create_locked(bool is_default) {
     if (con->used)
       continue;
     *con = Console{};
+    con->cols = CONSOLE_DEFAULT_COLS;
+    con->rows = CONSOLE_DEFAULT_ROWS;
+    con->attr = 7;
+    con->codepage = 65001;
     con->used = true;
     con->is_default = is_default;
     con->refcount = 0;
@@ -870,8 +874,8 @@ struct CodepageApi {
   int (*mb_to_wide)(uint32_t, uint32_t, const char *, int, uint16_t *, int);
   int (*wide_to_mb)(uint32_t, uint32_t, const uint16_t *, int, char *, int,
                     const char *, int *);
-  bool resolved = false;
-  bool present = false;
+  bool resolved;
+  bool present;
 };
 CodepageApi codepage_api;
 LazyLock codepage_lock;
@@ -1523,6 +1527,10 @@ extern "C" int __wince_console_close(uintptr_t id) {
     heap_free(con->cells);
     heap_free(con->scrollback);
     *con = Console{};
+    con->cols = CONSOLE_DEFAULT_COLS;
+    con->rows = CONSOLE_DEFAULT_ROWS;
+    con->attr = 7;
+    con->codepage = 65001;
   }
   console_lock.unlock();
   return 0;

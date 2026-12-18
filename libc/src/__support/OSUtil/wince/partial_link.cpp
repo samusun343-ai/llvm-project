@@ -43,7 +43,7 @@ bool str_eq(const char *a, const char *b) {
     ++i;
   return a[i] == b[i];
 }
-char *str_dup(const char *s) {
+[[maybe_unused]] char *str_dup(const char *s) {
   size_t n = str_len(s);
   auto *out = static_cast<char *>(heap_alloc(n + 1));
   if (out != nullptr)
