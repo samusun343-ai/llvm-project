@@ -25,7 +25,23 @@ extern "C" __attribute__((weak)) int __wince_partial_sigqueue_take(
     int sig, int *value, int32_t *pid, uint32_t *uid, int *code);
 // Call handler(sig, info, nullptr) on an alternate stack top.
 // ARM AAPCS: r0=handler r1=sig r2=info r3=top.
-#if defined(__arm__) || defined(__thumb__)
+#if defined(__thumb__)
+__attribute__((naked)) static void call_on_altstack(
+    void (*handler)(int, void *, void *), int sig, void *info,
+    void *top) {
+  __asm__ volatile(
+      "push {r4, lr}\n"
+      "mov r4, sp\n"
+      "mov sp, r3\n"
+      "adds r3, r0, #0\n"
+      "adds r0, r1, #0\n"
+      "adds r1, r2, #0\n"
+      "movs r2, #0\n"
+      "blx r3\n"
+      "mov sp, r4\n"
+      "pop {r4, pc}\n");
+}
+#elif defined(__arm__)
 __attribute__((naked)) static void call_on_altstack(
     void (*handler)(int, void *, void *), int sig, void *info,
     void *top) {
