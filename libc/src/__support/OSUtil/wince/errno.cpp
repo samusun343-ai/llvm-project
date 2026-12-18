@@ -68,6 +68,12 @@ int errno_from_win32_known(DWORD code) {
 }
 
 int errno_from_win32(DWORD code) {
+  // ERROR_SUCCESS maps to 0, which is also errno_from_win32_known's
+  // "no honest mapping" sentinel: keep success out of the EIO
+  // substitution (a healthy SO_ERROR / GetLastError()==0 must stay 0,
+  // not become EIO).
+  if (code == ERROR_SUCCESS)
+    return 0;
   int rc = errno_from_win32_known(code);
   return rc != 0 ? rc : EIO;
 }
@@ -161,6 +167,11 @@ int errno_from_wsa_known(int wsa) {
 }
 
 int errno_from_wsa(int wsa) {
+  // Same sentinel collision as errno_from_win32: WSA 0 (no pending
+  // socket error, e.g. getsockopt SO_ERROR on a healthy socket)
+  // maps to 0 and must not be substituted with EIO.
+  if (wsa == 0)
+    return 0;
   int rc = errno_from_wsa_known(wsa);
   return rc != 0 ? rc : EIO;
 }
