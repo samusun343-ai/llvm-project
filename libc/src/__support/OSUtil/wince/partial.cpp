@@ -1427,7 +1427,25 @@ int daemon(int nochdir, int noclose) {
     // returns, and a second daemon() call must separate again
     // instead of taking this branch.  (The nochdir/noclose
     // values in the marker are redundant: this call site
-    // passes the same arguments in the helper image.)
+    // passes the same arguments in the helper image.)  The
+    // marker value is "<nochdir>,<noclose>;<rendezvous path>":
+    // copy the path out before unsetenv frees the entry, and
+    // signal it once the daemon state below is applied, so the
+    // parent side does not exit before this instance has read
+    // its spawn descriptor and reached daemon() (see there).
+    char rendezvous[512] = {0};
+    {
+      const char *marker = getenv("__WINCE_DAEMON_HELPER");
+      const char *semi = nullptr;
+      if (marker != nullptr)
+        for (const char *p = marker; *p != '\0'; ++p)
+          if (*p == ';') {
+            semi = p;
+            break;
+          }
+      if (semi != nullptr)
+        str_copy(rendezvous, semi + 1, sizeof(rendezvous));
+    }
     unsetenv("__WINCE_DAEMON_HELPER");
     // Apply the observable daemon state and let main continue.
     if (!nochdir)
@@ -1442,6 +1460,12 @@ int daemon(int nochdir, int noclose) {
         if (nullfd.value() > 2)
           fd_close(nullfd.value());
       }
+    }
+    if (rendezvous[0] != '\0') {
+      auto signal = fd_open_flags(AT_FDCWD_VALUE, rendezvous,
+                                  O_WRONLY_V | O_CREAT_V | O_TRUNC_V);
+      if (signal.has_value())
+        fd_close(signal.value());
     }
     return 0;
   }
@@ -1466,11 +1490,68 @@ int daemon(int nochdir, int noclose) {
     return ENOMEM;
   for (int i = 0; i < count; ++i)
     envp[i] = environ[i];
-  char marker[40] = "__WINCE_DAEMON_HELPER=";
+  // Rendezvous file the daemon instance signals from its
+  // daemon() call (helper side above).  daemon is the one spawn
+  // whose parent exits immediately after CreateProcess: every
+  // other spawn's parent stays alive until the child has read
+  // and deleted its descriptor file (env marker + argv record
+  // travel in it).  Without a handshake nothing orders the
+  // parent's _exit against the instance reading that
+  // descriptor, and a lost descriptor leaves the instance
+  // re-running main with no marker -- it daemonises again
+  // instead of continuing, and the caller observes a daemon
+  // that never arrives (measured: marker missing after the
+  // marker path itself was made absolute).  The parent below
+  // therefore waits for the signal before exiting, and reports
+  // ETIMEDOUT instead of exiting successfully if the instance
+  // never reaches daemon().
+  char rendezvous[512] = {0};
+  {
+    char dir[384] = {0};
+    if (temp_dir_path(dir, sizeof(dir)) == nullptr)
+      return EIO;
+    static volatile int32_t daemon_counter = 0;
+    int32_t seq = ::InterlockedIncrement(&daemon_counter);
+    size_t pos = 0;
+    auto append = [&](const char *text) {
+      while (*text != '\0' && pos + 1 < sizeof(rendezvous))
+        rendezvous[pos++] = *text++;
+    };
+    auto append_i32 = [&](int32_t value) {
+      char digits[16];
+      int n = 0;
+      uint32_t v = value < 0 ? static_cast<uint32_t>(-value)
+                             : static_cast<uint32_t>(value);
+      if (value < 0)
+        append("-");
+      do {
+        digits[n++] = static_cast<char>('0' + v % 10);
+        v /= 10;
+      } while (v != 0);
+      while (n > 0 && pos + 1 < sizeof(rendezvous))
+        rendezvous[pos++] = digits[--n];
+    };
+    append(dir);
+    append("/.wince-daemon-");
+    append_i32(proc_self_pid());
+    append("-");
+    append_i32(seq);
+    rendezvous[pos] = '\0';
+    int unlink_error = 0;
+    char *resolved = resolve_path(rendezvous, &unlink_error);
+    if (resolved != nullptr) {
+      unlink_resolved(resolved);
+      heap_free(resolved);
+    }
+  }
+  char marker[560] = "__WINCE_DAEMON_HELPER=";
   size_t pos = str_len(marker);
   marker[pos++] = nochdir ? '1' : '0';
   marker[pos++] = ',';
   marker[pos++] = noclose ? '1' : '0';
+  marker[pos++] = ';';
+  for (size_t i = 0; rendezvous[i] != '\0' && pos + 1 < sizeof(marker); ++i)
+    marker[pos++] = rendezvous[i];
   marker[pos] = '\0';
   envp[count] = marker;
   envp[count + 1] = nullptr;
@@ -1522,9 +1603,28 @@ int daemon(int nochdir, int noclose) {
     return rc;
   // Parent side: daemon() semantics are that the caller does
   // not continue; the helper continues from main and its
-  // daemon() call returns there.
-  LIBC_NAMESPACE::_exit(0);
-  return EIO; // unreachable
+  // daemon() call returns there.  Wait for the instance to
+  // signal the rendezvous first (see above): exiting before it
+  // has consumed its descriptor is the un-ordered race.  The
+  // bound is generous for a cold re-exec under emulation; on
+  // expiry the failure is reported, not hidden behind a
+  // successful exit.  The instance is detached either way and
+  // is not killed on timeout -- it may still arrive.
+  for (int i = 0; i < 3000; ++i) {
+    auto signal = fd_open_flags(AT_FDCWD_VALUE, rendezvous, O_RDONLY_V);
+    if (signal.has_value()) {
+      fd_close(signal.value());
+      int unlink_error = 0;
+      char *resolved = resolve_path(rendezvous, &unlink_error);
+      if (resolved != nullptr) {
+        unlink_resolved(resolved);
+        heap_free(resolved);
+      }
+      LIBC_NAMESPACE::_exit(0);
+    }
+    ::Sleep(10);
+  }
+  return ETIMEDOUT;
 }
 
 } // namespace partial

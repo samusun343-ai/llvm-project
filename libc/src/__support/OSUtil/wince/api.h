@@ -399,6 +399,12 @@ LIBC_WINCE_API LIBC_NAMESPACE::wince::DWORD GetModuleFileNameW(
     LIBC_NAMESPACE::wince::HANDLE module,
     LIBC_NAMESPACE::wince::WCHAR *name,
     LIBC_NAMESPACE::wince::DWORD size); // @537
+// The calling process's native command line.  On CE this is the
+// arguments only -- CreateProcessW takes the program name
+// separately, so unlike desktop Windows the string does not start
+// with argv[0] and is empty for a process started with no
+// arguments.  System-owned storage; must not be freed.
+LIBC_WINCE_API LIBC_NAMESPACE::wince::WCHAR *GetCommandLineW(void); // @1231
 LIBC_WINCE_API LIBC_NAMESPACE::wince::BOOL GetExitCodeProcess(
     LIBC_NAMESPACE::wince::HANDLE process,
     LIBC_NAMESPACE::wince::DWORD *code); // @519

@@ -33,8 +33,14 @@
 //     with a copy of memory: `if (pid == 0) { ... }` code does not
 //     run in the broker.  Programs that need child-side work drive
 //     the broker or use posix_spawn/clone.
-//   * vfork() additionally blocks the parent until the broker
-//     execs or exits -- the observable vfork contract.
+//   * vfork() is the same broker child and does NOT block the
+//     parent: the broker cannot exec/exit on its own (the child
+//     branch never runs), so blocking the parent until exec/exit
+//     deadlocks the only thread that can drive the broker with
+//     wince_fork_broker_exec/exit (measured: vfork helper hung
+//     until the probe's timeout kill).  Parent suspension until
+//     exec/exit is therefore a stated Partial limit; the
+//     synchronisation that exists is broker_exec/exit + waitpid.
 //   * clone(CLONE_VM|CLONE_THREAD) is a real thread.  clone()
 //     without CLONE_VM is a broker child that calls fn(arg) by
 //     address: the broker is the same executable image, so the
@@ -234,22 +240,15 @@ int fork_impl(int32_t *pid_out, bool vfork_semantics) {
   slot->dir = dir;
   *pid_out = pid;
 
-  if (vfork_semantics) {
-    // Parent blocks until the broker execs or exits.
-    char *done_path = broker_file(dir, "done");
-    for (;;) {
-      if (done_path != nullptr && file_exists(done_path))
-        break;
-      // Broker exited without writing done (killed/crashed):
-      // release the vfork parent instead of hanging forever.
-      // proc_kill(pid, 0) succeeds for zombies, so it can never
-      // observe this; proc_child_exited can.
-      if (proc_child_exited(pid))
-        break;
-      ::Sleep(2);
-    }
-    heap_free(done_path);
-  }
+  // vfork_semantics deliberately does not block here (see the
+  // file header): "done" is only written when the broker serves
+  // an exec/call/exit command, and commands are issued by the
+  // parent thread this call would be blocking, so waiting for
+  // "done" is a self-deadlock, not the vfork contract.  The
+  // broker still writes "done" on exec/call/exit for any future
+  // observer; vfork's parent suspension is the stated Partial
+  // limit of the broker model.
+  (void)vfork_semantics;
   return 0;
 }
 

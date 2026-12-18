@@ -143,6 +143,16 @@ int __wince_current_identity(uint32_t *uid, uint32_t *gid, uint32_t *groups,
 // writes nothing and returns the required capacity.
 size_t __wince_strip_descriptor_tokens(const uint16_t *cmdline,
                                        uint16_t *out, size_t capacity);
+// This process's full command line, NUL-terminated: the quoted
+// module path (argv[0], as crt0/env::args report it) followed by
+// the native GetCommandLineW arguments with the spawn descriptor
+// trailer removed.  CE's native string carries the arguments
+// only, so it is empty for a no-argument process; this contract
+// never is.  Two-call like above; returns 0 -- distinct from any
+// required length -- when the command line cannot be obtained
+// (GetCommandLineW null, or the module path unavailable), so a
+// caller must not present an empty string as the command line.
+size_t __wince_current_command_line(uint16_t *out, size_t capacity);
 
 // --- named synchronization objects (complete.cpp) ---
 void *__wince_create_mutex(const uint16_t *name, int initial_owner,

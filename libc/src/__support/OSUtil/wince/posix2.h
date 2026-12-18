@@ -28,9 +28,12 @@
 //     fork() return with a copy of memory -- code in the
 //     `if (pid == 0)` branch runs in the parent only if the program
 //     drives the broker (wince_fork_broker_* below), otherwise the
-//     broker waits for exec/_exit.  vfork() is fork() plus the
-//     parent blocking until the broker execs or exits (the vfork
-//     contract's observable part).  clone() with CLONE_VM|CLONE_THREAD
+//     broker waits for exec/_exit.  vfork() is the same broker
+//     child without parent suspension: the broker cannot exec
+//     or exit until the parent drives it, so blocking the parent
+//     would deadlock that driving thread (measured hang); the
+//     missing suspension is a stated Partial limit, and
+//     broker_exec/exit + waitpid is the synchronisation.  clone() with CLONE_VM|CLONE_THREAD
 //     is a real thread (Native); clone() without CLONE_VM is the
 //     broker child running fn through the same control channel is
 //     impossible (fn is a parent address), so it is broker+exec of

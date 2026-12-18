@@ -23,7 +23,10 @@ namespace LIBC_NAMESPACE_DECL {
 LLVM_LIBC_FUNCTION(pid_t, vfork, ()) {
   // Broker child (posix2_fork.cpp): real child pid, inherited
   // cwd/env/fds, waitpid/kill/job control; the child does not
-  // resume here with a copy of memory (stated limit, posix2.h).
+  // resume here with a copy of memory, and the parent is not
+  // suspended until exec/exit -- the broker cannot exec/exit
+  // until the parent drives it, so suspension would deadlock
+  // (stated Partial limits, posix2.h).
   int32_t pid = 0;
   int rc = wince::posix2::fork_impl(&pid, true);
   if (rc != 0) {

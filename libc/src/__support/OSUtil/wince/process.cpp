@@ -4300,4 +4300,93 @@ size_t __wince_strip_descriptor_tokens(const uint16_t *cmdline,
   return required;
 }
 
+// This process's full command line.  GetCommandLineW (@1231,
+// direct ordinal import via coredll.def like every entry point in
+// api.h; coredll exports are ordinal-only, so there is no name to
+// resolve at runtime) returns the arguments only on CE:
+// CreateProcessW takes the program name separately and
+// proc_spawn above builds the child's command line from argv[1..]
+// for exactly that reason, while crt0 synthesises argv[0] from
+// the module path.  A launcher-started process with no arguments
+// therefore has an empty native string, which is not its command
+// line in the form env::args reports.  Compose that form here:
+// the module path (quoted when it needs it -- the storage-card
+// path contains a space), then the native arguments verbatim
+// with the spawn descriptor trailer stripped.  Two-call:
+// null/too-small out writes nothing and returns the required
+// length incl. NUL.  Returns 0 when the command line cannot be
+// obtained, so no caller can mistake failure for an empty
+// command line; a successful result is never empty.
+size_t __wince_current_command_line(uint16_t *out, size_t capacity) {
+  using namespace LIBC_NAMESPACE::wince;
+  const uint16_t *native = ::GetCommandLineW();
+  if (native == nullptr)
+    return 0;
+  WCHAR module[512];
+  DWORD got = ::GetModuleFileNameW(nullptr, module, 512);
+  if (got == 0 || got >= 512)
+    return 0;
+  // argv[0] in command-line form, written to dst when non-null;
+  // returns its length either way.  Quoted iff it contains a
+  // space, tab or quote, with backslashes doubled before a quote
+  // or the closing quote (the inverse of the crt argv splitter,
+  // as append_quoted does for spawned arguments).
+  auto emit_argv0 = [&module, got](uint16_t *dst) -> size_t {
+    bool quote = false;
+    for (DWORD i = 0; i < got; ++i)
+      if (module[i] == ' ' || module[i] == '\t' || module[i] == '"')
+        quote = true;
+    size_t pos = 0;
+    auto put = [&dst, &pos](uint16_t c) {
+      if (dst != nullptr)
+        dst[pos] = c;
+      ++pos;
+    };
+    if (!quote) {
+      for (DWORD i = 0; i < got; ++i)
+        put(module[i]);
+      return pos;
+    }
+    put('"');
+    for (DWORD i = 0; i < got;) {
+      size_t backslashes = 0;
+      while (i < got && module[i] == '\\') {
+        ++backslashes;
+        ++i;
+      }
+      if (i == got || module[i] == '"') {
+        for (size_t k = 0; k < 2 * backslashes; ++k)
+          put('\\');
+        if (i < got) {
+          put('\\');
+          put('"');
+          ++i;
+        }
+      } else {
+        for (size_t k = 0; k < backslashes; ++k)
+          put('\\');
+        put(module[i]);
+        ++i;
+      }
+    }
+    put('"');
+    return pos;
+  };
+  size_t argv0_len = emit_argv0(nullptr);
+  size_t args_len =
+      __wince_strip_descriptor_tokens(native, nullptr, 0) - 1;
+  size_t required = argv0_len + (args_len > 0 ? 1 + args_len : 0) + 1;
+  if (out == nullptr || capacity < required)
+    return required;
+  size_t pos = emit_argv0(out);
+  if (args_len > 0) {
+    out[pos++] = ' ';
+    // Writes the arguments and the terminating NUL.
+    __wince_strip_descriptor_tokens(native, out + pos, args_len + 1);
+  } else {
+    out[pos] = 0;
+  }
+  return required;
+}
+
 } // extern "C"
